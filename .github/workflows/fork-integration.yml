@@ -129,6 +129,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.issue.number }}
           SHA: ${{ needs.authorize.outputs.sha }}
+          # The integration call runs every lane, so its own result is the
+          # whole status, cancelled/skipped included.
           RESULT: ${{ needs.integration.result }}
           SCAN_RESULT: ${{ needs.security-gate.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

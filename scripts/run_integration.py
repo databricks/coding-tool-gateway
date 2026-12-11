@@ -11,6 +11,7 @@ import base64
 import contextlib
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -19,12 +20,25 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+
+if __package__:
+    from scripts.ci_http_retry import is_transient_transport as _is_transient_transport
+    from scripts.ci_index_probe import capture as capture_index_connection
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from ci_http_retry import is_transient_transport as _is_transient_transport
+        from ci_index_probe import capture as capture_index_connection
+    finally:
+        sys.path.pop(0)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_PACKAGES = {
@@ -217,6 +231,29 @@ def integration_test_targets(
     return [str(suite)]
 
 
+def selected_test_ids(tests_file: Path, suite: Path) -> list[str]:
+    """Absolute pytest targets for the repo-relative node ids in `tests_file`.
+
+    The Scheduled Flaky Test Runs workflow routes each quarantined id to the lane whose
+    marker set selects it, then runs exactly that id there. Ids outside the suite or a
+    missing/corrupt file raise, so a stale row fails the lane loudly instead of passing
+    having run nothing."""
+    try:
+        lines = tests_file.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise RuntimeError(f"Cannot read the selected tests file {tests_file}: {exc}") from None
+    targets = []
+    for line in filter(None, (line.strip() for line in lines)):
+        path, separator, node = line.partition("::")
+        absolute = (ROOT / path).resolve()
+        if suite.resolve() not in absolute.parents or not separator:
+            raise RuntimeError(f"Selected test is outside {suite}: {line}")
+        targets.append(f"{absolute}::{node}" if node else str(absolute))
+    if not targets:
+        raise RuntimeError(f"No tests selected in {tests_file}.")
+    return targets
+
+
 def process_group_options() -> dict:
     if os.name == "posix":
         return {"start_new_session": True}
@@ -233,6 +270,29 @@ def venv_executable(environment: Path, name: str) -> Path:
 
 def npm_executable(bin_dir: Path, name: str) -> Path:
     return bin_dir / (f"{name}.cmd" if os.name == "nt" else name)
+
+
+def _oauth_error_name(error: urllib.error.HTTPError) -> str:
+    # OAuth descriptions and unknown error strings can contain credentials.
+    try:
+        body = json.loads(error.read(4096))
+    except (ValueError, OSError, http.client.IncompleteRead):
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    name = body.get("error")
+    known_errors = {
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+        "access_denied",
+        "server_error",
+        "temporarily_unavailable",
+    }
+    return name if isinstance(name, str) and name in known_errors else ""
 
 
 def mint_m2m_token(workspace: str, client_id: str, client_secret: str) -> str:
@@ -253,17 +313,53 @@ def mint_m2m_token(workspace: str, client_id: str, client_secret: str) -> str:
             "Content-Type": "application/x-www-form-urlencoded",
         },
     )
+    endpoint = urllib.parse.urlsplit(request.full_url)
+    host = endpoint.hostname or "unknown"
+    if not re.fullmatch(r"[A-Za-z0-9.:-]+", host):
+        host = "unknown"
+    if ":" in host:
+        host = f"[{host}]"
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 (https workspace URL)
-            token = json.load(response).get("access_token", "")
-    except urllib.error.HTTPError as exc:
-        detail = redact_secrets(
-            exc.read().decode("utf-8", errors="replace"), (client_secret, basic)
-        )[:2000]
-        raise RuntimeError(
-            f"Service-principal OAuth token request to {request.full_url} failed "
-            f"(HTTP {exc.code}): {detail}"
-        ) from None
+        port = endpoint.port
+    except ValueError:
+        port = None
+    if port is not None:
+        host = f"{host}:{port}"
+    if endpoint.scheme in ("http", "https"):
+        host = f"{endpoint.scheme}://{host}"
+    if endpoint.path == "/oidc/v1/token":
+        host += endpoint.path
+    host = redact_secrets(host, (client_id, client_secret, basic))
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 (https workspace URL)
+                token = json.load(response).get("access_token", "")
+            break
+        except urllib.error.HTTPError as exc:
+            retry = exc.code in (502, 503, 504)
+            detail = f"HTTPError (HTTP {exc.code})"
+            if not retry or attempt == 3:
+                name = _oauth_error_name(exc)
+                if name:
+                    detail += f"; OAuth {name}"
+            exc.close()
+        except (
+            urllib.error.URLError,
+            OSError,
+            http.client.IncompleteRead,
+        ) as exc:
+            retry = _is_transient_transport(exc)
+            if isinstance(exc, urllib.error.URLError):
+                detail = f"URLError ({type(exc.reason).__name__})"
+            else:
+                detail = type(exc).__name__
+        if not retry or attempt == 3:
+            message = (
+                f"Service-principal OAuth token request to {host} failed "
+                f"after {attempt} attempt(s): {detail}"
+            )
+            raise RuntimeError(redact_secrets(message, (client_id, client_secret, basic))) from None
+        time.sleep(2 * attempt)
     if not token:
         raise RuntimeError("Service-principal client credentials returned no access token.")
     return token
@@ -394,6 +490,32 @@ def vscode_expected_sha256(
     return expected
 
 
+def download_archive(url: str, archive: Path, algorithm: str) -> str:
+    for attempt in range(3):
+        digest = hashlib.new(algorithm)
+        try:
+            with urllib.request.urlopen(url, timeout=300) as response, archive.open("wb") as file:  # noqa: S310
+                while chunk := response.read(1 << 20):
+                    digest.update(chunk)
+                    file.write(chunk)
+                length = getattr(response, "headers", {}).get("Content-Length")
+                if length is not None and file.tell() < int(length):
+                    # Streaming reads can return EOF silently for a truncated response.
+                    raise http.client.IncompleteRead(b"", int(length) - file.tell())
+            return digest.hexdigest()
+        except (OSError, http.client.IncompleteRead) as exc:
+            archive.unlink(missing_ok=True)
+            if isinstance(exc, urllib.error.HTTPError):
+                retry = exc.code in (408, 429, 500, 502, 503, 504)
+                exc.close()
+            else:
+                retry = _is_transient_transport(exc)
+            if not retry or attempt == 2:
+                raise
+            print(f"Archive download interrupted ({type(exc).__name__}); retrying.", flush=True)
+            time.sleep(2 * (attempt + 1))
+
+
 def install_vscode(version: str, destination: Path, *, sha256: str | None = None) -> dict:
     """Download a pinned VS Code archive and extract it whole into ``destination``.
 
@@ -408,17 +530,10 @@ def install_vscode(version: str, destination: Path, *, sha256: str | None = None
     destination.mkdir(parents=True, exist_ok=True)
     windows = vscode_archive_platform(system, machine).startswith("win32")
     archive = destination / ("vscode.zip" if windows else "vscode.tar.gz")
-    digest = hashlib.sha256()
-    with (
-        urllib.request.urlopen(url, timeout=300) as response,  # noqa: S310 (pinned https URL)
-        archive.open("wb") as file,
-    ):
-        while chunk := response.read(1 << 20):
-            digest.update(chunk)
-            file.write(chunk)
-    if digest.hexdigest() != expected:
+    digest = download_archive(url, archive, "sha256")
+    if digest != expected:
         archive.unlink()
-        raise RuntimeError(f"{url} has SHA-256 {digest.hexdigest()}, expected {expected}.")
+        raise RuntimeError(f"{url} has SHA-256 {digest}, expected {expected}.")
     if windows:
         # The Windows archive has no top-level folder.
         root = destination / "VSCode-win32-x64"
@@ -447,7 +562,7 @@ def install_vscode(version: str, destination: Path, *, sha256: str | None = None
         raise RuntimeError(f"{url} bundles no Copilot Chat extension.")
     return {
         "url": url,
-        "sha256": digest.hexdigest(),
+        "sha256": digest,
         "path": str(command),
         "copilot_chat": json.loads(copilot_chat.read_text(encoding="utf-8"))["version"],
     }
@@ -467,9 +582,7 @@ def install_native_agent(
     expected = antigravity_expected_sha512(build, system, machine, sha512)
     archive = destination / "agy.tar.gz"
     destination.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(url, timeout=300) as response:  # noqa: S310 (pinned https URL)
-        archive.write_bytes(response.read())
-    digest = hashlib.sha512(archive.read_bytes()).hexdigest()
+    digest = download_archive(url, archive, "sha512")
     if digest != expected:
         archive.unlink()
         raise RuntimeError(f"{url} has SHA-512 {digest}, expected {expected}.")
@@ -495,6 +608,66 @@ def exact_npm_version(value: str) -> str:
             "Use an exact version, for example 2.1.268; not latest/^/~."
         )
     return value
+
+
+def select_marker(marker: str) -> str:
+    """Compose the -m marker a run passes to pytest.
+
+    Advisory-marked cases are excluded unless the expression selects them by
+    name, so required CI's lanes never run the quarantined cases while a lane
+    that names the marker (the scheduled advisory workflow, harness-latest)
+    selects them.
+    """
+    if re.search(r"\badvisory\b", marker):
+        return marker
+    # Group a top-level `or` so the exclusion covers the whole expression.
+    depth = 0
+    for index, char in enumerate(marker):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif depth == 0 and marker[index : index + 4] == " or ":
+            return f"({marker}) and not advisory"
+    return f"{marker} and not advisory"
+
+
+QUARANTINE_SKIP_PREFIX = "quarantined (flaky):"
+
+
+def quarantine_list_path() -> str | None:
+    """The CI quarantine list for the plugin in the isolated pytest, if this run has one."""
+    explicit = os.environ.get("UG_QUARANTINE_FILE")
+    if explicit:
+        return explicit
+    temp = os.environ.get("RUNNER_TEMP")
+    default = Path(temp) / "quarantine" / "quarantine.json" if temp else None
+    return str(default) if default and default.is_file() else None
+
+
+def quarantined_skips(junit: Path) -> int:
+    """Count JUnit skips whose message carries the quarantine prefix (anything else is a real skip)."""
+    return sum(
+        1
+        for case in ET.parse(junit).getroot().iter("testcase")
+        for skipped in case.findall("skipped")
+        if (skipped.get("message") or "").startswith(QUARANTINE_SKIP_PREFIX)
+    )
+
+
+def require_only_quarantine_skips(junit: Path, skipped_total: int) -> int:
+    """Return the quarantined skip count; any other skip means a requested test did not run."""
+    quarantined = quarantined_skips(junit)
+    if skipped_total != quarantined:
+        raise RuntimeError("Requested integration tests were skipped; see junit.xml.")
+    return quarantined
+
+
+def require_tests_executed(totals: dict, quarantined: int, exitcode: int) -> None:
+    """Fail unless at least one selected test ran: JUnit counts skips in `tests`, so a lane
+    whose every case is quarantined (or none was selected) would otherwise pass running nothing."""
+    if totals["tests"] == quarantined and not exitcode:
+        raise RuntimeError("No integration tests executed; see the selected pytest filters.")
 
 
 def arguments(
@@ -558,6 +731,11 @@ def arguments(
         "--claude-relayed-provider",
         default="main.ucode.ci_e2e_anthropic_relay_mps",
         help="Existing relayed (subscription-relay) Anthropic MPS for the hybrid-routing CUJ.",
+    )
+    parser.add_argument(
+        "--copilot-seat-provider",
+        default="main.ucode.ci_e2e_copilot_seat_relay_mps",
+        help="Existing Model Provider Service that relays GitHub Copilot seats, for the seat CUJs.",
     )
     parser.add_argument(
         "--claude-foundry-provider",
@@ -753,6 +931,13 @@ def arguments(
         help="Lane key into tests/live_test_times.json that balances --test-shard, e.g. full-claude.",
     )
     parser.add_argument(
+        "--tests-file",
+        type=Path,
+        help="Run exactly the repo-relative node ids listed in this file (one per line) "
+        "instead of the lane's marker selection. The Scheduled Flaky Test Runs workflow "
+        "uses this to run only quarantined cases in the lane that owns them.",
+    )
+    parser.add_argument(
         "pytest_args", nargs=argparse.REMAINDER, help="After --, pass pytest filters."
     )
     args = parser.parse_args(argv)
@@ -768,12 +953,21 @@ def arguments(
     marker = selected.m or "live"
     if args.installation_only:
         marker = f"installation and ({selected.m})" if selected.m else "installation"
+    marker = select_marker(marker)
     args.pytest_args = []
     for flag, value in (("-k", selected.k), ("-m", marker), ("--maxfail", selected.maxfail)):
-        if value is not None:
+        if value is not None and not args.tests_file:
             args.pytest_args.extend([flag, str(value)])
-    if selected.x:
+    if selected.x and not args.tests_file:
         args.pytest_args.append("-x")
+    if args.tests_file and (selected.m or selected.k or selected.x or selected.maxfail):
+        parser.error("Pass --tests-file alone, without -k/-m/-x/--maxfail filters.")
+    if args.tests_file and args.test_shard:
+        parser.error("Pass --tests-file alone, without --test-shard.")
+    if args.tests_file:
+        # A quarantined case that passes only on rerun has not recovered; override the
+        # suite ini's `--reruns 1` so the recovery run reports its first outcome.
+        args.pytest_args.extend(["--reruns", "0"])
     if args.vscode_version and not args.copilot_version:
         # Without a pinned Copilot CLI, `ug configure --agents copilot` installs the latest one.
         parser.error("--vscode-version requires --copilot-version.")
@@ -845,6 +1039,7 @@ def isolated_base_environment(environment: Mapping[str, str]) -> dict[str, str]:
         "UG_UIA_PROBE_ASSEMBLY",
         "UG_MODEL_LEDGER",
         "UG_INTEGRATION_OLD_CODEX_BIN_DIR",
+        "UG_INTEGRATION_NPM_CACHE",
     )
     return {key: environment[key] for key in keep if key in environment}
 
@@ -909,14 +1104,16 @@ def main() -> int:
     base_env["HOME"] = str(build_home)
     base_env["USERPROFILE"] = str(build_home)
     base_env["npm_config_cache"] = str(output / "npm-cache")
-    base_env["npm_config_fetch_retries"] = "1"
+    base_env["npm_config_fetch_retries"] = "2"
     base_env["npm_config_fetch_timeout"] = "30000"
+    base_env["UV_HTTP_RETRIES"] = "2"
     base_env["UV_CACHE_DIR"] = str(output / "cache")
     base_env["UV_DEFAULT_INDEX"] = args.default_index
     bearer = os.environ.get("DATABRICKS_BEARER", "").strip()
     second_bearer = os.environ.get("DATABRICKS_SECOND_BEARER", "").strip()
     oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
     codex_access_token = os.environ.get("CODEX_ACCESS_TOKEN", "").strip()
+    copilot_seat_github_token = os.environ.get("COPILOT_SEAT_GITHUB_TOKEN", "").strip()
     client_secrets = (os.environ.get("DATABRICKS_CLIENT_SECRET", ""),)
 
     def redact(value: str) -> str:
@@ -927,6 +1124,7 @@ def main() -> int:
                 second_bearer,
                 oauth_token,
                 codex_access_token,
+                copilot_seat_github_token,
                 *client_secrets,
             ),
         )
@@ -1014,9 +1212,11 @@ def main() -> int:
         "platform": platform.platform(),
         "installation_only": args.installation_only,
         "headless_only": args.headless_only,
+        "post_test_seconds": 0.0,
     }
     manifest = output / "versions.json"
     exitcode = 1
+    post_test_started = None
     try:
         print(f"Installing selected versions. Results: {output}", flush=True)
         uv = binaries["uv"]
@@ -1042,10 +1242,16 @@ def main() -> int:
                     "No checkout in this image. Pass --ug-version or mount --ug-wheel."
                 )
             wheels = output / "wheels"
-            run(
-                [uv, "build", "--wheel", "--out-dir", wheels, ROOT],
-                cwd=ROOT,
-            )
+            try:
+                run(
+                    [uv, "build", "--wheel", "--out-dir", wheels, ROOT],
+                    cwd=ROOT,
+                )
+            except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                capture_index_connection(
+                    args.default_index, output, env=base_env, shard=args.test_shard or "unsharded"
+                )
+                raise
             (wheel,) = wheels.glob("*.whl")
             report["git_commit"] = run(["git", "rev-parse", "HEAD"], cwd=ROOT)
             report["tracked_diff"] = run(
@@ -1213,6 +1419,12 @@ def main() -> int:
                 else:
                     (tool_bin / name).symlink_to(source)
         runtime_env = dict(base_env)
+        quarantine_file = quarantine_list_path()
+        if quarantine_file:
+            runtime_env["UG_QUARANTINE_FILE"] = quarantine_file
+            if os.environ.get("UG_QUARANTINE_ONLY"):
+                # The flaky-run lanes invert the plugin: quarantined cases run for real.
+                runtime_env["UG_QUARANTINE_ONLY"] = os.environ["UG_QUARANTINE_ONLY"]
         runtime_paths = [runtime_bin, agent_bin, native_bin, tool_bin]
         if "vscode" in agents:
             # ug finds VS Code through its `code` command on PATH, as for a user.
@@ -1286,6 +1498,7 @@ def main() -> int:
                 bearer = mint_m2m_token(args.workspace, client_id, client_secret)
 
         test_dependencies = ["pytest==9.0.3", "httpx==0.28.1", "pyte==0.8.2", "mcp==2.1.1"]
+        test_dependencies.append("pytest-rerunfailures==16.7")
         test_dependencies.append("pexpect==4.9.0" if os.name == "posix" else "pywinpty==3.0.5")
         if "vscode" in agents:
             # Drives VS Code over its DevTools port; needs no Playwright browser download.
@@ -1334,6 +1547,8 @@ def main() -> int:
                 "UG_INTEGRATION_CODEX_PROVIDER": args.codex_provider,
                 "UG_INTEGRATION_CODEX_RELAYED_PROVIDER": args.codex_relayed_provider,
                 "UG_INTEGRATION_CODEX_ACCESS_TOKEN": codex_access_token,
+                "UG_INTEGRATION_COPILOT_SEAT_PROVIDER": args.copilot_seat_provider,
+                "UG_INTEGRATION_COPILOT_SEAT_GITHUB_TOKEN": copilot_seat_github_token,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER": args.codex_custom_provider,
                 "UG_INTEGRATION_CODEX_PROVIDER_MODEL": args.codex_provider_model,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER_MODEL": args.codex_custom_provider_model,
@@ -1385,6 +1600,8 @@ def main() -> int:
             installation_only=args.installation_only,
             headless_only=args.headless_only,
         )
+        if args.tests_file:
+            test_targets = selected_test_ids(args.tests_file, suite)
         with managed_process(
             [
                 test_python,
@@ -1407,6 +1624,7 @@ def main() -> int:
         ) as result:
             result.wait(timeout=3600)
         exitcode = result.returncode
+        post_test_started = time.monotonic()
         junit = output / "junit.xml"
         if junit.is_file():
             suites = ET.parse(junit).getroot().iter("testsuite")
@@ -1415,13 +1633,10 @@ def main() -> int:
                 for key in totals:
                     totals[key] += int(suite_result.get(key, "0"))
             report["results"] = totals
-            if totals["skipped"]:
-                raise RuntimeError("Requested integration tests were skipped; see junit.xml.")
-            if not totals["tests"] and not exitcode:
-                raise RuntimeError(
-                    "No integration tests executed; see the selected pytest filters."
-                )
-            if args.headless_only and totals["tests"] != len(agents):
+            quarantined = require_only_quarantine_skips(junit, totals["skipped"])
+            report["results"]["quarantined"] = quarantined
+            require_tests_executed(totals, quarantined, exitcode)
+            if args.headless_only and not args.tests_file and totals["tests"] != len(agents):
                 raise RuntimeError(
                     f"Expected {len(agents)} headless integration tests, "
                     f"but {totals['tests']} executed; see junit.xml."
@@ -1448,6 +1663,8 @@ def main() -> int:
         print(report["error"], file=sys.stderr)
         exitcode = 1
     finally:
+        if post_test_started is not None:
+            report["post_test_seconds"] = time.monotonic() - post_test_started
         report["exitcode"] = exitcode
         manifest.write_text(redact(json.dumps(report, indent=2)) + "\n")
         print(f"Integration results: {output}", flush=True)

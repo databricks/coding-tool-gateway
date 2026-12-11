@@ -12,6 +12,11 @@
         "setup": 25,
         "run": 285,
         "total": 295
+      },
+      "Claude mod · 2.1.325": {
+        "setup": 40,
+        "run": 370,
+        "total": 400
       }
     },
     "e2e": {
@@ -53,9 +58,9 @@
         "total": 325
       },
       "Agent launch tests · Gemini · Linux": {
-        "setup": 40,
-        "run": 50,
-        "total": 70
+        "setup": 70,
+        "run": 250,
+        "total": 290
       },
       "Agent launch tests · Gemini · Windows": {
         "setup": 225,
@@ -98,6 +103,13 @@
         "setup": 10,
         "run": 60,
         "total": 70
+      }
+    },
+    "quarantine-list": {
+      "Quarantine list": {
+        "setup": 45,
+        "run": 120,
+        "total": 165
       }
     },
     "required-e2e": {
@@ -591,13 +603,15 @@
         "setup": 230,
         "run": 1130,
         "total": 1320
-      },
-      "Anthropic MPS - Staging workspace · Copilot · Linux (non-blocking)": {
+      }
+    },
+    "anthropic-mps-copilot": {
+      "Anthropic MPS - Staging workspace · Copilot · Linux": {
         "setup": 45,
         "run": 95,
         "total": 135
       },
-      "Anthropic MPS - Staging workspace · Copilot · Windows (non-blocking)": {
+      "Anthropic MPS - Staging workspace · Copilot · Windows": {
         "setup": 235,
         "run": 220,
         "total": 400
@@ -632,32 +646,56 @@
       }
     },
     "copilot": {
-      "Full journeys · Copilot · Linux (non-blocking)": {
+      "Full journeys · Copilot · Linux": {
         "setup": 30,
         "run": 915,
         "total": 940
       },
-      "Full journeys · Copilot · Windows (non-blocking)": {
+      "Full journeys · Copilot · Windows": {
         "setup": 65,
         "run": 1170,
         "total": 1220
       }
     },
-    "cowork-inference-macos": {
-      "Cowork desktop tasks · macOS · Anthropic MPS": {
-        "setup": 785,
-        "run": 685,
-        "total": 1430
+    "copilot-seat": {
+      "Full journeys · Copilot seat relay · Linux": {
+        "setup": 60,
+        "run": 150,
+        "total": 210
       },
+      "Full journeys · Copilot seat relay · Windows": {
+        "setup": 120,
+        "run": 300,
+        "total": 420
+      }
+    },
+    "cowork-inference-macos": {
       "Cowork desktop tasks · macOS · Anthropic relay MPS": {
         "setup": 785,
-        "run": 820,
-        "total": 1480
+        "run": 2735,
+        "total": 3520
       },
       "Cowork desktop tasks · macOS · Databricks Hosted": {
         "setup": 775,
-        "run": 695,
-        "total": 1430
+        "run": 3990,
+        "total": 4765
+      },
+      "Cowork desktop tasks · macOS · Databricks Hosted GPT": {
+        "setup": 320,
+        "run": 2220,
+        "total": 2540
+      },
+      "Cowork desktop tasks · macOS · Databricks Hosted OSS": {
+        "setup": 340,
+        "run": 2340,
+        "total": 2680
+      }
+    },
+    "cowork-inference-staging": {
+      "Cowork desktop tasks · Staging Anthropic MPS": {
+        "setup": 460,
+        "run": 330,
+        "total": 760
       }
     },
     "cowork-inference-windows": {
@@ -722,8 +760,8 @@
       },
       "E2E CUJs · CUJ 6 · Repeated config and removal": {
         "setup": 55,
-        "run": 1080,
-        "total": 1130
+        "run": 870,
+        "total": 920
       },
       "E2E CUJs · CUJ 7 · Unmanaged model discovery": {
         "setup": 170,
@@ -769,15 +807,17 @@
         "run": 1035,
         "total": 1050
       },
-      "Full journeys · Codex · Windows": {
-        "setup": 65,
-        "run": 1250,
-        "total": 1305
-      },
       "Full journeys · Codex · Windows · Smart routing": {
         "setup": 70,
         "run": 490,
         "total": 540
+      }
+    },
+    "full-codex-windows": {
+      "Full journeys · Codex · Windows": {
+        "setup": 65,
+        "run": 1250,
+        "total": 1305
       }
     },
     "headless-windows": {
@@ -821,19 +861,19 @@
       }
     },
     "managed-opencode": {
-      "Managed OpenCode self-managed (non-blocking)": {
+      "Managed OpenCode self-managed": {
         "setup": 35,
         "run": 120,
         "total": 150
       }
     },
     "opencode": {
-      "Full journeys · OpenCode · Linux (non-blocking)": {
+      "Full journeys · OpenCode · Linux": {
         "setup": 35,
         "run": 90,
         "total": 115
       },
-      "Full journeys · OpenCode · Windows (non-blocking)": {
+      "Full journeys · OpenCode · Windows": {
         "setup": 65,
         "run": 140,
         "total": 195
@@ -861,28 +901,11 @@
         "total": 240
       }
     },
-    "soft-fail": {
-      "Soft-fail journeys · claude · Linux (non-blocking)": {
-        "setup": 30,
-        "run": 1330,
-        "total": 1350
-      },
-      "Soft-fail journeys · claude · Windows (non-blocking)": {
-        "setup": 70,
-        "run": 2620,
-        "total": 2690
-      }
-    },
     "vscode": {
-      "Full journeys · VS Code Copilot Chat · Linux (non-blocking)": {
+      "Full journeys · VS Code Copilot Chat · Linux": {
         "setup": 60,
         "run": 400,
         "total": 450
-      },
-      "Full journeys · VS Code Copilot Chat · Windows (non-blocking)": {
-        "setup": 65,
-        "run": 430,
-        "total": 490
       }
     },
     "workspace": {
@@ -897,6 +920,13 @@
         "setup": 20,
         "run": 40,
         "total": 45
+      }
+    },
+    "cowork-build-wheels": {
+      "Cowork build wheels": {
+        "setup": 10,
+        "run": 20,
+        "total": 20
       }
     }
   },
@@ -938,6 +968,18 @@
         "total": 50
       }
     }
+  },
+  "_cowork_vm_readiness_allowance": {
+    "reason": "Explicit VM readiness and warm-up are new work beyond the historical task budgets. Run 48465301713 job 148876698408 completed functional checks in 577.712s but exceeded the old 480s GPT limit. Run 48465298412 job 148876727090 exhausted the old 600s startup window during its second launch after a cold image download. Historical calibration statistics below remain unchanged.",
+    "startup_seconds": 1500,
+    "warmup_seconds": 240,
+    "launches_per_source": {
+      "Anthropic relay MPS": 1,
+      "Databricks Hosted": 1,
+      "Databricks Hosted GPT": 1,
+      "Databricks Hosted OSS": 1
+    },
+    "calculation": "Add (startup_seconds + warmup_seconds) * launches_per_source to each existing macOS run and total limit; keep setup limits and all over-budget failures."
   },
   "_unit_calibration": {
     "run_ids": [
@@ -1128,6 +1170,20 @@
         "limited_sample": false,
         "total_only": 0
       },
+      "ci/claude-mod/Claude mod · 2.1.325": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C51",
+        "run_ids": [46520421740, 46517524817, 46579834310],
+        "excluded_run_ids": [45249127627, 45096940332, 45078223298, 44868370699, 44861693057],
+        "excluded_reason": "Those samples ran the serialized setup step replaced by the parallel Install Claude and prepare native tests step; only runs of the shipped step measure the same phases",
+        "p50": { "setup": 18, "run": 161, "total": 179 },
+        "p95": { "setup": 18, "run": 181, "total": 199 },
+        "p99": { "setup": 18, "run": 181, "total": 199 },
+        "observed_max": { "setup": 18, "run": 181, "total": 199 },
+        "limited_sample": true,
+        "total_only": 0
+      },
       "ci/e2e-shards/Agent launch tests · Claude · Linux": {
         "samples": 110,
         "distinct_runs": 107,
@@ -1291,30 +1347,17 @@
         "total_only": 0
       },
       "ci/e2e-shards/Agent launch tests · Gemini · Linux": {
-        "samples": 110,
-        "distinct_runs": 107,
-        "source_set": "C3",
-        "p50": {
-          "setup": 16.0,
-          "run": 9.0,
-          "total": 25.0
-        },
-        "p95": {
-          "setup": 20.0,
-          "run": 13.0,
-          "total": 31.0
-        },
-        "p99": {
-          "setup": 25.0,
-          "run": 17.0,
-          "total": 36.0
-        },
-        "observed_max": {
-          "setup": 25.0,
-          "run": 43.0,
-          "total": 59.0
-        },
-        "limited_sample": false,
+        "samples": 5,
+        "distinct_runs": 5,
+        "source_set": "C52",
+        "run_ids": [47156617378, 47156592146, 47156492494, 47155703813, 47155602977],
+        "excluded_run_ids": [47156658255],
+        "excluded_reason": "Calibrated only on runs after #2022 pinned the Gemini CLI below 0.45, when the per-model Gemini tests began running instead of skipping; earlier samples measured skipped tests. Run 47156658255 failed its test step (209s) and is excluded as a failed run. Setup is job start to Mark setup done and run is the test step plus shard check, from step timestamps; push runs skip the budget steps, so their setup is approximate. Recalibrate after about a day of runs",
+        "p50": { "setup": 26, "run": 56, "total": 87 },
+        "p95": { "setup": 35, "run": 124, "total": 144 },
+        "p99": { "setup": 35, "run": 124, "total": 144 },
+        "observed_max": { "setup": 35, "run": 124, "total": 144 },
+        "limited_sample": true,
         "total_only": 0
       },
       "ci/e2e-shards/Agent launch tests · Gemini · Windows": {
@@ -1565,6 +1608,33 @@
         "limited_sample": true,
         "total_only": 0
       },
+      "ci/quarantine-list/Quarantine list": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C11",
+        "p50": {
+          "setup": 3.0,
+          "run": 1.0,
+          "total": 4.0
+        },
+        "p95": {
+          "setup": 6.0,
+          "run": 2.0,
+          "total": 8.0
+        },
+        "p99": {
+          "setup": 6.0,
+          "run": 2.0,
+          "total": 8.0
+        },
+        "observed_max": {
+          "setup": 6.0,
+          "run": 2.0,
+          "total": 8.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
       "ci/required-e2e/e2e": {
         "samples": 77,
         "distinct_runs": 75,
@@ -1754,7 +1824,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/anthropic-mps/Anthropic MPS - Staging workspace · Copilot · Linux (non-blocking)": {
+      "integration/anthropic-mps-copilot/Anthropic MPS - Staging workspace · Copilot · Linux": {
         "samples": 94,
         "distinct_runs": 91,
         "source_set": "C15",
@@ -1781,7 +1851,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/anthropic-mps/Anthropic MPS - Staging workspace · Copilot · Windows (non-blocking)": {
+      "integration/anthropic-mps-copilot/Anthropic MPS - Staging workspace · Copilot · Windows": {
         "samples": 95,
         "distinct_runs": 92,
         "source_set": "C16",
@@ -1916,7 +1986,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/copilot/Full journeys · Copilot · Linux (non-blocking)": {
+      "integration/copilot/Full journeys · Copilot · Linux": {
         "samples": 89,
         "distinct_runs": 86,
         "source_set": "C19",
@@ -1943,7 +2013,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/copilot/Full journeys · Copilot · Windows (non-blocking)": {
+      "integration/copilot/Full journeys · Copilot · Windows": {
         "samples": 86,
         "distinct_runs": 83,
         "source_set": "C20",
@@ -1970,86 +2040,229 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Anthropic MPS": {
-        "samples": 95,
-        "distinct_runs": 93,
-        "source_set": "C21",
+      "integration/copilot-seat/Full journeys · Copilot seat relay · Linux": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C1858",
+        "run_ids": [48063229949, 48064178730, 48064856510],
         "p50": {
-          "setup": 267.0,
-          "run": 249.0,
-          "total": 523.0
+          "setup": 16.0,
+          "run": 23.0,
+          "total": 23.0
         },
         "p95": {
-          "setup": 391.0,
-          "run": 341.0,
-          "total": 713.0
+          "setup": 18.0,
+          "run": 23.0,
+          "total": 23.0
         },
         "p99": {
-          "setup": 469.0,
-          "run": 379.0,
-          "total": 809.0
+          "setup": 18.0,
+          "run": 23.0,
+          "total": 23.0
         },
         "observed_max": {
-          "setup": 469.0,
-          "run": 379.0,
-          "total": 809.0
+          "setup": 18.0,
+          "run": 23.0,
+          "total": 23.0
         },
-        "limited_sample": false,
-        "total_only": 2
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/copilot-seat/Full journeys · Copilot seat relay · Windows": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C1858",
+        "run_ids": [48063229949, 48064178730, 48064856510],
+        "p50": {
+          "setup": 29.0,
+          "run": 23.0,
+          "total": 23.0
+        },
+        "p95": {
+          "setup": 35.0,
+          "run": 27.0,
+          "total": 27.0
+        },
+        "p99": {
+          "setup": 35.0,
+          "run": 27.0,
+          "total": 27.0
+        },
+        "observed_max": {
+          "setup": 35.0,
+          "run": 27.0,
+          "total": 27.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Anthropic MPS": {
+        "samples": 9,
+        "distinct_runs": 3,
+        "source_set": "C21",
+        "run_ids": [46951780338, 47361549112, 47364208110],
+        "p50": {
+          "setup": 82.0,
+          "run": 273.0,
+          "total": 355.0
+        },
+        "p95": {
+          "setup": 128.0,
+          "run": 287.0,
+          "total": 415.0
+        },
+        "p99": {
+          "setup": 128.0,
+          "run": 287.0,
+          "total": 415.0
+        },
+        "observed_max": {
+          "setup": 128.0,
+          "run": 287.0,
+          "total": 415.0
+        },
+        "limited_sample": true,
+        "total_only": 0
       },
       "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Anthropic relay MPS": {
-        "samples": 96,
-        "distinct_runs": 94,
+        "samples": 9,
+        "distinct_runs": 3,
         "source_set": "C22",
+        "run_ids": [46951780338, 47361549112, 47364208110],
         "p50": {
-          "setup": 251.0,
-          "run": 246.0,
-          "total": 509.0
+          "setup": 109.0,
+          "run": 300.0,
+          "total": 409.0
         },
         "p95": {
-          "setup": 391.0,
-          "run": 409.0,
-          "total": 739.0
+          "setup": 159.0,
+          "run": 301.0,
+          "total": 460.0
         },
         "p99": {
-          "setup": 483.0,
-          "run": 534.0,
-          "total": 952.0
+          "setup": 159.0,
+          "run": 301.0,
+          "total": 460.0
         },
         "observed_max": {
-          "setup": 483.0,
-          "run": 534.0,
-          "total": 952.0
+          "setup": 159.0,
+          "run": 301.0,
+          "total": 460.0
         },
-        "limited_sample": false,
+        "limited_sample": true,
         "total_only": 0
       },
       "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Databricks Hosted": {
-        "samples": 95,
-        "distinct_runs": 93,
+        "samples": 9,
+        "distinct_runs": 3,
         "source_set": "C23",
+        "run_ids": [46951780338, 47361549112, 47364208110],
         "p50": {
-          "setup": 256.0,
-          "run": 256.0,
-          "total": 521.0
+          "setup": 93.0,
+          "run": 650.0,
+          "total": 743.0
         },
         "p95": {
-          "setup": 386.0,
-          "run": 346.0,
-          "total": 715.0
+          "setup": 146.0,
+          "run": 662.0,
+          "total": 808.0
         },
         "p99": {
-          "setup": 426.0,
-          "run": 384.0,
-          "total": 781.0
+          "setup": 146.0,
+          "run": 662.0,
+          "total": 808.0
         },
         "observed_max": {
-          "setup": 426.0,
-          "run": 384.0,
-          "total": 781.0
+          "setup": 146.0,
+          "run": 662.0,
+          "total": 808.0
         },
-        "limited_sample": false,
-        "total_only": 1
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Databricks Hosted GPT": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C24",
+        "run_ids": [47177803426, 47361549112, 47364208110],
+        "p50": {
+          "setup": 137.0,
+          "run": 163.0,
+          "total": 300.0
+        },
+        "p95": {
+          "setup": 138.0,
+          "run": 215.0,
+          "total": 353.0
+        },
+        "p99": {
+          "setup": 138.0,
+          "run": 215.0,
+          "total": 353.0
+        },
+        "observed_max": {
+          "setup": 138.0,
+          "run": 215.0,
+          "total": 353.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Databricks Hosted OSS": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C25",
+        "run_ids": [47177803426, 47361549112, 47364208110],
+        "p50": {
+          "setup": 111.0,
+          "run": 233.0,
+          "total": 378.0
+        },
+        "p95": {
+          "setup": 145.0,
+          "run": 267.0,
+          "total": 378.0
+        },
+        "p99": {
+          "setup": 145.0,
+          "run": 267.0,
+          "total": 378.0
+        },
+        "observed_max": {
+          "setup": 145.0,
+          "run": 267.0,
+          "total": 378.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/cowork-inference-staging/Cowork desktop tasks · Staging Anthropic MPS": {
+        "samples": 5,
+        "distinct_runs": 5,
+        "source_set": "C50",
+        "run_ids": [45532462528, 45550575204, 45672220380, 45723687331, 45772394151],
+        "p50": {
+          "setup": 212.0,
+          "run": 143.0,
+          "total": 363.0
+        },
+        "p95": {
+          "setup": 227.0,
+          "run": 160.0,
+          "total": 372.0
+        },
+        "p99": {
+          "setup": 227.0,
+          "run": 160.0,
+          "total": 372.0
+        },
+        "observed_max": {
+          "setup": 227.0,
+          "run": 160.0,
+          "total": 372.0
+        },
+        "limited_sample": true,
+        "total_only": 0
       },
       "integration/cowork-inference-windows/Cowork desktop tasks · Windows · Anthropic relay MPS": {
         "samples": 103,
@@ -2379,25 +2592,46 @@
         "samples": 95,
         "distinct_runs": 93,
         "source_set": "C28",
+        "fixed_wait_recalibration": {
+          "previous_seconds": 300,
+          "current_seconds": 90,
+          "phase_reduction_seconds": 210,
+          "statistics_scope": "Projected run/total statistics, not new live measurements: subtract the fixed 210s saving from C28 p50/p95/p99/observed_max; setup is unchanged. Add 210s to recover each original run/total statistic.",
+          "latency_evidence": {
+            "artifacts_reviewed": 100,
+            "usable_runs": 99,
+            "main_runs": 52,
+            "pr_runs": 47,
+            "excluded_run_ids": [45692880320],
+            "excluded_reason": "No JUnit artifact to verify the positive Phase B trace assertion",
+            "first_run_id": 45685517654,
+            "last_run_id": 46022985896,
+            "max_run_id": 45818731592,
+            "p50_seconds": 18.724,
+            "p95_seconds": 27.213,
+            "max_seconds": 30.198,
+            "method": "2026-11-25..27: first successful Phase B /v1/traces request start to the first restarted-files command artifact after wait_for_codex_span, with 2s added for ZIP timestamp rounding; conservative upper bounds, not exact first-positive-poll timestamps; nearest-rank p95"
+          }
+        },
         "p50": {
           "setup": 20.0,
-          "run": 495.0,
-          "total": 515.0
+          "run": 285.0,
+          "total": 305.0
         },
         "p95": {
           "setup": 26.0,
-          "run": 540.0,
-          "total": 564.0
+          "run": 330.0,
+          "total": 354.0
         },
         "p99": {
           "setup": 30.0,
-          "run": 551.0,
-          "total": 573.0
+          "run": 341.0,
+          "total": 363.0
         },
         "observed_max": {
           "setup": 30.0,
-          "run": 551.0,
-          "total": 573.0
+          "run": 341.0,
+          "total": 363.0
         },
         "limited_sample": false,
         "total_only": 0
@@ -2591,7 +2825,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/full/Full journeys · Codex · Windows": {
+      "integration/full-codex-windows/Full journeys · Codex · Windows": {
         "samples": 89,
         "distinct_runs": 87,
         "source_set": "C34",
@@ -2753,7 +2987,7 @@
         "limited_sample": true,
         "total_only": 0
       },
-      "integration/managed-opencode/Managed OpenCode self-managed (non-blocking)": {
+      "integration/managed-opencode/Managed OpenCode self-managed": {
         "samples": 97,
         "distinct_runs": 94,
         "source_set": "C37",
@@ -2861,7 +3095,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/opencode/Full journeys · OpenCode · Linux (non-blocking)": {
+      "integration/opencode/Full journeys · OpenCode · Linux": {
         "samples": 96,
         "distinct_runs": 94,
         "source_set": "C37",
@@ -2888,7 +3122,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/opencode/Full journeys · OpenCode · Windows (non-blocking)": {
+      "integration/opencode/Full journeys · OpenCode · Windows": {
         "samples": 96,
         "distinct_runs": 93,
         "source_set": "C40",
@@ -3023,61 +3257,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/soft-fail/Soft-fail journeys · claude · Linux (non-blocking)": {
-        "samples": 64,
-        "distinct_runs": 64,
-        "source_set": "C42",
-        "p50": {
-          "setup": 11.0,
-          "run": 594.0,
-          "total": 604.0
-        },
-        "p95": {
-          "setup": 14.0,
-          "run": 663.0,
-          "total": 675.0
-        },
-        "p99": {
-          "setup": 18.0,
-          "run": 816.0,
-          "total": 828.0
-        },
-        "observed_max": {
-          "setup": 18.0,
-          "run": 816.0,
-          "total": 828.0
-        },
-        "limited_sample": false,
-        "total_only": 0
-      },
-      "integration/soft-fail/Soft-fail journeys · claude · Windows (non-blocking)": {
-        "samples": 55,
-        "distinct_runs": 55,
-        "source_set": "C43",
-        "p50": {
-          "setup": 25.0,
-          "run": 1207.0,
-          "total": 1233.0
-        },
-        "p95": {
-          "setup": 33.0,
-          "run": 1309.0,
-          "total": 1344.0
-        },
-        "p99": {
-          "setup": 37.0,
-          "run": 1328.0,
-          "total": 1353.0
-        },
-        "observed_max": {
-          "setup": 37.0,
-          "run": 1328.0,
-          "total": 1353.0
-        },
-        "limited_sample": false,
-        "total_only": 0
-      },
-      "integration/vscode/Full journeys · VS Code Copilot Chat · Linux (non-blocking)": {
+      "integration/vscode/Full journeys · VS Code Copilot Chat · Linux": {
         "samples": 93,
         "distinct_runs": 91,
         "source_set": "C44",
@@ -3100,33 +3280,6 @@
           "setup": 33.0,
           "run": 205.0,
           "total": 231.0
-        },
-        "limited_sample": false,
-        "total_only": 0
-      },
-      "integration/vscode/Full journeys · VS Code Copilot Chat · Windows (non-blocking)": {
-        "samples": 94,
-        "distinct_runs": 91,
-        "source_set": "C44",
-        "p50": {
-          "setup": 26.0,
-          "run": 196.0,
-          "total": 221.0
-        },
-        "p95": {
-          "setup": 32.0,
-          "run": 215.0,
-          "total": 244.0
-        },
-        "p99": {
-          "setup": 40.0,
-          "run": 226.0,
-          "total": 251.0
-        },
-        "observed_max": {
-          "setup": 40.0,
-          "run": 226.0,
-          "total": 251.0
         },
         "limited_sample": false,
         "total_only": 0
@@ -3291,6 +3444,39 @@
           "total": 40.0
         },
         "limited_sample": false,
+        "total_only": 0
+      },
+      "integration/cowork-build-wheels/Cowork build wheels": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C2215",
+        "source_runs": [
+          "https://github.com/databricks/unity-gateway/actions/runs/47970182501",
+          "https://github.com/databricks/unity-gateway/actions/runs/47970186723",
+          "https://github.com/databricks/unity-gateway/actions/runs/47970191008"
+        ],
+        "scope": "Cold protected Linux preparation of macOS CPython 3.12 x86_64 build wheels; same checkout, Python setup, proxy download and artifact steps",
+        "p50": {
+          "setup": 3.0,
+          "run": 8.0,
+          "total": 8.0
+        },
+        "p95": {
+          "setup": 3.0,
+          "run": 9.0,
+          "total": 9.0
+        },
+        "p99": {
+          "setup": 3.0,
+          "run": 9.0,
+          "total": 9.0
+        },
+        "observed_max": {
+          "setup": 3.0,
+          "run": 9.0,
+          "total": 9.0
+        },
+        "limited_sample": true,
         "total_only": 0
       }
     },

@@ -12,6 +12,8 @@ export const SMART_ROUTER_OFF_REPLY = 'Smart Router is off';
 // Omnigent matches this warning exactly; update Omnigent if it changes.
 export const UNSUPPORTED_MODEL_LIST_WARNING = "⚠ smart routing unsupported";
 export const VALIDATION_FAILED_WARNING = "⚠ Smart Router couldn't validate this session's model list";
+// Matches `route_validation.TIMED_OUT_FAILURE_REASON` in Python.
+export const VALIDATION_TIMED_OUT_REASON = "Smart Router didn't respond in time";
 export const LOGS_DETAILS_HINT = '(/smart-router logs for details)';
 export const UNSUPPORTED_ROUTER_STATE = `ERROR ${LOGS_DETAILS_HINT}`;
 export const OMNI_LAUNCH_MODE = 'omni';

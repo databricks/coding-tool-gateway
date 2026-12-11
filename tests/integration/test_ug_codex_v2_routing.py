@@ -32,7 +32,7 @@ pytestmark = [
 ]
 
 CODEX_NATIVE_START_MODEL = "gpt-5.6-terra"
-CODEX_NATIVE_CATALOG_MODELS = ["gpt-5.6-terra", "gpt-6-luna"]
+CODEX_NATIVE_CATALOG_MODELS = ["gpt-5.6-terra", "gpt-6-luna", "gpt-6.1-sol"]
 
 
 def _seed_user_owned_native_codex_settings(session) -> tuple[Path, bytes, bytes]:
@@ -94,32 +94,39 @@ def test_ug_codex_native_v2_plain_assignment_routing(
 ):
     """Scenario: configure ug with a user-owned native v2 catalog that disables tools
     in code mode and an observer hook, then delegate one multiline file task with
-    subagent-only routing. The managed variant configures UG's static catalog through
-    the normal managed-fixture input. UG must expose the plaintext tool path. Launch with
-    the saved model, split `--model VALUE`, or managed equals-form `--model=VALUE` syntax.
+    subagent-only routing and orchestration enabled. The managed variant configures UG's
+    static catalog through the normal managed-fixture input. UG must expose the plaintext
+    tool path. Launch with the saved model, split `--model VALUE`, or managed equals-form
+    `--model=VALUE`.
 
-    Expected: every routing request has a paired HTTP 200 response and matching decision.
-    The request for the complete assignment selects the model used by completed native
-    child work. The parent stays on its selected model, overriding the saved model when
-    explicitly supplied. Requests use the configured Databricks provider through the recorder and
-    preserve the user's config, without user-supplied feature flags. The observer sees
-    the original task name; routed children carry the enabled attribution suffix.
+    Expected: the native message contains the exact requested assignment, optionally enclosed
+    by BEGIN and END lines; orchestration instructions may follow. Every routing request has a
+    paired HTTP 200 response and matching decision. The request for the complete native message
+    selects the model used by completed native child work. The parent stays on its selected
+    model, overriding the saved model when explicitly supplied. Requests use the configured
+    Databricks provider through the recorder and preserve the user's config, without
+    user-supplied native feature flags. The observer sees the original task name; routed
+    children carry the enabled attribution suffix.
     """
     session = live_session
     task = FileTask(session)
-    assignment = task.prompt + '\nKeep this literal: café λ; "quotes", \\slashes, {braces}.'
+    requested_assignment = (
+        task.prompt + '\nKeep this literal: café λ; "quotes", \\slashes, {braces}.'
+    )
     task_name = "ug_native_file"
     prompt = (
         f'Delegate to one native child with task_name "{task_name}". '
         "Set message to exactly the assignment between BEGIN and END, preserving the newline.\n"
-        f"BEGIN\n{assignment}\nEND\n"
+        f"BEGIN\n{requested_assignment}\nEND\n"
+        "If required, append orchestration instructions after the assignment, starting with "
+        '"Execution contract:" or "Delegated owner contract:" on a new line; '
+        "do not append unrelated text. "
         "Do not read the file yourself. Wait for the child and return only its file value."
     )
     catalog, original_config, original_catalog = _seed_user_owned_native_codex_settings(session)
     if managed_catalog:
         use_managed_config_fixture(session, "codex_lifecycle_a")
-    session.env["ENABLE_SMART_ROUTING_V2"] = "1"
-    session.env["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] = "1"
+    session.env["SMART_ROUTER_CONFIG_VERSION"] = "subagent_orch_v0"
     with TuiRequestRecorder(workspace) as recorder:
         session.run(
             "configure",
@@ -149,6 +156,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
             assert [m["slug"] for m in models if m["visibility"] == "list"] == [
                 "system.ai.gpt-5-6-terra",
                 "system.ai.gpt-6-luna",
+                "system.ai.gpt-6-1-sol",
             ]
             assert all(m.get("multi_agent_tools_in_code_mode") is not False for m in models)
             start_model = "system.ai.gpt-5-6-terra"
@@ -158,6 +166,26 @@ def test_ug_codex_native_v2_plain_assignment_routing(
             launch_args = ["--enable-smart-routing", "--", *model_args]
         session.record("launch-model.json", {"model": start_model, "args": launch_args})
         request_checkpoint = recorder.checkpoint()
+
+        def completed_assignment():
+            sessions = agent_sessions(session, "codex")
+            parents = [
+                records
+                for path, records in sessions.items()
+                if not is_child_session("codex", path, records)
+            ]
+            parent_turns = {
+                row["payload"]["turn_id"]
+                for records in parents
+                for row in records
+                if row.get("type") == "turn_context" and row.get("payload", {}).get("turn_id")
+            }
+            return any(codex.assistant_answers(records) for records in parents) and any(
+                codex.completed_file_read_turns(records, task.filename, task.value) - parent_turns
+                for path, records in sessions.items()
+                if is_child_session("codex", path, records)
+            )
+
         with AgentTerminal(
             session,
             "codex",
@@ -166,7 +194,12 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         ) as tui:
             tui.boot()
             tui.submit(prompt)
-            tui.wait_for_task(task, timeout=300)
+            tui.wait_for_task(
+                task,
+                timeout=300,
+                completion=completed_assignment,
+                description="a completed parent answer and child file read",
+            )
             tui.exit_normally()
 
         hooks = read_jsonl(session.home / ".codex/native-pre-tool-use.jsonl")
@@ -178,9 +211,20 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         }
         assert len(assignments) == 1, assignments
         native_assignment = assignments.pop()
-        # The parent may include the newline immediately before the END delimiter.
-        assert native_assignment in (assignment, assignment + "\n"), native_assignment
-        assignment = native_assignment
+        has_delimiters = native_assignment.startswith("BEGIN\n")
+        start = len("BEGIN\n") if has_delimiters else 0
+        assert native_assignment[start:].startswith(requested_assignment), native_assignment
+        remainder = native_assignment[start + len(requested_assignment) :]
+        if has_delimiters:
+            assert remainder == "\nEND" or remainder.startswith("\nEND\n"), native_assignment
+            remainder = remainder[len("\nEND") :]
+        if remainder.strip("\n"):
+            assert remainder.startswith("\n"), native_assignment
+            contract = remainder.lstrip("\n")
+            assert contract.startswith(("Execution contract:", "Delegated owner contract:")), (
+                native_assignment
+            )
+            assert contract.partition(":")[2].strip(), native_assignment
 
         routing_requests = [
             request
@@ -222,7 +266,9 @@ def test_ug_codex_native_v2_plain_assignment_routing(
                 }
             )
         session.record("codex-routing-responses.json", routing_receipts)
-        assert assignment in routing_prompts, "No route request carried the complete assignment"
+        assert native_assignment in routing_prompts, (
+            "No route request carried the complete assignment"
+        )
 
     # Native trust records may be added; user settings must remain intact.
     before, after = tomllib.loads(original_config.decode()), tomllib.loads(config.read_text())
@@ -253,11 +299,12 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         for row in decisions
     )
     assert routing_outcomes == decision_outcomes, (routing_outcomes, decision_outcomes)
-    assignment_digest = hashlib.sha256(assignment.encode("utf-8")).hexdigest()
+    assignment_digest = hashlib.sha256(native_assignment.encode("utf-8")).hexdigest()
     assignment_decisions = [
         row
         for row in decisions
-        if row.get("task_sha256") == assignment_digest and row.get("task_length") == len(assignment)
+        if row.get("task_sha256") == assignment_digest
+        and row.get("task_length") == len(native_assignment)
     ]
     assert assignment_decisions, "No routing decision matched the complete assignment"
     decision_ids = {row["decision_id"] for row in assignment_decisions}
@@ -281,12 +328,12 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         row
         for row in hooks
         if row.get("session_id") in decision_parent_ids
-        and row.get("tool_input", {}).get("message") == assignment
+        and row.get("tool_input", {}).get("message") == native_assignment
     ]
     assert matching_hooks, "No native hook carried the complete assignment"
     assert {row["session_id"] for row in matching_hooks} == decision_parent_ids
     for hook in matching_hooks:
-        assert hook["tool_input"]["message"] == assignment
+        assert hook["tool_input"]["message"] == native_assignment
         assert hook["tool_input"]["task_name"] == task_name
     session.record("codex-native-v2-pre-tool-use.json", matching_hooks)
 
@@ -306,7 +353,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     assert parent_contexts and child_contexts
     assert all(r.get("multi_agent_version") == "v2" for r in parent_contexts + child_contexts)
     parent_models = [
-        (metadata["id"], codex.completed_task_models(records, task.value))
+        (metadata["id"], codex.completed_task_models(records, None))
         for records, metadata in matching_parents
     ]
     assert parent_models and all(models == {start_model} for _, models in parent_models), (
@@ -318,7 +365,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     for records, metadata in child_sessions:
         child_path = metadata["source"]["subagent"]["thread_spawn"]["agent_path"]
         received_assignment = any(
-            content.get("text", "").endswith(assignment)
+            content.get("text", "").endswith(native_assignment)
             for row in records
             if row.get("type") == "response_item"
             and row.get("payload", {}).get("type") == "agent_message"
@@ -328,16 +375,15 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         )
         if not received_assignment:
             continue
-        task_complete = any(
-            row.get("type") == "event_msg"
-            and row["payload"].get("type") == "task_complete"
-            and row["payload"].get("turn_id") not in parent_turns
-            and task.value in (row["payload"].get("last_agent_message") or "")
-            for row in records
-        )
-        assert task_complete, child_path
         child_paths.append(child_path)
         child_ids.add(metadata["id"])
     assert child_paths, "No native child received the complete assignment"
     assert all(path == f"/root/{task_name}__sr_on" for path in child_paths)
-    assert_subagent_routed(session, "codex", task, decision_ids=decision_ids, child_ids=child_ids)
+    assert_subagent_routed(
+        session,
+        "codex",
+        task,
+        decision_ids=decision_ids,
+        child_ids=child_ids,
+        file_read_evidence=True,
+    )

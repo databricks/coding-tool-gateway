@@ -1,11 +1,14 @@
 """Offline negative controls for the live CUJ's native-session evidence reader."""
 
 import copy
+import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from tests.e2e_cuj.helpers import tui_request_recorder
 from tests.e2e_cuj.helpers.constants import CLAUDE, CODEX, INFERENCE_PATHS
 from tests.e2e_cuj.helpers.evidence import (
     BaseCujHelper,
@@ -21,12 +24,230 @@ from tests.e2e_cuj.helpers.evidence import (
 )
 from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, RecordedResponse
 from tests.e2e_cuj.test_cuj4_smart_routing import (
+    _claude_usage_report_is_visible,
+    _codex_savings_matches_selection,
+    _completed_codex_usage_reports,
     _smart_router_band_hidden,
     _smart_router_band_shown,
     _smart_router_hint_shown,
 )
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
+
+
+@pytest.mark.parametrize(
+    "delivery_workspace", ["https://ws.example.com", "https://other.example.com"]
+)
+def test_recorder_retargets_only_current_workspace_mcp_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivery_workspace: str
+):
+    upstream = "https://ws.example.com"
+    state_path = tmp_path / ".ucode" / "state.json"
+    state_path.parent.mkdir(exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "current_workspace": upstream,
+                "workspaces": {upstream: {"managed_mcp_servers": []}},
+                "user_mcp_delivery": {"workspace": delivery_workspace, "servers": []},
+            }
+        )
+    )
+    monkeypatch.setattr(tui_request_recorder, "WORKSPACE_POLICY_PATH", tmp_path / "no-policy")
+
+    with tui_request_recorder.TuiRequestRecorder(upstream) as recorder:
+        recorder.retarget_session(tmp_path)
+        state = json.loads(state_path.read_text())
+        assert state["current_workspace"] == recorder.url
+        assert state["workspaces"][recorder.url] == state["workspaces"][upstream]
+        assert state["user_mcp_delivery"]["workspace"] == (
+            recorder.url if delivery_workspace == upstream else delivery_workspace
+        )
+
+
+def test_recorder_retargets_machine_mcp_urls_with_session(tmp_path, monkeypatch):
+    upstream = "https://ws.example.com"
+    managed = tmp_path / "managed_config.toml"
+    original = (
+        f'[mcp_servers.fixture]\nurl = "{upstream}/mcp"\n'
+        f'[mcp_servers.other]\nurl = "{upstream}.evil/mcp"\n'
+    )
+    managed.write_text(original)
+    state_path = tmp_path / ".ucode" / "state.json"
+    state_path.parent.mkdir(exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "current_workspace": upstream,
+                "workspaces": {
+                    upstream: {
+                        "managed_file_fingerprints": {
+                            "codex": {"path": str(managed), "fingerprint": {"exists": False}}
+                        }
+                    }
+                },
+            }
+        )
+    )
+    backup_dir = state_path.parent / "managed-backups"
+    backup_dir.mkdir()
+    snapshot = backup_dir / "codex.last-applied.toml"
+    snapshot.write_text(original)
+    manifest_path = backup_dir / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "files": {
+                    "codex": {
+                        "path": str(managed),
+                        "last_applied_file": snapshot.name,
+                        "last_applied_sha256": hashlib.sha256(original.encode()).hexdigest(),
+                    }
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(tui_request_recorder, "WORKSPACE_POLICY_PATH", tmp_path / "no-policy")
+    monkeypatch.setattr(tui_request_recorder, "MANAGED_PATHS", (managed,))
+
+    def copy_managed(argv, *, check):
+        assert argv[:2] == ["sudo", "cp"] and check
+        Path(argv[3]).write_text(Path(argv[2]).read_text())
+
+    monkeypatch.setattr(tui_request_recorder.subprocess, "run", copy_managed)
+    with tui_request_recorder.TuiRequestRecorder(upstream) as recorder:
+        recorder.retarget_session(tmp_path)
+        assert f'url = "{recorder.url}/mcp"' in managed.read_text()
+        assert f'url = "{upstream}.evil/mcp"' in managed.read_text()
+        assert f'url = "{upstream}/mcp"' not in managed.read_text()
+        assert snapshot.read_text() == managed.read_text()
+        assert snapshot.read_bytes() == managed.read_bytes()
+        assert json.loads(manifest_path.read_text())["files"]["codex"]["last_applied_sha256"] == (
+            hashlib.sha256(managed.read_bytes()).hexdigest()
+        )
+        assert json.loads(state_path.read_text())["workspaces"][recorder.url][
+            "managed_file_fingerprints"
+        ]["codex"]["fingerprint"]["exists"]
+
+
+def test_cuj4_savings_matches_the_selection_in_the_native_footer_not_quoted_prose():
+    prompt = "› Ask Codex to do anything\n\n"
+    estimate = "smart router ON · est. saved $0.53 (53% vs main model) · Main model"
+    for footer in (
+        estimate,
+        estimate.replace("$0.53", "$0.00"),
+        estimate.replace("est. saved", "est. extra cost"),
+        "smart router ON ·\n est. saved <$0.01 (0% vs main\n model) · Main model",
+    ):
+        assert _codex_savings_matches_selection(prompt + footer, model_changed=True)
+        assert not _codex_savings_matches_selection(prompt + footer, model_changed=False)
+    unchanged = estimate + "\n\n" + prompt + "smart router ON · Main model"
+    assert _codex_savings_matches_selection(unchanged, model_changed=False)
+    assert not _codex_savings_matches_selection(unchanged, model_changed=True)
+    for model_changed in (False, True):
+        assert not _codex_savings_matches_selection(estimate, model_changed=model_changed)
+        assert not _codex_savings_matches_selection(
+            prompt + estimate.replace("ON", "OFF"), model_changed=model_changed
+        )
+
+
+def test_cuj4_codex_usage_requires_a_fresh_root_result_and_its_completed_answer(tmp_path):
+    session = SimpleNamespace(home=tmp_path)
+    path = tmp_path / ".codex/sessions/root.jsonl"
+    report = "Smart Routing usage\nNo completed requests yet."
+    result = {
+        "type": "event_msg",
+        "payload": {
+            "type": "item_completed",
+            "turn_id": "usage",
+            "item": {
+                "type": "DynamicToolCall",
+                "tool": "ug_smart_router",
+                "arguments": {"action": "usage"},
+                "status": "completed",
+                "success": True,
+                "content_items": [{"type": "inputText", "text": json.dumps({"report": report})}],
+            },
+        },
+    }
+    answer = {
+        "type": "event_msg",
+        "payload": {
+            "type": "task_complete",
+            "turn_id": "other",
+            "last_agent_message": f"```text\n{report}\n```",
+        },
+    }
+    write_rows(path, [result, answer])
+    assert _completed_codex_usage_reports(session, {}) == []
+    answer["payload"]["turn_id"] = "usage"
+    write_rows(path, [result, answer])
+    assert _completed_codex_usage_reports(session, {}) == [report]
+    assert _completed_codex_usage_reports(session, {"root.jsonl": 2}) == []
+    write_rows(path, [answer])
+    assert _completed_codex_usage_reports(session, {}) == []
+    answer["payload"]["last_agent_message"] = "An invented estimate"
+    write_rows(path, [result, answer])
+    with pytest.raises(AssertionError):
+        _completed_codex_usage_reports(session, {})
+    write_rows(
+        path,
+        [{"type": "session_meta", "payload": {"source": {"subagent": {}}}}, result, answer],
+    )
+    assert _completed_codex_usage_reports(session, {}) == []
+
+
+def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
+    pane = (
+        "Usage\nActual estimated cost: $0.4700\nBaseline estimated cost: $1.0000\n"
+        "Smart Routing   Est. saved $0.53 (53%)\nOpen Claude's Usage screen\n"
+        "Requests (completed responses; newest last)\nWhen Model Baseline Would cost Actual Saved\n"
+        "1s claude-sonnet-5 claude-opus-4-8 $1.0000 $0.4700 $0.5300\n"
+        "Usage by model\nclaude-sonnet-5 ($0.4700)\n"
+    )
+    routed_models = {"system.ai.claude-sonnet-5"}
+    docked_pane = (
+        "\n".join(f"❯ Earlier request about claude-sonnet-5 │{line}" for line in pane.splitlines())
+        + "\n❯ "
+    )
+    for screen in (
+        pane,
+        docked_pane,
+        pane.replace("$0.53", "<$0.01").replace("53%", "0%"),
+        pane.replace("$0.53", "$0.00").replace("53%", "0%"),
+        pane.replace("Est. saved", "Est. extra cost"),
+        pane.replace("cost: ", "cost:\n"),
+    ):
+        assert _claude_usage_report_is_visible(
+            screen, model_changed=True, routed_models=routed_models
+        )
+    unchanged = (
+        pane.replace("$0.53", "$0.00")
+        .replace("53%", "0%")
+        .replace("$0.4700", "$1.0000")
+        .replace("claude-opus-4-8", "claude-sonnet-5")
+    )
+    assert _claude_usage_report_is_visible(
+        unchanged, model_changed=False, routed_models=routed_models
+    )
+    assert not _claude_usage_report_is_visible(
+        pane, model_changed=False, routed_models=routed_models
+    )
+    for screen in (
+        pane + "❯ Ask Claude\n",
+        pane.replace("$0.53", "$unknown"),
+        pane.replace("$0.4700", "unavailable"),
+        pane.replace("$1.0000", "unavailable"),
+        pane.replace("Requests (completed responses; newest last)", ""),
+        pane.replace("Open Claude's Usage screen", ""),
+        pane.replace("1s claude-sonnet-5", "1s claude-sonnet-5-5"),
+        docked_pane.replace("1s claude-sonnet-5", "1s claude-sonnet-5-5"),
+        "💰 Est. saved with smart routing $0.53 (53%)\n❯ \nAuto · smart router ON\n",
+    ):
+        assert not _claude_usage_report_is_visible(
+            screen, model_changed=True, routed_models=routed_models
+        )
 
 
 @pytest.mark.parametrize("enabled, first_prompt", [(True, True), (True, False), (False, False)])

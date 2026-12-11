@@ -256,6 +256,29 @@ class FileTask:
             return not child and antigravity.answer_contains(session, self.value)
         return assistant_answer_contains(session, agent, self.value, child=child)
 
+    def wrong_final_answer(self, session, agent: str) -> str | None:
+        """The finished Codex turn's answer when it read the file and then answered another value.
+
+        A completed turn cannot change, so waiting for the right value only burns the timeout."""
+        if agent != "codex":
+            return None
+        for path, records in agent_sessions(session, agent).items():
+            if is_child_session(agent, path, records):
+                continue
+            read = False
+            for record in records:
+                read = read or self.value in "".join(tool_outputs(agent, [record]))
+                payload = record.get("payload", {})
+                if (
+                    read
+                    and record.get("type") == "event_msg"
+                    and payload.get("type") == "task_complete"
+                    and payload.get("last_agent_message")
+                    and self.value not in payload["last_agent_message"]
+                ):
+                    return payload["last_agent_message"]
+        return None
+
     def assert_completed(self, session, agent: str, *, child: bool = False) -> None:
         if agent != "antigravity":
             sessions = agent_sessions(session, agent)
@@ -367,8 +390,12 @@ def assert_subagent_routed(
     *,
     decision_ids: set[str] | None = None,
     child_ids: set[str] | None = None,
+    file_read_evidence: bool = False,
 ) -> None:
     """Require a real gateway decision correlated with an actual child start."""
+    assert not file_read_evidence or (agent == "codex" and isinstance(task, FileTask)), (
+        "file_read_evidence requires a Codex FileTask"
+    )
     root = session.home / ".ucode"
     decisions = read_jsonl(root / f"{agent}-smart-routing-decisions.jsonl")
     if decision_ids is not None:
@@ -399,6 +426,11 @@ def assert_subagent_routed(
             parent_id = source.get("subagent", {}).get("thread_spawn", {}).get("parent_thread_id")
             if not parent_id:
                 continue
+            file_read_turns = (
+                codex.completed_file_read_turns(records, task.filename, task.value)
+                if file_read_evidence and isinstance(task, FileTask)
+                else set()
+            )
             # A child rollout starts with inherited parent history. Exclude
             # those turn IDs so a parent's answer/model cannot satisfy this check.
             parent_turn_ids = set()
@@ -429,7 +461,11 @@ def assert_subagent_routed(
                         row.get("type") == "event_msg"
                         and payload.get("type") == "task_complete"
                         and payload.get("turn_id") in routed_turn_ids
-                        and task.value in (payload.get("last_agent_message") or "")
+                        and (
+                            payload.get("turn_id") in file_read_turns
+                            if file_read_evidence
+                            else task.value in (payload.get("last_agent_message") or "")
+                        )
                     ):
                         linked.append(
                             {

@@ -24,6 +24,9 @@ def pytest_configure(config):
     boundary = config.getoption("confcutdir")
     if boundary is None or Path(boundary).resolve() != Path(__file__).parent:
         raise pytest.UsageError("Run with --confcutdir=tests/e2e_cuj to exclude unit-test mocks.")
+    # The confcutdir excludes the root conftest, so load the CI quarantine plugin here.
+    config.pluginmanager.import_plugin("tests.quarantine")
+    config.pluginmanager.import_plugin("tests.retry_budget")
 
 
 def _scrubbed(error: DatabricksError) -> RuntimeError:
@@ -51,26 +54,33 @@ def cuj(request, setup_workspace, tmp_path_factory):
     print(f"CUJ artifacts: {artifacts}")
     with tempfile.TemporaryDirectory(prefix="ug-cuj-", dir="/tmp") as temporary:
         workspace = Workspace(request.cls.workspace)
-        with TuiRequestRecorder(workspace.url) as recorder:
-            session = UserSession(
-                Path(temporary), Path(shutil.which("ug")), artifacts, class_bearer
-            )
-            try:
-                published = workspace.config()
+        recorder = TuiRequestRecorder(workspace.url)
+        session = UserSession(Path(temporary), Path(shutil.which("ug")), artifacts, class_bearer)
+        failure = None
+        try:
+            with recorder:
                 try:
-                    yield session, workspace, recorder
-                finally:
+                    published = workspace.config()
                     try:
-                        workspace.assert_unchanged(published)
+                        yield session, workspace, recorder
                     finally:
                         try:
-                            session.revert_machine_wide(
-                                "cleanup-revert", "CUJ teardown left machine-wide agent settings"
-                            )
+                            workspace.assert_unchanged(published)
                         finally:
-                            record_machine_wide_leak(request)
-            except DatabricksError as error:
-                raise _scrubbed(error) from None
+                            try:
+                                session.revert_machine_wide(
+                                    "cleanup-revert",
+                                    "CUJ teardown left machine-wide agent settings",
+                                )
+                            finally:
+                                record_machine_wide_leak(request)
+                except DatabricksError as error:
+                    raise _scrubbed(error) from None
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            recorder.record_evidence(session, failure)
 
 
 @pytest.fixture(autouse=True)

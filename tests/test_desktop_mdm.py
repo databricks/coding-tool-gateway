@@ -15,6 +15,7 @@ from unittest.mock import Mock
 import pytest
 from typer.testing import CliRunner
 
+from tests.integration.utils.model_discovery import claude_desktop_model_id
 from tests.test_desktop_bundle import system_source as system_source
 from ucode import (
     cli,
@@ -69,13 +70,15 @@ def device(system_source, monkeypatch, tmp_path):
     state.auth = Mock(return_value="provisioning-secret")
     monkeypatch.setattr(mdm.databricks, "get_databricks_token", state.auth)
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([state.manifest], None)
+        managed_config,
+        "fetch_managed_coding_agent_configs",
+        lambda *a, **_: ([state.manifest], None),
     )
     monkeypatch.setattr(
         setup,
         "list_anthropic_model_catalog",
         lambda *a, **kw: AnthropicModelCatalog(
-            model_ids=["system.ai.claude-sonnet-4-6", "system.ai.gpt-5"],
+            model_ids=["system.ai.claude-sonnet-4-6", "system.ai.gpt-5", "main.models.custom"],
             model_id_to_display_name={},
         ),
     )
@@ -96,6 +99,42 @@ def _snapshot(device):
     }
 
 
+@pytest.mark.parametrize("alias_source", ["none", "workspace", "schema"])
+@pytest.mark.parametrize(
+    "custom", ["main.models.custom", "main.mcao.my_gpt_model_service", "main.mcao.claude_gpt"]
+)
+def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, alias_source, custom):
+    alias = f"anthropic-aigw-12345678-{custom.rsplit('.', 1)[0]}.other"
+    device.manifest["enabled_agents"][0]["config"]["models"] = {
+        "model_services": [custom, "system.ai.gpt-5"]
+    }
+
+    def catalog(*args, parent_schema=None, **kwargs):
+        advertised = (alias_source == "workspace" and parent_schema is None) or (
+            alias_source == "schema" and parent_schema == custom.rsplit(".", 1)[0]
+        )
+        return AnthropicModelCatalog([alias] if advertised else [custom], {})
+
+    monkeypatch.setattr(setup, "list_anthropic_model_catalog", catalog)
+
+    for _ in range(2):
+        mdm.configure(WORKSPACE, "admin")
+        policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
+        assert json.loads(policy["inferenceModels"]) == [
+            {
+                "name": claude_desktop_model_id(custom, custom_services=True)
+                if alias_source != "none"
+                else custom,
+                "labelOverride": custom,
+            },
+            {
+                "name": "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
+                "labelOverride": "GPT 5",
+                "prefer1m": True,
+            },
+        ]
+
+
 def test_provision_without_account_has_no_admin_credentials_or_user_writes(device, tmp_path):
     shutil.rmtree(tmp_path / "Desktop")
     mdm.configure(WORKSPACE, "ADMIN_PROFILE")
@@ -103,7 +142,17 @@ def test_provision_without_account_has_no_admin_credentials_or_user_writes(devic
     assert all(isinstance(value, str) for value in policy.values())
     assert policy["inferenceGatewayBaseUrl"] == f"{WORKSPACE}/ai-gateway/anthropic"
     assert json.loads(policy["inferenceModels"]) == [
-        {"name": "system.ai.claude-sonnet-4-6", "labelOverride": "Claude Sonnet 4.6"}
+        {
+            "name": claude_desktop_model_id("system.ai.claude-sonnet-4-6"),
+            "labelOverride": "Claude Sonnet 4.6",
+            "behavesAs": "claude-sonnet-4-6",
+        },
+        {
+            "name": claude_desktop_model_id("system.ai.gpt-5"),
+            "labelOverride": "GPT 5",
+            "prefer1m": True,
+        },
+        {"name": "main.models.custom", "labelOverride": "main.models.custom"},
     ]
     assert policy["modelDiscoveryEnabled"] == "false"
     assert policy["toolSearchEnabled"] == "true"
@@ -217,12 +266,22 @@ def test_provision_rejects_shared_host_selection_before_auth(device, workspace_k
 @pytest.mark.parametrize("reason", [None, "FEATURE_DISABLED: coding agent configs unavailable"])
 def test_provision_without_managed_config(device, monkeypatch, reason):
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([], reason)
+        managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: ([], reason)
     )
     mdm.configure(WORKSPACE, "admin")
     policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
     assert json.loads(policy["inferenceModels"]) == [
-        {"name": "system.ai.claude-sonnet-4-6", "labelOverride": "Claude Sonnet 4.6"}
+        {
+            "name": claude_desktop_model_id("system.ai.claude-sonnet-4-6"),
+            "labelOverride": "Claude Sonnet 4.6",
+            "behavesAs": "claude-sonnet-4-6",
+        },
+        {
+            "name": claude_desktop_model_id("system.ai.gpt-5"),
+            "labelOverride": "GPT 5",
+            "prefer1m": True,
+        },
+        {"name": "main.models.custom", "labelOverride": "main.models.custom"},
     ]
     assert not (device.source / ".mcp.json").exists()
 
@@ -264,7 +323,7 @@ def test_failed_discovery_or_download_preserves_previous_deployment(device, monk
     device.skill += b"New version.\n"
     if failure == "fetch":
         monkeypatch.setattr(
-            managed_config, "fetch_managed_coding_agent_configs", lambda *a: (None, "denied")
+            managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: (None, "denied")
         )
     elif failure == "malformed_mcp":
         device.manifest["mcp_servers"]["names"].append("bad-name")
@@ -390,7 +449,7 @@ def test_dry_run_has_no_auth_discovery_or_writes(device, monkeypatch):
     assert not device.source.exists() and not mdm.MDM_ROOT.exists()
 
 
-@pytest.mark.parametrize("platform", ["linux", "win32"])
+@pytest.mark.parametrize("platform", ["linux"])
 def test_platform_guard(monkeypatch, platform):
     monkeypatch.setattr(mdm, "sys", SimpleNamespace(platform=platform))
     with pytest.raises(RuntimeError):
@@ -401,6 +460,7 @@ def test_platform_guard(monkeypatch, platform):
 def test_shared_runtime_checks_access_but_retains_virtualenv_path(monkeypatch, tmp_path, private):
     executable = tmp_path / "venv/bin/python"
     resolved = tmp_path / "system/python"
+    monkeypatch.setattr(mdm, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(Path, "exists", lambda p: True)
     monkeypatch.setattr(Path, "is_file", lambda p: True)
     monkeypatch.setattr(Path, "is_dir", lambda p: False)
@@ -509,6 +569,7 @@ def test_runtime_probe_reads_installed_package_path(monkeypatch):
 
 
 def test_runtime_rejects_untrusted_cli_before_version_discovery(monkeypatch, tmp_path):
+    monkeypatch.setattr(mdm, "sys", SimpleNamespace(platform="darwin"))
     candidate = tmp_path / "databricks"
     candidate.write_text("untrusted test file")
     candidate.chmod(0o777)
@@ -637,7 +698,9 @@ def test_global_preserves_existing_auth_flow(device, monkeypatch, agent, externa
     monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
     if external_auth:
         monkeypatch.setenv(external_auth, "external-credential-input")
-    monkeypatch.setattr(cli, "_parse_profile_option", lambda value: [(WORKSPACE, value)])
+    monkeypatch.setattr(
+        cli, "list_profile_entries", lambda **kw: [{"name": "PROVISIONING", "host": WORKSPACE}]
+    )
     monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)
     # The merge path; managed runs are covered in test_published_agent_config.py.
     monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **kw: "token")

@@ -47,6 +47,7 @@ $script:metrics = @{}
 $script:diagnostics = @{}
 $script:composer = $null
 $script:composerClickedAt = 0
+$script:picker = $null
 $script:pickerWindows = @()
 $script:pickerNewWindows = [Collections.Generic.HashSet[int]]::new()
 
@@ -144,7 +145,7 @@ function Find-Target($windows, $role, $name, $matchValue) {
 function Invoke-Action($action, $argsList) {
     $first = if ($argsList.Count -gt 0) { [string]$argsList[0] } else { '' }
     $second = if ($argsList.Count -gt 1) { [string]$argsList[1] } else { '' }
-    if ($action -ne 'type') { $script:composer = $null }
+    if ($action -ne 'type') { $script:composer = $null; $script:picker = $null }
     $windows = if ($action -in @('click', 'wait')) { @() } else { @(Get-Windows) }
     if (-not $windows.Count -and ($action -notin @('click', 'wait'))) { throw "Process $ProcessId has no window" }
     switch ($action) {
@@ -201,7 +202,7 @@ function Invoke-Action($action, $argsList) {
                     if ($isPicker) { $script:diagnostics.activation = 'selection' }
                     $pattern.Select()
                 } else {
-                    if ($isPicker) { $script:diagnostics.activation = 'focus' }
+                    if ($isPicker) { $script:diagnostics.activation = 'focus'; $script:picker = @($first, $second) }
                     $target.SetFocus()
                 }
                 if ($isPicker) { $script:diagnostics.activation_succeeded = $true }
@@ -229,16 +230,44 @@ function Invoke-Action($action, $argsList) {
                 $focusClock = [Diagnostics.Stopwatch]::StartNew()
                 $hasFocus = $script:composer.Current.HasKeyboardFocus
                 $script:metrics.composer_focus_before_wait = [int]$hasFocus
+                $refocuses = 0
                 try {
                     while (-not $hasFocus) {
                         $sinceClick = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:composerClickedAt) / [Diagnostics.Stopwatch]::Frequency
-                        if ($sinceClick -ge 60) { throw 'The composer did not receive keyboard focus' }
+                        # Python stops waiting for type at 60 s; fail first so this error and its metrics reach the report.
+                        if ($sinceClick -ge 45) { throw 'The composer did not receive keyboard focus' }
+                        # The app can keep focus elsewhere while it re-renders after its app-server restart.
+                        $script:composer.SetFocus()
+                        $refocuses++
                         Start-Sleep -Milliseconds 250
                         $hasFocus = $script:composer.Current.HasKeyboardFocus
                     }
                 } finally {
                     $script:metrics.composer_focus_wait_ms = $focusClock.Elapsed.TotalMilliseconds
+                    $script:metrics.composer_refocuses = $refocuses
                 }
+            }
+            if ($script:picker) {
+                # The app takes focus back while it reloads models after a restart; Enter must reach the picker.
+                $refocusClock = [Diagnostics.Stopwatch]::StartNew()
+                $refocuses = 0
+                try {
+                    while ($true) {
+                        try {
+                            # A window can vanish mid-lookup while the app reloads; poll again.
+                            $current = Find-Target @(Get-Windows) $script:picker[0] $script:picker[1] $false
+                            if ($current -and $current.Current.HasKeyboardFocus) { break }
+                            if ($current) { $current.SetFocus(); $refocuses++ }
+                        } catch [Windows.Automation.ElementNotAvailableException] { }
+                        # Python stops waiting for type at 60 s; fail first so this error and its metrics reach the report.
+                        if ($refocusClock.Elapsed.TotalSeconds -ge 45) { throw 'The model picker did not keep keyboard focus' }
+                        Start-Sleep -Milliseconds 250
+                    }
+                } finally {
+                    $script:metrics.picker_refocuses = $refocuses
+                    $script:metrics.picker_focus_wait_ms = $refocusClock.Elapsed.TotalMilliseconds
+                }
+                $script:picker = $null
             }
             $focused = $automation::FocusedElement.Current.ProcessId
             if ($focused -ne $ProcessId) { throw "Keyboard focus is in process $focused, not $ProcessId" }

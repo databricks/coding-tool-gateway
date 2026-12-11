@@ -12,7 +12,7 @@ and tracing are disabled. Tests neither provision nor validate fixture definitio
 | `claude_haiku` | Included | Excluded |
 | `claude_sonnet` | Included; default | Excluded |
 | `kimi` | Included | Included |
-| `gemini_flash` | Excluded | Excluded |
+| `gemini_flash` | Included | Excluded |
 
 Independent gateway catalogs, Codex's native model/list, and exact TUI picker inventories must agree.
 Claude's built-in Default action is not a catalog entry; banners use catalog display names,
@@ -20,9 +20,9 @@ while gateway inference checks require the exact service/alias.
 Compatible `ug_e2e.other_models.claude_decoy` and `codex_decoy` must be discoverable in their
 own schema but absent from the scoped picker. Claude's decoy catalog includes both decoys.
 Claude discovery aliases must be enabled;
-Kimi and GPT Luna use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
+Kimi, GPT Luna and Gemini use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
 
-Eleven independently configured model cases cover picker discovery, default launches, and explicit models.
+Twelve independently configured model cases cover picker discovery, default launches, and explicit models.
 Picker cases dismiss the menu without changing selection, then complete a task on the default.
 Separate cases cover bare `ug`, `ug claude`, and `ug codex` TUI first tasks and Claude print/Codex
 exec defaults. Each additional compatible model gets its own headless task case.
@@ -66,6 +66,13 @@ uv run pytest -c tests/e2e_cuj/pytest.ini --confcutdir=tests/e2e_cuj \
 
 ## Model sources in CUJ9
 
+During the Bedrock Runtime cutover, CUJ2 and CUJ9 accept either the existing Anthropic
+provider and its Haiku target or the Bedrock Runtime provider and its Haiku target. Each
+workspace's published configuration selects the pair; Claude and Copilot must agree.
+CUJ7 always uses Bedrock Runtime. After the test change merges, update the CUJ2 and CUJ9
+published configurations and retain the old provider for several days for rollback. Remove
+the temporary Anthropic compatibility path after the rollback window.
+
 `test_cuj9_model_sources.py` uses
 `https://dbc-93fdd3cb-4b13.cloud.databricks.com`, workspace `7474659962444308`.
 Its 14 cases cover native discovery and default inference for Claude Code, Codex,
@@ -79,9 +86,9 @@ Re-enable it once that route is fixed (AIGTWY-5588).
 
 | Agent | Explicit MPS deep link | Explicit model service | Wildcard |
 | --- | --- | --- | --- |
-| Claude Code | `ug_e2e.providers.anthropic.claude-haiku-5-5` | `ug_e2e.models.claude_sonnet` | `ug_e2e.other_models.*` includes both aliases |
+| Claude Code | `ug_e2e.providers.bedrock_runtime.us.anthropic.claude-haiku-5-5` | `ug_e2e.models.claude_sonnet` | `ug_e2e.other_models.*` includes both aliases |
 | Codex | `ug_e2e.providers.openai.gpt-6-luna` | `ug_e2e.models.gpt_luna` | `ug_e2e.other_models.*` includes only `codex_decoy` |
-| Copilot CLI | `ug_e2e.providers.anthropic.claude-haiku-5-5` | `system.ai.gpt-6-luna` (hosted) | `ug_e2e.providers.openai.*` adds the qualified GPT model |
+| Copilot CLI | `ug_e2e.providers.bedrock_runtime.us.anthropic.claude-haiku-5-5` | `system.ai.gpt-6-luna` (hosted) | `ug_e2e.providers.openai.*` adds the qualified GPT model |
 
 Each source contributes distinct models, so wildcard expansion cannot hide a
 missing explicit source. Claude and Codex default to their custom model services;
@@ -105,6 +112,8 @@ for all three agents, and Copilot VS Code integration is off. The suite reads an
 validates this live configuration; it does not load a local configuration artifact.
 The CUJ service principal needs access to the workspace and named services.
 Tests never change the published configuration, services, or grants.
+Claude discovery requires the exact source-model picker inventory with no Auto row
+under the managed default preset.
 
 Direct API probes on 2026-11-16 verified inference with the Anthropic catalog's
 `anthropic-aigw-e6dfbcac-ug_e2e.other_models.codex_decoy` alias when the request
@@ -134,32 +143,33 @@ published CodingAgentConfig without `UCODE_MANAGED_CONFIG_STUB`. They enable thi
 before their existing installed `ug configure`, then compare the entire profile and metadata
 JSON with the expected structure and values. This includes model labels, helper arguments and
 refresh settings, headers, discovery settings, and CUJ1's OTLP fields. The profile uses either
-the published Databricks-hosted Claude models or the Anthropic provider service and selected model.
-CUJ2 requires `Claude Haiku 5.5` for its `claude-haiku-5-5` Anthropic target, including when discovery
+the published Databricks-hosted Claude models or the Bedrock provider service and selected model.
+CUJ2 requires `Claude Haiku 5.5` for its `us.anthropic.claude-haiku-5-5` target, including when discovery
 echoes that target ID as the display name. Actual and expected profile JSON are retained in
 `desktop-profile.json` for failures.
 Both also require the personal profile's bytes to survive and metadata to retain its entry.
 They do not launch Desktop or execute the credential helper.
 
-CUJ3's existing Claude picker journey also configures beside a personal Desktop profile and checks
-every profile/metadata byte after its existing configure call. Its scoped
-aliases use names such as `ug_e2e.models.claude_haiku`, which Desktop's Claude-family filter does
-not accept, so existing files must remain unchanged and UG must not save selection state.
-Successful Desktop profiles remain covered by CUJ1/CUJ2. No extra CUJ test or configure is added.
+CUJ3's existing Claude picker journey also configures beside a personal Desktop profile and
+compares the complete generated profile and metadata after configure. It checks scoped custom
+numeric Desktop service IDs, including `ug_e2e.models.claude_haiku` and `ug_e2e.models.gpt_luna`,
+with full entity names as labels and the existing MCP registrations. Claude Code's gateway
+catalog/picker still uses its existing discovery IDs. The personal profile is preserved;
+these checks do not launch Desktop's native GUI.
 
 CUJ2's Claude and Codex MPS inference cases ask for a short greeting. Each requires a completed
 native parent turn matching that prompt, a nonempty answer, the expected provider/model and
 its paired HTTP 200 response. Random request IDs correlate traffic without requiring models
 to repeat them. File, skill, MCP and subagent tasks keep their expected-value assertions.
 
-CUJ2's Copilot CLI entry uses the Anthropic MPS, `ug_e2e.providers.anthropic`, with VS Code
-integration on. Its headless file task, with no `--model`, must start on `claude-haiku-5-5`,
+CUJ2's Copilot CLI entry uses the Bedrock Runtime MPS, `ug_e2e.providers.bedrock_runtime`, with VS Code
+integration on. Its headless file task, with no `--model`, must start on `us.anthropic.claude-haiku-5-5`,
 send the provider header on every Messages request that carries the task, and get a non-empty
 HTTP 200 for each.
 
-CUJ3's Copilot case reads Copilot's live registry: exactly the four Claude-visible scoped services,
+CUJ3's Copilot case reads Copilot's live registry: exactly the five Claude-visible scoped services,
 under their full names on the Anthropic route (Copilot picks wires by model name, and these names
-fall back to it), with no Gemini and no decoys. Its TUI task completes on `claude_sonnet`.
+fall back to it), with no decoys. Its TUI task completes on `claude_sonnet`.
 
 A separate CUJ2 Claude TUI case checks default Model Provider Service support with the
 first-prompt/subagent routing preset. It checks the managed MPS header and paired HTTP 200 on
@@ -180,23 +190,23 @@ Its Auto toggle journey returns from a manual model through `/model auto`.
 The full-screen alias assertion is temporarily commented out with a TODO: Claude
 2.1.290 exposes internal Auto aliases in some headers and in `/status`. Model-selection
 and routing-indicator assertions remain enabled.
-It runs the managed-default and explicit-model journeys and seven
+It runs the managed-default and explicit-model journeys and explicit
 `SMART_ROUTER_CONFIG_VERSION` presets using the shared version constants. With no selector,
 managed smart routing leaves the first prompt unrouted: the admin's default model completes the
 file task, no `routes:select` request is sent, and the Smart Router Orchestrator context reaches
 that inference request. Each preset runs as independent tests so a slow live subagent call
 cannot fail unrelated assertions: one first-prompt-then-explicit-subagent journey per agent
-(14 cases, including the Auto preset, with Claude ending in the native background-task wait) and one Claude-only status
-band/hint row/toggle journey per preset (6 cases, which needs no delegation or background-task
-wait).
+(including the Auto savings preset for both agents, with Claude ending in the native
+background-task wait) and separate Claude status band/hint row/toggle journeys
+without delegation or a background-task wait.
 The CUJ derives routing and orchestration assertions from each agent's resolved preset flags.
-Its Codex Auto case uses the shared `subagent_auto_v0` selector, checks Auto above
+Its Codex Auto case uses the shared `subagent_auto_savings_v0` selector, checks Auto above
 the regular models in one native picker, chooses an alternate main model by its display
 name and one of its supported reasoning efforts, and requires a completed file task
 with paired gateway inference on that model and effort and no first-prompt routing request.
 It then switches to a manual model and back to Auto, requiring both choosers to reopen.
-An additional Claude-only selector journey overrides the version with
-`subagent_auto_v0_claude_only`, checks startup Auto with the managed default model,
+An additional Claude selector journey uses
+`subagent_auto_savings_v0`, checks startup Auto with the managed default model,
 selects a regular model and verifies the band and footer show OFF, then returns
 to Auto and verifies both show ON. It selects the first available alternative with Down and Enter,
 and checks that saving updates
@@ -204,7 +214,9 @@ the prompt hint without adding a transcript notice. The managed replacement
 picker contains one Auto row; only regular model rows supply alternate inference targets.
 The journey completes a real main-model file task with paired gateway request/response
 evidence, dismisses a pending choice with Escape, and reopens on the saved model.
-Saving that same model skips the cache warning. After restart, it serves a second file task.
+Saving that same model skips the cache warning. Before the restart, the session has sent exactly
+one routes:validate request (HTTP 200, `is_supported: true`), so returning to Auto reused that
+result. After restart, it serves a second file task.
 Managed settings stay byte-identical across model selections. Launch may retarget only
 the gateway URL and auth helper host to the recording proxy; all other configured settings
 must remain identical. The existing main/subagent journey also includes Auto
@@ -212,6 +224,24 @@ and verifies its correlated routing decision, real model IDs, and completed answ
 The selector journey has its own class-scoped user session so its saved main-model
 preference cannot change later preset journeys. Its native evidence baseline is captured
 before Claude starts, including sessions whose transcript begins with model commands.
+The parent/child journey runs both agents with `subagent_auto_savings_v0` and
+`subagent_orch_savings_v0_blind_subagent_model`. Claude opens `/smart-router usage`
+before the first task, requires an empty state with no model request, and retains
+its native ANSI capture. After the hidden-file tasks complete, it requires numeric
+actual and baseline costs, savings and request history in the same usage pane.
+Codex invokes `$smart-router usage` before the first task and after the completed
+tasks, checking fresh successful tool results and the exact report in a completed
+answer. It shows an empty state first, then numeric costs, savings, requests and
+routed-model usage. This skill command makes model calls; its report excludes its
+own turn. Both agents retain separate native captures for each preset.
+Codex also requires a footer estimate when routing changes a model; when every routed
+child keeps the main model, its footer retains the ON indicator without an estimate.
+Claude's usage pane reports zero savings for that case. Changed models can save money, cost more, or
+cost the same; the journey accepts each outcome without fixing a dollar amount.
+It rejects transcript quotations and retains the native ANSI screen and model evidence before exit.
+This uses the workspace's published main model and the router's actual child choice;
+no model response or price is injected.
+
 Component tests independently verify the preset values. The resulting expectations are:
 
 | Selector | First prompt routed | Orchestrator context | Child on first prompt | Explicitly requested child |
@@ -274,6 +304,12 @@ Each preset also runs public `ug revert` in cleanup, including after a failed as
 interactive launches' OS-managed settings cannot contaminate the next preset's configuration.
 The Claude and Codex explicit-model precedence cases both run; the routing-disabled case
 still requires a separately preconfigured workspace.
+The Codex app-server case launches `ug codex app-server` with
+`UG_CODEX_FIRST_PROMPT_ROUTING_FILE` set. Under `first_prompt_and_subagent_no_orch_v0` the file
+must exist, and its command, run with a file-task prompt and without the session's preset
+selector, must send one prompt-correlated `routes:select` request with Codex route options and
+print the router's selection as the Codex model. Under `subagent_orch_v0` no file is written.
+It doesn't apply the printed model to a Codex thread.
 
 With the same live prerequisites:
 
@@ -293,7 +329,7 @@ HTTP evidence and no router request. It never seeds Auto aliases in shared setti
 
 CUJ7 includes independent Claude and Codex saved-provider smart-routing journeys. Its existing
 before/after checks require no published CodingAgentConfig. Each journey configures its agent
-with the shared Anthropic or OpenAI provider, then launches the real TUI with only
+with the shared Bedrock Runtime or OpenAI provider, then launches the real TUI with only
 `--enable-smart-routing`. A routed native child reads a hidden local file; both child and parent
 must return its value. Recorded requests require the saved provider header on routing and
 inference, successful paired responses, and a selected offered model applied to the child.

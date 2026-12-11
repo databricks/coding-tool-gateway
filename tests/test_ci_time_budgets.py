@@ -7,9 +7,12 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+
+from scripts.ci_time_budget import junit_has_retries
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -17,35 +20,47 @@ SCRIPT = ROOT / "scripts" / "ci_time_budget.py"
 BUDGETS = ROOT / ".github" / "ci-time-budgets.json"
 
 
+def _workflow_jobs(name):
+    source = (WORKFLOWS / name).read_text(encoding="utf-8")
+    return dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", source))
+
+
 def test_every_ci_job_checks_a_budget():
     assert BUDGETS.is_file(), "CI jobs have no shared budgets yet"
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
-    for workflow in (
-        "ci",
-        "integration",
-        "publish-skills-test",
-        "user-journey-test-required",
-        "zizmor",
+    live_steps_use = "- uses: ./.ug-ci-trusted/.github/actions/live-steps"
+    live_steps = (ROOT / ".github/actions/live-steps/action.yml").read_text(encoding="utf-8")
+    assert "- name: Mark setup done" in live_steps
+    for workflow, budget_key in (
+        ("ci", "ci"),
+        ("integration", "integration"),
+        ("publish-skills-test", "publish-skills-test"),
+        ("user-journey-test-required", "user-journey-test-required"),
+        ("zizmor", "zizmor"),
     ):
         source = (WORKFLOWS / f"{workflow}.yml").read_text().split("\njobs:\n", 1)[1]
         jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", source))
         for job_id, job in jobs.items():
             if re.search(r"(?m)^    uses: ", job):
                 continue
-            assert job_id in budgets[workflow], (workflow, job_id)
-            variants = budgets[workflow][job_id]
+            assert job_id in budgets[budget_key], (workflow, job_id)
+            variants = budgets[budget_key][job_id]
             assert variants and all(
                 set(budget) == {"setup", "run", "total"} for budget in variants.values()
             )
             name = re.search(r"(?m)^    name: (.+)$", job).group(1)
             if "${{" not in name:
                 assert name in variants, (workflow, job_id, name)
-            if "steps: *live-steps" in job:
-                continue
             if "steps: *managed-steps" in job:
                 job = jobs["managed"]
             assert "budget-start" in job or "Start the budget clock" in job, (workflow, job_id)
-            assert "budget-setup-done" in job or "Mark setup done" in job, (workflow, job_id)
+            # Live lanes mark setup done inside the shared action.
+            assert (
+                "budget-setup-done" in job
+                or "Mark setup done" in job
+                or live_steps_use in job
+                or ("BUDGET_RUN_STARTED=" in job and "BUDGET_RUN_ENDED=" in job)
+            ), (workflow, job_id)
             assert "budget-check" in job or "Check this job's time budget" in job, (
                 workflow,
                 job_id,
@@ -88,19 +103,153 @@ def test_job_over_budget_fails(tmp_path):
     assert "over budget" in result.stdout.lower()
 
 
-def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget(tmp_path):
+@pytest.mark.parametrize(
+    ("workflow", "job", "name", "seconds", "exit_code"),
+    [
+        ("integration", "managed-opencode", "Managed OpenCode self-managed", 215.952, 0),
+        (
+            "integration",
+            "dedicated-cuj",
+            "E2E CUJs · CUJ 8 · Second managed-settings writer",
+            305.115,
+            0,
+        ),
+        ("integration", "antigravity", "Full journeys · Antigravity · Linux", 630.908, 0),
+        ("ci", "unit-windows", "Unit tests · Windows · 6/64", 92.774, 0),
+        ("ci", "e2e-shards", "Agent launch tests · OpenCode · Linux", 364.069, 0),
+        ("ci", "e2e-shards", "Agent launch tests · OpenCode · Linux", 356.023, 0),
+        ("integration", "managed-opencode", "Managed OpenCode self-managed", 240, 0),
+        ("integration", "managed-opencode", "Managed OpenCode self-managed", 240.001, 1),
+    ],
+)
+@pytest.mark.parametrize("retried", [False, True])
+@pytest.mark.parametrize("report_count", [1, 2])
+def test_retry_budget_covers_recovered_runs_and_rejects_overruns(
+    tmp_path, workflow, job, name, seconds, exit_code, retried, report_count
+):
+    # JUnit suite time includes failed attempts and retry delays, even after recovery.
+    marker = '<property name="ug_retried" value="true"/>' if retried else ""
+    reports = []
+    for index in range(report_count):
+        report = tmp_path / f"junit-{index}.xml"
+        report.write_text(
+            f'<testsuites><testsuite time="{seconds / report_count}"><testcase>'
+            f"<properties>{marker}</properties></testcase></testsuite></testsuites>"
+        )
+        reports.extend(["--junit", str(report)])
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(BUDGETS),
+            "--workflow",
+            workflow,
+            "--job",
+            job,
+            "--name",
+            name,
+            "--started",
+            "100",
+            "--run-started",
+            "110",
+            "--ended",
+            "1000",
+            "--run-seconds",
+            "0",
+            *reports,
+        ],
+        text=True,
+        capture_output=True,
+    )
+    expected = exit_code if retried else 1
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert f"run: {seconds:g}s /" in result.stdout
+    if expected:
+        assert "::error::Over budget" in result.stdout
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+@pytest.mark.parametrize("scenario", ["clean", "call", "setup", "teardown", "failed", "no_retry"])
+def test_real_pytest_retry_evidence_survives_junit_and_xdist(tmp_path, workers, scenario):
+    case = tmp_path / "test_attempt.py"
+    case.write_text(
+        textwrap.dedent(f"""\
+        import pytest
+        attempts = 0
+
+        @pytest.fixture
+        def attempt():
+            global attempts
+            attempts += 1
+            if {scenario!r} == 'setup':
+                assert attempts > 1
+            yield
+            if {scenario!r} == 'teardown':
+                assert attempts > 1
+
+        def test_attempt(attempt):
+            if {scenario!r} == 'call':
+                assert attempts > 1
+            assert {scenario!r} not in ('failed', 'no_retry')
+        """)
+    )
+    report = tmp_path / "junit.xml"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "tests.retry_budget",
+            "-o",
+            "addopts=",
+            "-n",
+            str(workers),
+            "--reruns",
+            "0" if scenario == "no_retry" else "1",
+            f"--confcutdir={tmp_path}",
+            f"--junitxml={report}",
+            str(case),
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PYTEST_ADDOPTS": ""},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == (1 if scenario in ("failed", "no_retry") else 0), (
+        result.stdout + result.stderr
+    )
+    root = ET.parse(report).getroot()
+    assert junit_has_retries(root) == (scenario not in ("clean", "no_retry"))
+
+
+def test_duplicate_junit_cases_without_retry_marker_do_not_get_extra_time():
+    root = ET.fromstring(
+        '<testsuites><testsuite><testcase classname="a" name="b"><failure/></testcase>'
+        '<testcase classname="a" name="b"><error/></testcase></testsuite></testsuites>'
+    )
+    assert not junit_has_retries(root)
+
+
+def test_live_shard_setup_summary_shows_download_stalls_outside_test_budget(tmp_path):
     source = (WORKFLOWS / "integration.yml").read_text(encoding="utf-8")
     job = source.split("\n  live-shard-times:\n", 1)[1].split("\n  cujs:\n", 1)[0]
     steps = (
         "*budget-start",
         "actions/checkout@",
         "Mark live-shard checkout complete",
-        "pattern: integration-full-claude-windows-latest-shard*",
+        "pattern: integration-full-*-windows-latest-shard*",
         "Mark full-shard download complete",
+        "pattern: integration-full-*-ubuntu-22.04*shard*",
+        "Mark Linux-full-shard download complete",
         "pattern: integration-anthropic-mps-claude-windows-latest-shard*",
         "Mark MPS-shard download complete",
         "pattern: e2e-cujs-*shard*",
         "Mark CUJ-shard download complete",
+        "pattern: integration-managed-codex-smart-routing-shard*",
+        "Mark managed-smart-shard download complete",
         "*budget-setup-done",
         "Summarize live-shard setup",
         "*budget-check",
@@ -116,9 +265,11 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
         "BUDGET_JOB_STARTED": "100",
         "BUDGET_COVERAGE_CHECKOUT_DONE": "104",
         "BUDGET_COVERAGE_FULL_DONE": "234",
-        "BUDGET_COVERAGE_MPS_DONE": "235",
-        "BUDGET_COVERAGE_CUJ_DONE": "236",
-        "BUDGET_RUN_STARTED": "237",
+        "BUDGET_COVERAGE_LINUX_FULL_DONE": "235",
+        "BUDGET_COVERAGE_MPS_DONE": "236",
+        "BUDGET_COVERAGE_CUJ_DONE": "237",
+        "BUDGET_COVERAGE_MANAGED_SMART_DONE": "238",
+        "BUDGET_RUN_STARTED": "239",
     }
     bash = shutil.which("bash")
     assert bash is not None
@@ -127,8 +278,10 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
     for row in (
         "| Checkout and clock start | 4 |",
         "| Full-shard artifacts | 130 |",
+        "| Linux-full-shard artifacts | 1 |",
         "| MPS-shard artifacts | 1 |",
         "| CUJ-shard artifacts | 1 |",
+        "| Managed-smart-shard artifacts | 1 |",
         "| Other setup | 1 |",
     ):
         assert row in text
@@ -153,16 +306,16 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
             "--started",
             "100",
             "--run-started",
-            "237",
+            "239",
             "--ended",
-            "238",
+            "240",
         ],
         text=True,
         capture_output=True,
         check=False,
     )
-    assert result.returncode != 0
-    assert "setup 137s > 20s" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "::notice::Setup over budget: 139s > 20s" in result.stdout
 
 
 def test_job_within_budget_passes(tmp_path):
@@ -264,8 +417,11 @@ def test_blocking_jobs_do_not_suppress_budget_failures():
         "zizmor",
     ):
         source = (WORKFLOWS / f"{workflow}.yml").read_text()
-        check = source.split("name: Check this job's time budget\n", 1)[1]
-        check = re.split(r"(?m)^(?:      - |  [a-z0-9-]+:)", check, maxsplit=1)[0]
+        check = re.split(
+            r"(?m)^(?:      - |  [a-z0-9-]+:)",
+            source.split("name: Check this job's time budget\n", 1)[1],
+            maxsplit=1,
+        )[0]
         assert "if: ${{ github.event_name == 'pull_request' && !cancelled() }}" in check
         assert "continue-on-error:" not in check
         if workflow != "user-journey-test-required":
@@ -280,9 +436,7 @@ def test_blocking_jobs_do_not_suppress_budget_failures():
         for job_id, job in jobs.items():
             if re.search(r"(?m)^    (?:uses: |continue-on-error: true$)", job):
                 continue
-            if "steps: *live-steps" in job:
-                job = jobs["smoke"]
-            elif "steps: *managed-steps" in job:
+            if "steps: *managed-steps" in job:
                 job = jobs["managed"]
             check = re.search(
                 r"(?m)^      - (?:[&*]budget-check\b|name: Check this job's time budget$)", job
@@ -299,14 +453,20 @@ def test_blocking_jobs_do_not_suppress_budget_failures():
 @pytest.mark.parametrize(
     ("budget", "phase"),
     [
-        ({"setup": 9, "run": 20, "total": 100}, "setup"),
         ({"setup": 10, "run": 19, "total": 100}, "run"),
-        ({"setup": 10, "run": 20, "total": 29}, "total"),
+        ({"setup": 10, "run": 20, "total": 19}, "total"),
     ],
 )
-def test_each_phase_independently_fails_when_over_budget(tmp_path, budget, phase):
+@pytest.mark.parametrize("retried", [False, True])
+def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, phase, retried):
     budgets = tmp_path / "budgets.json"
     budgets.write_text(json.dumps({"ci": {"sample": {"sample": budget}}}))
+    report = tmp_path / "junit.xml"
+    marker = '<property name="ug_retried" value="true"/>' if retried else ""
+    report.write_text(
+        f'<testsuites><testsuite time="999"><testcase><properties>{marker}'
+        "</properties></testcase></testsuite></testsuites>"
+    )
     result = subprocess.run(
         [
             sys.executable,
@@ -324,7 +484,9 @@ def test_each_phase_independently_fails_when_over_budget(tmp_path, budget, phase
             "--run-started",
             "110",
             "--ended",
-            "130",
+            "150" if retried else "130",
+            "--retry-junit",
+            str(report),
         ],
         text=True,
         capture_output=True,
@@ -332,6 +494,8 @@ def test_each_phase_independently_fails_when_over_budget(tmp_path, budget, phase
     )
     assert result.returncode != 0
     assert f"{phase} " in result.stdout.split("::error::", 1)[1]
+    assert f"run: {40 if retried else 20}s /" in result.stdout
+    assert "setup: 10s / 10s" in result.stdout
 
 
 def test_every_dynamic_ci_shard_has_a_budget():
@@ -347,7 +511,11 @@ def test_every_dynamic_ci_shard_has_a_budget():
     shard_job = jobs["e2e-shards"]
     groups = re.search(r"group: \[([^\]]+)\]", shard_job).group(1).split(", ")
     names = re.findall(r"(?m)^            name: (.+)$", shard_job)
-    assert len(groups) == len(names)
+    # The Windows OpenCode leg runs as four shards of the same name, so only that name
+    # repeats; all shard legs report the one shared budget entry.
+    assert len(set(names)) == len(groups)
+    repeated = {name for name in names if names.count(name) > 1}
+    assert repeated == {"Agent launch tests · OpenCode"}
     expected = {f"{name} · {os_name}" for name in names for os_name in ("Linux", "Windows")}
     assert set(budgets["ci"]["e2e-shards"]) == expected
 
@@ -419,11 +587,10 @@ def _merge_queue_shape(source):
 
 def test_every_integration_matrix_variant_has_a_budget():
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
-    source = (WORKFLOWS / "integration.yml").read_text(encoding="utf-8")
-    jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", source))
+    jobs = _workflow_jobs("integration.yml")
 
-    def values(job, field):
-        match = re.search(rf"(?m)^        {field}: (.+)$", jobs[job])
+    def values(suite, job, field):
+        match = re.search(rf"(?m)^        {field}: (.+)$", suite[job])
         assert match, (job, field)
         expression = match.group(1)
         if expression.startswith("["):
@@ -439,55 +606,62 @@ def test_every_integration_matrix_variant_has_a_budget():
     expected = {
         "smoke": {
             f"Smoke journeys · {agent.capitalize()} · {os_name(os)}"
-            for agent in values("smoke", "agent")
-            for os in values("smoke", "os")
+            for agent in values(jobs, "smoke", "agent")
+            for os in values(jobs, "smoke", "os")
         }
     }
-    full_matrix = jobs["full"].split("      matrix:\n", 1)[1].split("\n    env:", 1)[0]
-    full_entries = []
-    for block in re.split(r"(?m)^          - ", full_matrix)[1:]:
+    for job_id in ("full", "full-codex-windows"):
+        full_matrix = jobs[job_id].split("      matrix:\n", 1)[1].split("\n    env:", 1)[0]
+        full_entries = []
+        for block in re.split(r"(?m)^          - ", full_matrix)[1:]:
+            fields = dict(line.strip().split(":", 1) for line in block.splitlines() if ":" in line)
+            full_entries.append({key: value.strip().strip('"') for key, value in fields.items()})
+        expected[job_id] = {
+            f"Full journeys · {entry['agent'].capitalize()} · {os_name(entry['os'])}"
+            + (" · Smart routing" if entry.get("smart_routing") == "true" else "")
+            for entry in full_entries
+        }
+    # The Claude legs (anthropic-mps) and Copilot legs (anthropic-mps-copilot)
+    # of the staging lane each keep their own budget variants.
+    mps_matrix = jobs["anthropic-mps"].split("      matrix:\n", 1)[1].split("\n    env:", 1)[0]
+    anthropic = set()
+    for block in re.split(r"(?m)^          - ", mps_matrix)[1:]:
         fields = dict(line.strip().split(":", 1) for line in block.splitlines() if ":" in line)
-        full_entries.append({key: value.strip().strip('"') for key, value in fields.items()})
-    expected["full"] = {
-        f"Full journeys · {entry['agent'].capitalize()} · {os_name(entry['os'])}"
-        + (" · Smart routing" if entry.get("smart_routing") == "true" else "")
-        for entry in full_entries
-    }
-    matrix_line = re.search(r"(?m)^        include: (.+)$", jobs["anthropic-mps"]).group(1)
-    choices = re.findall(r"'(\[[^']+\])'", matrix_line)
-    assert choices, matrix_line
-    anthropic_entries = [entry for choice in choices for entry in json.loads(choice)]
-    expected["anthropic-mps"] = {
-        f"Anthropic MPS - Staging workspace · {entry['agent'].capitalize()} · {os_name(entry['os'])}"
-        + (" (non-blocking)" if entry["agent"] == "copilot" else "")
-        for entry in anthropic_entries
-    }
-    expected["soft-fail"] = {
-        f"Soft-fail journeys · {agent} · {os_name(os)} (non-blocking)"
-        for agent in values("soft-fail", "agent")
-        for os in values("soft-fail", "os")
+        entry = {key: value.strip().strip('"') for key, value in fields.items()}
+        anthropic.add(f"Anthropic MPS - Staging workspace · Claude · {os_name(entry['os'])}")
+    expected["anthropic-mps"] = anthropic
+    expected["anthropic-mps-copilot"] = {
+        f"Anthropic MPS - Staging workspace · Copilot · {os_name(os)}"
+        for os in values(jobs, "anthropic-mps-copilot", "os")
     }
     for job, label in (
         ("opencode", "OpenCode"),
         ("copilot", "Copilot"),
-        ("vscode", "VS Code Copilot Chat"),
     ):
         expected[job] = {
-            f"Full journeys · {label} · {os_name(os)} (non-blocking)" for os in values(job, "os")
+            f"Full journeys · {label} · {os_name(os)}" for os in values(jobs, job, "os")
         }
     expected["managed"] = {
-        f"Managed config · {agent.capitalize()}" for agent in values("managed", "agent")
+        f"Managed config · {agent.capitalize()}" for agent in values(jobs, "managed", "agent")
     }
     expected["managed-smart"] = {"Managed config · Codex · Smart routing"}
     assert "BUDGET_WORKFLOW: integration" in jobs["managed-smart"]
     assert "BUDGET_JOB_NAME: Managed config · Codex · Smart routing" in jobs["managed-smart"]
     assert "steps: *managed-steps" in jobs["managed-smart"]
-    for job, platform in (
-        ("cowork-inference-windows", "Windows"),
-        ("cowork-inference-macos", "macOS"),
+    # integration.yml calls the shared cowork.yml, whose leg tables are its input defaults.
+    cowork = (WORKFLOWS / "cowork.yml").read_text(encoding="utf-8")
+    for job, platform, sources_input in (
+        ("cowork-inference-windows", "Windows", "windows_sources"),
+        ("cowork-inference-macos", "macOS", "macos_sources"),
     ):
-        sources = re.findall(r"(?m)^            name: (.+)$", jobs[job])
-        expected[job] = {f"Cowork desktop tasks · {platform} · {name}" for name in sources}
+        default = re.search(
+            rf"(?m)^      {sources_input}:\n(?:        .+\n)*?        default: '(.+)'$", cowork
+        )
+        assert default, sources_input
+        expected[job] = {
+            f"Cowork desktop tasks · {platform} · {source['name']}"
+            for source in json.loads(default.group(1))
+        }
     for job, names in expected.items():
         assert names, job
         assert set(budgets["integration"][job]) == names
@@ -502,10 +676,15 @@ def test_every_integration_matrix_variant_has_a_budget():
 
 
 def test_budget_steps_do_not_inherit_job_level_secrets():
+    # The shared live-steps action runs the budget steps for every live lane.
     for workflow in ("ci", "integration", "publish-skills-test", "zizmor"):
         source = (WORKFLOWS / f"{workflow}.yml").read_text(encoding="utf-8")
         secret_free = source.split("env: &budget-secret-free\n", 1)[1].split("        run:", 1)[0]
-        check = source.split("name: Check this job's time budget\n", 1)[1].split("\n      - ", 1)[0]
+        check = re.split(
+            r"(?m)^(?:      - |  [a-z0-9-]+:)",
+            source.split("name: Check this job's time budget\n", 1)[1],
+            maxsplit=1,
+        )[0]
         cleared_at_start = set(re.findall(r"(?m)^          ([A-Z_]+): ''$", secret_free))
         cleared_at_check = set(re.findall(r"(?m)^          ([A-Z_]+): ''$", check))
         if workflow == "integration":
@@ -524,6 +703,17 @@ def test_budget_steps_do_not_inherit_job_level_secrets():
             names = set(re.findall(r"(?m)^      ([A-Z_]+): .*secrets\.", header))
             assert names <= cleared_at_start, (workflow, job_id, names - cleared_at_start)
             assert names <= cleared_at_check, (workflow, job_id, names - cleared_at_check)
+
+    # The shared live-steps action marks setup done inside every live lane;
+    # its cleared list must cover every secret the calling jobs set.
+    action = (ROOT / ".github/actions/live-steps/action.yml").read_text(encoding="utf-8")
+    action_cleared = set(re.findall(r"(?m)^        ([A-Z_]+): ''$", action))
+    assert action_cleared
+    for workflow_name in ("integration.yml", "integration-advisory.yml"):
+        for job_id, job in _workflow_jobs(workflow_name).items():
+            header = job.split("\n    steps:", 1)[0]
+            names = set(re.findall(r"(?m)^      ([A-Z_]+): .*secrets\.", header))
+            assert names <= action_cleared, (workflow_name, job_id, names - action_cleared)
 
 
 def test_trusted_user_journey_budget_fails_on_overrun(tmp_path):
@@ -706,11 +896,12 @@ def test_trusted_user_journey_reports_missing_budget(tmp_path):
 def test_trusted_gate_accounts_for_budget_checkout_in_setup():
     workflow = (WORKFLOWS / "user-journey-test-required.yml").read_text(encoding="utf-8")
     assert workflow.index("name: Read the PR's time budget") < workflow.index(
-        "name: Mark setup done"
-    )
-    assert workflow.index("name: Mark setup done") < workflow.index(
         "name: Require meaningful user-journey coverage"
     )
+    assert workflow.index("name: Require meaningful user-journey coverage") < workflow.index(
+        'echo "BUDGET_RUN_STARTED='
+    )
+    assert workflow.count('echo "BUDGET_RUN_STARTED=') == 1
 
 
 def test_shards_share_one_budget_per_operating_system():
@@ -848,7 +1039,7 @@ def test_pi_windows_budget_covers_observed_successful_test_run():
     assert result.returncode == 0, result.stdout + result.stderr
     assert "setup: 221s /" in result.stdout
     assert "run: 286s /" in result.stdout
-    assert "total: 507s /" in result.stdout
+    assert "total: 286s /" in result.stdout
 
 
 def test_artifact_audit_budget_allows_observed_download_latency():
@@ -876,3 +1067,275 @@ def test_artifact_audit_budget_allows_observed_download_latency():
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("run_seconds", "exit_code"), [(19, 0), (21, 1)])
+def test_test_work_budget_excludes_setup_upload_and_runner_stalls(tmp_path, run_seconds, exit_code):
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(
+        json.dumps({"ci": {"sample": {"sample": {"setup": 10, "run": 20, "total": 30}}}})
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(budgets),
+            "--workflow",
+            "ci",
+            "--job",
+            "sample",
+            "--name",
+            "sample",
+            "--started",
+            "100",
+            "--run-started",
+            "342",
+            "--ended",
+            "999",
+            "--run-seconds",
+            str(run_seconds),
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    assert "setup: 242s / 10s" in result.stdout
+    assert f"run: {run_seconds}s / 20s" in result.stdout
+    assert f"total: {run_seconds}s / 30s" in result.stdout
+    assert "::notice::" in result.stdout
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+@pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
+def test_step_clock_accumulates_only_pr_work_and_preserves_failure(tmp_path, exit_code, event):
+    bash = shutil.which("bash")
+    assert bash is not None
+    source = (WORKFLOWS / "ci.yml").read_text()
+    step = source.split("name: Run every check and list each failure\n", 1)[1]
+    body = step.split("        run: |\n", 1)[1].split("      - ", 1)[0]
+    prefix = textwrap.dedent(body).split("failed=()", 1)[0]
+    output = tmp_path / "env"
+    result = subprocess.run(
+        [bash, "-eo", "pipefail", "-c", prefix + f"echo executed\nexit {exit_code}\n"],
+        cwd=ROOT if event == "pull_request" else tmp_path,
+        env={
+            **os.environ,
+            "GITHUB_ENV": str(output),
+            "GITHUB_EVENT_NAME": event,
+            "BUDGET_RUN_SECONDS": "12.5",
+            "BUDGET_PYTHON": sys.executable,
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == exit_code, result.stderr
+    assert result.stdout.strip() == "executed"
+    if event == "pull_request":
+        key, value = output.read_text().strip().split("=")
+        assert key == "BUDGET_RUN_SECONDS"
+        assert float(value) >= 12.5
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
+@pytest.mark.parametrize("failure", ["exit", "native", "throw"])
+def test_powershell_clock_preserves_native_exit_and_error_semantics(tmp_path, event, failure):
+    pwsh = shutil.which("pwsh")
+    assert pwsh is not None
+    source = (WORKFLOWS / "ci.yml").read_text()
+    step = source.split("name: Windows provisioning helpers (PowerShell 7)\n", 1)[1]
+    body = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+    command = {
+        "exit": "exit 7",
+        "native": '& $env:CLOCK_CHILD -c "import sys; sys.exit(7)"',
+        "throw": 'throw "expected failure"',
+    }[failure]
+    body = body.replace("./tests/mdm/windows-provision.Tests.ps1", command)
+    # These are the runner's native PowerShell preamble and exit-code suffix.
+    body = "$ErrorActionPreference = 'stop'\n" + body
+    body += "\nif (Test-Path variable:LASTEXITCODE) { exit $LASTEXITCODE }"
+    output = tmp_path / "env"
+    result = subprocess.run(
+        [pwsh, "-NoLogo", "-NoProfile", "-Command", body],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CLOCK_CHILD": sys.executable,
+            "GITHUB_ENV": str(output),
+            "GITHUB_EVENT_NAME": event,
+            "BUDGET_RUN_SECONDS": "12.5",
+            "BUDGET_PYTHON": sys.executable,
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == (1 if failure == "throw" else 7), result.stdout + result.stderr
+    if event == "pull_request":
+        key, value = output.read_text(encoding="utf-8-sig").strip().split("=")
+        assert key == "BUDGET_RUN_SECONDS"
+        assert float(value) >= 12.5
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize(("seconds", "exit_code"), [(136.05, 0), (141, 1)])
+def test_junit_clock_excludes_nested_setup_and_upload(tmp_path, seconds, exit_code):
+    report = tmp_path / "junit.xml"
+    report.write_text(f'<testsuites><testsuite time="{seconds}"/></testsuites>')
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(
+        json.dumps({"ci": {"sample": {"sample": {"setup": 65, "run": 140, "total": 195}}}})
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(budgets),
+            "--workflow",
+            "ci",
+            "--job",
+            "sample",
+            "--name",
+            "sample",
+            "--started",
+            "100",
+            "--run-started",
+            "136",
+            "--ended",
+            "1000",
+            "--run-seconds",
+            "0",
+            "--junit",
+            str(report),
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    assert f"run: {seconds:g}s / 140s" in result.stdout
+
+
+@pytest.mark.parametrize("empty_report", [False, True])
+def test_measured_job_without_test_work_evidence_fails(tmp_path, empty_report):
+    report_args = []
+    if empty_report:
+        report = tmp_path / "junit.xml"
+        report.write_text("<testsuites/>")
+        report_args = ["--junit", str(report)]
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(
+        json.dumps({"ci": {"sample": {"sample": {"setup": 10, "run": 20, "total": 30}}}})
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(budgets),
+            "--workflow",
+            "ci",
+            "--job",
+            "sample",
+            "--name",
+            "sample",
+            "--started",
+            "100",
+            "--run-started",
+            "110",
+            "--ended",
+            "999",
+            "--run-seconds",
+            "0",
+            *report_args,
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "::error::No test-work timing evidence" in result.stdout
+
+
+def test_trusted_user_journey_reports_a_skipped_test_clock(tmp_path):
+    source = (WORKFLOWS / "user-journey-test-required.yml").read_text()
+    check = source.split("      - name: Check this job's time budget\n", 1)[1]
+    script = textwrap.dedent(check.split("        run: |\n", 1)[1])
+    folder = tmp_path / "budget-source/.github"
+    folder.mkdir(parents=True)
+    (folder / "ci-time-budgets.json").write_text(
+        json.dumps(
+            {
+                "user-journey-test-required": {
+                    "require-user-journey-test": {
+                        "User Journey Test Required": {"setup": 10, "run": 20, "total": 30}
+                    }
+                }
+            }
+        )
+    )
+    result = subprocess.run(
+        [shutil.which("bash"), "-eu", "-c", script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "BUDGET_JOB_STARTED": "100",
+            "BUDGET_RUN_STARTED": "",
+            "BUDGET_RUN_ENDED": "",
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 1
+    assert "::error::User-journey test clock is missing" in result.stdout
+    assert "Traceback" not in result.stderr
+
+
+def test_post_pytest_assertions_count_toward_the_work_limit(tmp_path):
+    junit = tmp_path / "junit.xml"
+    junit.write_text('<testsuites><testsuite time="40"/></testsuites>')
+    report = tmp_path / "versions.json"
+    report.write_text(json.dumps({"post_test_seconds": 20}))
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(
+        json.dumps({"ci": {"sample": {"sample": {"setup": 100, "run": 50, "total": 80}}}})
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(budgets),
+            "--workflow",
+            "ci",
+            "--job",
+            "sample",
+            "--name",
+            "sample",
+            "--started",
+            "100",
+            "--run-started",
+            "200",
+            "--ended",
+            "1000",
+            "--run-seconds",
+            "0",
+            "--junit",
+            str(junit),
+            "--integration-report",
+            str(report),
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "run: 60s / 50s" in result.stdout
+    assert "run 60s > 50s" in result.stdout
+
+
+def test_claude_mod_budget_uses_junit_outside_uv_setup():
+    source = (WORKFLOWS / "ci.yml").read_text()
+    job = source.split("\n  claude-mod:\n", 1)[1].split("\n  vscode-extension:\n", 1)[0]
+    assert '--junitxml="$RUNNER_TEMP/junit.xml"' in job
+    assert "budget_clock=" not in job

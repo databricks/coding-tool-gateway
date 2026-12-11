@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$OutputDirectory)
+param([Parameter(Mandatory)][string]$OutputDirectory, [switch]$OnboardingOnly)
 
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Run on a disposable GitHub Actions runner' }
@@ -30,12 +30,17 @@ function Wait-Control {
 
 $report = [ordered]@{}
 $process = $null
+$vmLog = Join-Path $env:LOCALAPPDATA 'Claude-3p/logs/cowork_vm_node.log'
 $nativeLogDirectory = Join-Path $env:RUNNER_TEMP ('claude-native-' + [Guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $nativeLogDirectory | Out-Null
 try {
+    $vmCheckpoint = Get-CoworkLogCheckpoint -LogPath $vmLog
+    $launchStartedAt = [DateTime]::UtcNow
     $process = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' -PassThru `
         -RedirectStandardOutput (Join-Path $nativeLogDirectory 'native-stdout.log') `
         -RedirectStandardError (Join-Path $nativeLogDirectory 'native-stderr.log')
+    try { $null = $process.Handle }
+    catch { $report.launchHandleError = $_.Exception.GetType().Name }
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     do {
         Start-Sleep -Seconds 1
@@ -64,52 +69,62 @@ try {
         throw 'Cowork control has no supported native activation pattern'
     }
     $report.coworkActivated = $true
-    $configuration = Get-Content (Join-Path $OutputDirectory 'configuration.json') -Raw | ConvertFrom-Json
-    $report.initialModel = Select-CoworkModel -Root $window -Label $configuration.targetModelLabel
-    $report.model = $configuration.targetModel
-    $editor = Wait-Control -Root $window -Names 'Write your prompt to Claude'
-    $prompt = 'Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools.'
-    $valuePattern = $null
-    if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
-        $valuePattern.SetValue($prompt)
+    if ($OnboardingOnly) {
+        # The force-kill in finally must not race Desktop's onboarding-state save: the
+        # composer only renders after the first-launch flow has fully completed.
+        [void](Wait-Control -Root $window -Names 'Write your prompt to Claude')
+        $report.onboardingCompleted = $true
     } else {
-        $editor.SetFocus()
-        [Windows.Forms.SendKeys]::SendWait($prompt)
-    }
-    $submit = Wait-Control -Root $window -Names 'Start task'
-    $submit.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-    $report.promptSubmitted = $true
-    $deadline = [DateTime]::UtcNow.AddSeconds(240)
-    do {
-        Start-Sleep -Seconds 2
-        $paneCondition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::NameProperty, 'Primary pane')
-        $pane = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $paneCondition)
-        if (-not $pane) { continue }
-        $controls = $pane.FindAll([Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.Condition]::TrueCondition)
-        $responseError = Get-CoworkResponseError -Names @($controls | ForEach-Object { $_.Current.Name })
-        if ($responseError) { throw $responseError }
-        $responseCondition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::NameProperty, 'Claude responded: 48213')
-        $finishedCondition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::NameProperty, 'Claude finished the response')
-        $answer = $pane.FindFirst([Windows.Automation.TreeScope]::Descendants, $responseCondition)
-        $finished = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $finishedCondition)
-        if ($answer -and $finished) {
-            $report.responseAsserted = $true
-            $report.responseFinished = $true
-            $report.expectedResponse = '48213'
-            break
+        $configuration = Get-Content (Join-Path $OutputDirectory 'configuration.json') -Raw | ConvertFrom-Json
+        $report.initialModel = Select-CoworkModel -Root $window -Label $configuration.targetModelLabel
+        $report.model = $configuration.targetModel
+        $editor = Wait-Control -Root $window -Names 'Write your prompt to Claude'
+        $prompt = 'Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools.'
+        $valuePattern = $null
+        if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
+            $valuePattern.SetValue($prompt)
+        } else {
+            $editor.SetFocus()
+            [Windows.Forms.SendKeys]::SendWait($prompt)
         }
-    } until ([DateTime]::UtcNow -ge $deadline)
-    if (-not $report.responseAsserted) { throw 'Cowork did not show the expected response within 240 seconds' }
+        $submit = Wait-Control -Root $window -Names 'Start task'
+        $submit.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $report.promptSubmitted = $true
+        $deadline = [DateTime]::UtcNow.AddSeconds(240)
+        do {
+            Start-Sleep -Seconds 2
+            if (-not $report.vmReady -and (Test-CoworkVmReady -LogPath $vmLog -Offset $vmCheckpoint.offset -PrefixHash $vmCheckpoint.prefixHash)) { $report.vmReady = $true }
+            $paneCondition = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::NameProperty, 'Primary pane')
+            $pane = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $paneCondition)
+            if (-not $pane) { continue }
+            $controls = $pane.FindAll([Windows.Automation.TreeScope]::Descendants,
+                [Windows.Automation.Condition]::TrueCondition)
+            $responseError = Get-CoworkResponseError -Names @($controls | ForEach-Object { $_.Current.Name })
+            if ($responseError) { throw $responseError }
+            $responseCondition = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::NameProperty, 'Claude responded: 48213')
+            $finishedCondition = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::NameProperty, 'Claude finished the response')
+            $answer = $pane.FindFirst([Windows.Automation.TreeScope]::Descendants, $responseCondition)
+            $finished = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $finishedCondition)
+            if ($answer -and $finished) {
+                $report.responseAsserted = $true
+                $report.responseFinished = $true
+                $report.expectedResponse = '48213'
+            }
+            if ($report.responseAsserted -and $report.vmReady) { break }
+        } until ([DateTime]::UtcNow -ge $deadline)
+        if (-not $report.responseAsserted) { throw 'Cowork did not show the expected response within 240 seconds' }
+        if (-not $report.vmReady) { throw 'Cowork VM did not finish startup within 240 seconds' }
+    }
 } catch {
     $report.error = $_.Exception.Message
 } finally {
+    if ($launchStartedAt) {
+        Set-CoworkLaunchEvidence -Report $report -Process $process -StartedAt $launchStartedAt
+    }
     try {
-        $report.processExited = $process.HasExited
-        if ($process.HasExited) { $report.exitCode = $process.ExitCode }
         $report.processes = @(Get-Process -Name Claude -ErrorAction SilentlyContinue |
             Select-Object Id, MainWindowTitle, @{Name='hasWindow'; Expression={$_.MainWindowHandle -ne 0}})
         $report.windows = @($windows | ForEach-Object {
@@ -150,6 +165,8 @@ try {
             $text | Set-Content -LiteralPath (Join-Path $OutputDirectory $log.Name) -Encoding utf8
         }
     }
+    try { Save-CoworkLogTail -LogPath $vmLog -OutputPath (Join-Path $OutputDirectory 'native-vm.log') }
+    catch { $report.vmLogCaptureError = $_.Exception.Message }
     $json = $report | ConvertTo-Json -Depth 8
     $json = Protect-DiagnosticText $json
     $json | Set-Content -LiteralPath (Join-Path $OutputDirectory 'native-launch.json') -Encoding utf8

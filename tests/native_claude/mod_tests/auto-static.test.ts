@@ -57,6 +57,8 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     beforeOpen?: () => Promise<void>;
     beforeClose?: () => void;
     beforeStore?: () => void;
+    confirmModel?: (model: string) => Promise<void>;
+    validation?: Promise<void>;
   } = {};
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => {
@@ -78,15 +80,22 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     return { value: undefined };
   });
   on('fs.read', () => ({ value: '{}' }));
-  on('process.run', ($, e) => {
+  on('process.run', async ($, e) => {
     runs.push(e.argv);
+    if (e.argv[1] === 'validate') {
+      await chooser.validation;
+      return {value:{exitCode:0, stderr:'', stdout:JSON.stringify({routing_disabled:false})}};
+    }
     return { value: { exitCode: 0, stderr: '', stdout: '' } };
   });
   on('command.register', () => ({ value: undefined }));
-  on('command.run', ($, e) => {
+  on('command.run', async ($, e) => {
     commands.push({ command: e.command, args: e.args });
     // Native /model <id> selects that model and appends its confirmation.
-    if (e.command === 'model' && e.args) selected = e.args;
+    if (e.command === 'model' && e.args) {
+      selected = e.args;
+      await chooser.confirmModel?.(selected);
+    }
     return { value: { ref: 1, text: '' } };
   });
   on('ui.open', async ($, e) => {

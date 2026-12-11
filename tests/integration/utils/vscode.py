@@ -8,13 +8,16 @@ action a user would take on it, and fails on a screen it doesn't know.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import posixpath
+import re
 import select
 import shutil
 import subprocess
 import time
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 from .harness import WindowsJob, process_group_options, stop_process
 
@@ -25,6 +28,9 @@ CLICK_TIMEOUT_MS = 2000
 POLL_S = 0.25
 # How long a screen gets to react to an action before the same screen is read as new.
 SETTLE_S = 3
+# Tools of the Copilot session that only read; the chat asks before reading outside the workspace.
+READ_ONLY_TOOLS = frozenset({"Read", "View", "List", "Glob", "Grep", "Search"})
+MAX_TOOL_APPROVALS = 4
 
 # ug's extension asks for this on a profile where Copilot Chat never finished its setup. The toast
 # stays up after Copilot Chat is turned on another way, over the chat's model picker.
@@ -343,22 +349,30 @@ class VSCode:
             lambda: not self.screen()["welcome"], STEP_TIMEOUT_S, "the Welcome editor closed"
         )
 
-    def pick_model(self, label: str, *, select: bool = True) -> None:
+    def pick_model(self, label: str, *, select: bool = True, from_picker: bool = False) -> None:
         """Choose ``label`` in Copilot Chat's model picker, trusting the folder and adding the
         model providers on the way when the picker asks for it.
 
         With ``select=False`` the model must already be the chat's model once the providers are
-        added; reaching the model list fails."""
+        added; reaching the model list fails.
+
+        ``from_picker`` ignores the model ug's extension put in the chat and picks the row from
+        the picker. A Copilot session drops that model's id when a prompt is sent and asks for a
+        GitHub sign-in, until the extension swaps in the session's own copy, which the session
+        lists some seconds later; the picker lists only that copy, so a row in it is the proof
+        the session has it. The row may take as long as that listing."""
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
         # Each action extends the step, up to a cap for a screen that never settles.
         cap = time.monotonic() + 3 * STEP_TIMEOUT_S
         deadline = time.monotonic() + STEP_TIMEOUT_S
         last, acted, picked_since = None, 0.0, None
+        chosen = not from_picker
         while time.monotonic() < deadline:
             screen = self.screen()
             if (
-                screen["modelButton"] == f"Models, {label}"
+                chosen
+                and screen["modelButton"] == f"Models, {label}"
                 and screen["picker"] is None
                 and not screen["modelsEditor"]
                 and not screen["copilotChatOffNotice"]
@@ -398,7 +412,12 @@ class VSCode:
             # screen read and a click. A closed picker is a screen of its own: open it once, and
             # again only if it is still closed after it had time to open.
             if state == "picker: no match" and time.monotonic() - acted >= SETTLE_S:
-                raise AssertionError(f"The model picker lists no {label}")
+                if chosen:
+                    raise AssertionError(f"The model picker lists no {label}")
+                # The session hasn't listed its copy yet: close the picker and search again later.
+                self._act("model picker: Escape", lambda: self.page.keyboard.press("Escape"))
+                last, acted = None, time.monotonic()
+                continue
             if state == last and (state != "picker closed" or time.monotonic() - acted < SETTLE_S):
                 time.sleep(POLL_S)
                 continue
@@ -408,6 +427,7 @@ class VSCode:
                 continue
             try:
                 self._picker_action(state, screen, label)
+                chosen = chosen or state == "picker: row shown"
             except PlaywrightTimeoutError:
                 if self._picker_state(self.screen(), label) == state:
                     raise
@@ -450,6 +470,8 @@ class VSCode:
                 STEP_TIMEOUT_S,
                 "the Copilot Chat notice to close",
             )
+        elif state == "dropdown blocking editor":
+            self._act("model picker: dismiss dropdown", lambda: page.keyboard.press("Escape"))
         elif state == "language models editor":
             self._wait(
                 self._close_models_editor(), STEP_TIMEOUT_S, "the Language Models editor to close"
@@ -493,29 +515,27 @@ class VSCode:
             raise UnknownScreen(f"Unknown screen while picking {label}: {screen}")
 
     def _close_models_editor(self):
-        """A check that is true once no Language Models editor is open, clicking Close on each.
-
-        "Add Models..." and ug's "Turn On Copilot Chat" each open one, so another can be there,
-        or open, right after one closes."""
+        """Close the current editor once and wait for it or an intervening dropdown to change."""
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-        # Its own close button: Escape only closes it while it has focus.
-        close = self.page.locator('.monaco-modal-editor-block:visible [aria-label^="Close"]').first
-        clicked = 0.0
-
-        def closed() -> bool:
-            nonlocal clicked
-            if not self.screen()["modelsEditor"]:
-                return True
-            if time.monotonic() - clicked >= SETTLE_S:
-                clicked = time.monotonic()
-                try:
-                    self._click("Language Models editor: Close", close)
-                except PlaywrightTimeoutError:
-                    self.actions.append("  (the Language Models editor closed before the click)")
-            return False
-
-        return closed
+        editor = (
+            self.page.locator(".monaco-modal-editor-block:visible")
+            .filter(has=self.page.locator(".models-widget"))
+            .first
+        )
+        try:
+            handle = editor.element_handle(timeout=CLICK_TIMEOUT_MS)
+            self._click(
+                "Language Models editor: Close", editor.locator('[aria-label^="Close"]').first
+            )
+        except PlaywrightTimeoutError:
+            current = self.screen()
+            if current["modelsEditor"] and not current["dropdown"]:
+                raise
+            observed = "dropdown appeared" if current["dropdown"] else "editor closed"
+            self.actions.append(f"  ({observed} before the click)")
+            return lambda: True
+        return lambda: not handle.is_visible() or self.screen()["dropdown"]
 
     def _search_picker(self, label: str) -> None:
         # Keys go to the search box itself, not to whatever has focus: a picker that closes
@@ -581,6 +601,7 @@ class VSCode:
                     "picker: signed out",
                     "dialog: trust folder",
                     "notice: Copilot Chat off",
+                    "dropdown blocking editor",
                     "language models editor",
                     "tour",
                 ):
@@ -625,6 +646,8 @@ class VSCode:
             return "tour"
         if screen["copilotChatOffNotice"] and not screen["dropdown"]:
             return "notice: Copilot Chat off"
+        if screen["modelsEditor"] and screen["dropdown"]:
+            return "dropdown blocking editor"
         if screen["modelsEditor"]:
             return "language models editor"
         text = screen["picker"]
@@ -655,9 +678,12 @@ class VSCode:
     def wait_for_answer(self, prompt: str) -> str:
         """Wait until the turn for ``prompt`` finishes and return its response text.
 
-        Any tool confirmation or dialog fails the turn."""
+        A read-only tool's confirmation for a file in the session's project is answered Allow
+        Once, as a developer would, up to MAX_TOOL_APPROVALS times a turn; any other tool
+        confirmation or dialog fails the turn."""
         deadline = time.monotonic() + TURN_TIMEOUT_S
         idle_since = None
+        approvals = 0
         prompt = " ".join(prompt.split())
         while time.monotonic() < deadline:
             screen = self.screen()
@@ -666,6 +692,14 @@ class VSCode:
             confirmation = screen["confirmation"]
             if confirmation is not None:
                 self.shot("confirmation")
+                if approvals < MAX_TOOL_APPROVALS and read_only_tool_confirmation(
+                    confirmation, self.session.cwd
+                ):
+                    self._approve_tool()
+                    approvals += 1
+                    idle_since = None
+                    time.sleep(POLL_S)
+                    continue
                 raise UnknownScreen(f"Unexpected tool confirmation: {confirmation[:500]}")
             response = screen["response"]
             request = screen["request"] or ""
@@ -679,6 +713,63 @@ class VSCode:
                 idle_since = None
             time.sleep(POLL_S)
         raise AssertionError(f"Timed out waiting for the chat turn; last screen {self.screen()}")
+
+    def _approve_tool(self) -> None:
+        widget = self.page.locator(
+            ".chat-confirmation-widget-container:visible, .chat-confirmation-widget:visible"
+        ).last
+        self._click(
+            "tool confirmation: Allow Once",
+            widget.get_by_role("button", name="Allow Once", exact=True).first,
+        )
+
+
+def read_only_tool_confirmation(text: str, project: PurePath) -> bool:
+    """Whether a tool confirmation asks to allow a tool that only reads, on paths under
+    ``project`` alone.
+
+    The widget reads like ``Read input.txt Input { "path": "/tmp/p/input.txt" } Allow Once Skip``,
+    sometimes under a question such as ``Allow reading file outside of workspace?``. A file
+    anywhere else, such as a credential under the home folder, fails the turn."""
+    head, _, rest = text.partition(" Input ")
+    head = re.sub(r"^Allow [^?]*\?\s*", "", head).strip()
+    if "Allow Once" not in text or head.split(" ", 1)[0] not in READ_ONLY_TOOLS:
+        return False
+    try:
+        tool_input = json.loads(rest.rsplit(" Allow Once", 1)[0])
+    except ValueError:
+        return False
+    values = _strings(tool_input)
+    if any(".." in re.split(r"[\\/]", value) for value in values):
+        return False
+    paths = [value for value in values if _is_absolute(value)]
+    return bool(paths) and all(_is_under(value, project) for value in paths)
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [item for child in value.values() for item in _strings(child)]
+    if isinstance(value, list):
+        return [item for child in value for item in _strings(child)]
+    return []
+
+
+def _is_absolute(value: str) -> bool:
+    return value.startswith(("/", "~")) or PureWindowsPath(value).is_absolute()
+
+
+def _is_under(value: str, project: PurePath) -> bool:
+    if value.startswith("~"):
+        return False
+    if PureWindowsPath(value).drive:
+        path = PureWindowsPath(ntpath.normpath(value).lower())
+        root = PureWindowsPath(ntpath.normpath(str(project)).lower())
+    else:
+        path = PurePosixPath(posixpath.normpath(value))
+        root = PurePosixPath(posixpath.normpath(project.as_posix()))
+    return path == root or root in path.parents
 
 
 def copilot_chat_version(session) -> str:

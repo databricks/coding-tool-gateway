@@ -12,8 +12,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from utils.agents.claude import is_child_session, user_texts
 from utils.constants import MANAGED_CLAUDE_PROVIDER_SERVICE
-from utils.evidence import FileTask
+from utils.evidence import FileTask, agent_sessions
 from utils.managed import use_managed_config_fixture, use_smart_routing_fixture
 from utils.provider_catalog import fetch_anthropic_parent_catalog, fetch_anthropic_provider_catalog
 from utils.terminal import AgentTerminal, TerminalProcess
@@ -46,6 +47,7 @@ else:
 
 SMART_ROUTING_BANNER = "Using Unity Gateway Smart Router."
 FIRST_PROMPT_SELECTOR = "first_prompt_and_subagent_no_orch_v0"
+PASTE_REPLAY_LOG = "[PASTE] held prompt was one paste; replaying its body"
 
 
 @pytest.mark.managed_fixture
@@ -281,6 +283,66 @@ def test_managed_fixture_claude_smart_routing_banner(live_session, workspace):
         tui.wait_for_task(task)
         tui.exit_normally()
     task.assert_completed(session, "claude")
+
+
+@pytest.mark.managed_fixture
+@pytest.mark.claude
+@pytest.mark.harness_latest
+def test_managed_fixture_claude_smart_routing_pasted_first_prompt(live_session, workspace):
+    """Scenario: the first prompt under the routing selector arrives as one terminal paste
+    instead of typed keys.
+
+    Expected: the selector still routes it, the banner shows, and the routed answer
+    completes the file task. Claude Code wraps pastes in one marker pair per session only
+    when one of its server flags is on, and ug replays a wrapped held prompt as its body,
+    so the transcript holds exactly one marker pair on that path and none on the other,
+    never a nested or escaped one.
+    """
+    session = live_session
+    task = FileTask(session)
+    use_smart_routing_fixture(session, "claude", workspace)
+    result = session.run("configure", "--workspace", workspace, "--skip-upgrade", timeout=240)
+    assert "Select coding agents to configure:" not in result.stdout, result.stdout
+    session.env["SMART_ROUTER_CONFIG_VERSION"] = FIRST_PROMPT_SELECTOR
+    pasted = task.prompt.replace(". ", ".\n") + "\nDo not delegate."
+
+    with AgentTerminal(
+        session, "claude", [str(session.binary), "claude"], "managed-pasted-first-prompt"
+    ) as tui:
+        tui.boot()
+        tui.send(f"\x1b[200~{pasted}\x1b[201~", "paste the first prompt")
+        tui.wait_for(
+            lambda screen: task.filename in screen or "Pasted text" in screen,
+            "the pasted prompt in the input box",
+            timeout=30,
+            stable_for=0.5,
+        )
+        tui.send("\r", "submit the pasted prompt")
+        tui.wait_for(
+            lambda screen: SMART_ROUTING_BANNER in screen,
+            "the smart routing banner for the routed pasted prompt",
+            timeout=120,
+        )
+        tui.wait_for_task(task)
+        tui.exit_normally()
+    task.assert_completed(session, "claude")
+
+    prompts = [
+        text
+        for path, records in agent_sessions(session, "claude").items()
+        if not is_child_session(path, records)
+        for text in user_texts(records)
+        if task.filename in text
+    ]
+    assert prompts, "the pasted first prompt never reached Claude's transcript"
+    assert not any("<\\pasted_content" in text for text in prompts), prompts
+    routing_log = session.home / ".ucode" / "claude-v2-pty.log"
+    replayed_body = routing_log.is_file() and PASTE_REPLAY_LOG in routing_log.read_text()
+    wrappers = prompts[-1].count('<pasted_content id="')
+    session.record(
+        "pasted-first-prompt.json", {"wrappers": wrappers, "replayed_body": replayed_body}
+    )
+    assert wrappers == int(replayed_body), prompts[-1]
 
 
 @pytest.mark.managed_fixture

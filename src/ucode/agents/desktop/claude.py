@@ -27,7 +27,7 @@ from ucode.agents.desktop.claude_state import STATE_FILENAME
 from ucode.config_io import APP_DIR
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.system_cross_os import windows_system32_dir
-from ucode.workspace import workspace_headers
+from ucode.workspace import selector_headers, workspace_headers
 
 __all__ = [
     "STATE_FILENAME",
@@ -45,6 +45,7 @@ __all__ = [
     "claude_desktop_root_directory",
     "configure_claude_desktop",
     "desktop_mcp_configuration",
+    "active_gateway_profile",
     "render_profile",
     "revert_claude_desktop",
 ]
@@ -112,6 +113,7 @@ def configure_claude_desktop(
     helper_command: str | Path,
     helper_args: Sequence[str],
     model_id_to_display_name: Mapping[str, str] | None = None,
+    model_id_to_behaves_as: Mapping[str, str] | None = None,
     custom_headers: Mapping[str, str] | None = None,
     otel_endpoint: str | None = None,
     otel_headers_command: Sequence[str] = (),
@@ -124,6 +126,7 @@ def configure_claude_desktop(
     rendered = render_profile(
         model_ids=model_ids,
         model_id_to_display_name=model_id_to_display_name,
+        model_id_to_behaves_as=model_id_to_behaves_as,
         base_url=base_url,
         helper_command=helper_command,
         helper_args=helper_args,
@@ -260,8 +263,40 @@ def _workspace_selectors(profile: Mapping[str, object]) -> dict[str, object]:
     }
 
 
+def _profile_matches_workspace(profile: dict, workspace: str, headers: dict) -> bool:
+    expected_selectors = {name.casefold(): value for name, value in headers.items()}
+    return (
+        profile.get("inferenceGatewayBaseUrl") == f"{workspace.rstrip('/')}/ai-gateway/anthropic"
+        and _workspace_selectors(profile) == expected_selectors
+    )
+
+
+def active_gateway_profile(workspace: str, workspace_id: str | None) -> dict | None:
+    paths = _resolve_paths(state_path=None, initialize=False)
+    with desktop_config.locked(paths.lock):
+        metadata = desktop_config.read_optional_bytes(paths.metadata)
+        if (
+            metadata is None
+            or desktop_config.parse_object(metadata, paths.metadata, "Claude Desktop metadata").get(
+                "appliedId"
+            )
+            != PROFILE_ID
+        ):
+            return None
+        profile_path = paths.directory / f"{PROFILE_ID}.json"
+        contents = desktop_config.read_optional_bytes(profile_path)
+        if contents is None:
+            return None
+        profile = desktop_config.parse_object(contents, profile_path, "Claude Desktop profile")
+        return (
+            profile
+            if _profile_matches_workspace(profile, workspace, selector_headers(workspace_id))
+            else None
+        )
+
+
 @contextmanager
-def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[None]:
+def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[dict | None]:
     """Keep native connector registration consistent with a Cowork plugin update."""
     paths = _resolve_paths(state_path=None, initialize=False)
     profile_path = paths.directory / f"{PROFILE_ID}.json"
@@ -272,17 +307,10 @@ def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[None
                 raise ClaudeDesktopUnavailableError(
                     "Configure the Unity Gateway Claude Desktop profile before adding connectors."
                 )
-            yield
+            yield None
             return
         profile = desktop_config.parse_object(before, profile_path, "Claude Desktop profile")
-        expected_selectors = {
-            name.casefold(): value for name, value in workspace_headers(workspace).items()
-        }
-        if (
-            profile.get("inferenceGatewayBaseUrl")
-            != f"{workspace.rstrip('/')}/ai-gateway/anthropic"
-            or _workspace_selectors(profile) != expected_selectors
-        ):
+        if not _profile_matches_workspace(profile, workspace, workspace_headers(workspace)):
             raise ClaudeDesktopConflictError(
                 "Claude Desktop is configured for another workspace. Run ug configure again."
             )
@@ -291,7 +319,7 @@ def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[None
         after = _serialize_json(profile, before)
         desktop_config.write_configuration([(profile_path, before, after, 0o600)])
         try:
-            yield
+            yield profile
         except Exception:
             desktop_config.write_configuration([(profile_path, after, before, 0o600)])
             raise
@@ -352,6 +380,39 @@ def can_initialize_claude_desktop_directory(directory: Path) -> bool:
     return sys.platform == "win32" and _claude_desktop_installed()
 
 
+_DESKTOP_PACKAGE_PROBE_PHASES = {
+    "not-observed": "starting the package probe (no phase observed)",
+    "query-packages": "querying the installed Claude packages",
+    "query-manifest": "reading the Claude package manifest",
+    "check-executable": "checking the Claude executable",
+}
+
+
+def _desktop_package_probe_diagnostics(stderr: str | bytes | None) -> tuple[str, str]:
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    phase = "not-observed"
+    errors = []
+    for line in (stderr or "").splitlines():
+        if line.startswith("UG_DESKTOP_PROBE_PHASE="):
+            candidate = line.removeprefix("UG_DESKTOP_PROBE_PHASE=")
+            if candidate in _DESKTOP_PACKAGE_PROBE_PHASES:
+                phase = candidate
+        else:
+            errors.append(line)
+    return phase, ("\n".join(errors).strip() or "No error details returned")[:500]
+
+
+def _desktop_package_probe_timeout(stderr: str | bytes | None) -> ClaudeDesktopUnavailableError:
+    phase, _ = _desktop_package_probe_diagnostics(stderr)
+    return ClaudeDesktopUnavailableError(
+        "Checking the installed Claude Desktop package timed out after 30 seconds while "
+        f"{_DESKTOP_PACKAGE_PROBE_PHASES[phase]}.\n"
+        f"Desktop package probe phase: {phase}\n"
+        "Run ug configure again"
+    )
+
+
 def _claude_desktop_installed(*, home: Path | str | None = None) -> bool:
     if sys.platform != "win32":
         home_path = Path(home) if home is not None else Path.home()
@@ -367,8 +428,11 @@ def _claude_desktop_installed(*, home: Path | str | None = None) -> bool:
     command = r"""
 $ErrorActionPreference = 'Stop'
 try {
+    [Console]::Error.WriteLine('UG_DESKTOP_PROBE_PHASE=query-packages')
     foreach ($package in Get-AppxPackage -Name Claude) {
+        [Console]::Error.WriteLine('UG_DESKTOP_PROBE_PHASE=query-manifest')
         $manifest = Get-AppxPackageManifest -Package $package.PackageFullName
+        [Console]::Error.WriteLine('UG_DESKTOP_PROBE_PHASE=check-executable')
         foreach ($app in $manifest.Package.Applications.Application) {
             if ($app.Executable -match '(^|[\\/])claude\.exe$' -and
                 (Test-Path -LiteralPath (Join-Path $package.InstallLocation $app.Executable) -PathType Leaf)) {
@@ -392,16 +456,13 @@ try {
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        raise ClaudeDesktopUnavailableError(
-            "Checking the installed Claude Desktop package timed out after 30 seconds. "
-            "Run ug configure again"
-        ) from exc
+        raise _desktop_package_probe_timeout(exc.stderr) from exc
     except OSError as exc:
         raise ClaudeDesktopUnavailableError(
             f"Could not start PowerShell to check the installed Claude Desktop package: {exc}"
         ) from exc
     if result.returncode not in (0, 3):
-        detail = (result.stderr or "No error details returned").strip()[:500]
+        _, detail = _desktop_package_probe_diagnostics(result.stderr)
         raise ClaudeDesktopUnavailableError(
             "Could not query the installed Claude Desktop package "
             f"(PowerShell exit code {result.returncode}): {detail}"

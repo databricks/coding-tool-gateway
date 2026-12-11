@@ -28,6 +28,49 @@ _REAL_SUDO_NEEDS_PASSWORD = managed_files._sudo_needs_password
 _REAL_CLAUDE_MANAGED_SETTINGS_PATH = claude_agent._managed_settings_path
 
 
+def test_inherited_product_selectors_do_not_change_unit_test_defaults():
+    names = (
+        "UG_SKIP_OS_SETTINGS",
+        "UG_LAUNCH_WRITE_OS_SETTINGS",
+        "ENABLE_CUSTOM_OAUTH_FROM_CLI",
+        "UG_NO_POOLED_HTTP",
+        "UG_ROUTE_VALIDATION",
+        "UG_WORKSPACE",
+    )
+    present = [name for name in names if name in os.environ]
+    assert not present, f"Inherited selectors were not isolated: {present}"
+
+
+def test_unit_selector_isolation_with_contaminated_parent_environment():
+    env = dict(os.environ)
+    for name in ("UG_TEST_SHARD", "UG_TEST_SHARD_REPORT", "PYTEST_ADDOPTS"):
+        env.pop(name, None)
+    env.update(
+        UG_SKIP_OS_SETTINGS="1",
+        UG_LAUNCH_WRITE_OS_SETTINGS="1",
+        ENABLE_CUSTOM_OAUTH_FROM_CLI="1",
+        UG_NO_POOLED_HTTP="1",
+        UG_ROUTE_VALIDATION="1",
+        UG_WORKSPACE="https://test.invalid",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-n",
+            "0",
+            "-q",
+            f"{__file__}::test_inherited_product_selectors_do_not_change_unit_test_defaults",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.fixture(autouse=True)
 def _reset_dry_run():
     config_io.set_dry_run(False)
@@ -1445,6 +1488,20 @@ class TestWindowsManagedWrites:
             self._reconcile_codex(path, 'model_provider = "Databricks"\n')
 
         assert not any(elsewhere.iterdir())
+
+    def test_codex_system_config_uses_same_programdata_folder_security(
+        self, windows, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(managed_files.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
+        calls = self._record_icacls(monkeypatch)
+        path = managed_files.windows_codex_system_config_path()
+
+        assert path == tmp_path / "ProgramData" / "OpenAI" / "Codex" / "config.toml"
+        assert managed_files.codex_system_config_path() == path
+        assert self._reconcile_codex(path, 'model = "system.ai.gpt-5-2"\n') == "created"
+        assert path.read_text(encoding="utf-8") == 'model = "system.ai.gpt-5-2"\n'
+        assert [call[1] for call in calls] == [str(path.parent.parent)] * 2 + [str(path.parent)] * 2
 
 
 class TestManagedWriteSkippedWarning:

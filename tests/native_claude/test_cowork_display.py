@@ -1,0 +1,194 @@
+"""Exercise the generated Cowork display module in the real native extension host."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+from session import Session, install_header_mod
+
+from tests.native_claude.messages_api import messages_api
+from ucode.agents.claude import _enable_header_mod
+from ucode.agents.desktop import claude as desktop
+from ucode.agents.desktop import cowork_routing
+
+
+def test_native_cowork_stream_display(native_binary, tmp_path):
+    """Preserve native permission checks while displaying independent routing decisions."""
+    plugin = tmp_path / "plugin"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin/plugin.json").write_text(
+        json.dumps({"name": "ug", "version": "1.0.0", "description": "Cowork routing display"})
+    )
+    cowork_routing.write_plugin(
+        plugin,
+        {"workspace": "https://workspace.example", "models": ["system.ai.claude-haiku-5-5"]},
+        None,
+    )
+    shutil.copytree(Path(__file__).with_name("cowork_display_tests"), plugin / "tests")
+    for command in ("validate", "test"):
+        result = subprocess.run(
+            [native_binary, "plugin", command, str(plugin)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "(fail)" not in result.stdout + result.stderr, result.stdout + result.stderr
+
+
+def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_path):
+    """Inspect native parent and child requests across local off/on commands.
+
+    The upstream model is controlled; this is protocol coverage, not Desktop UI
+    or live gateway inference. The managed mod runs in an isolated policy directory.
+    An inherited CLI routing flag must not override Cowork controls.
+    """
+    selected = "claude-haiku-4-5"
+    parent = "claude-sonnet-4-6"
+    usage = {"input_tokens": 10, "output_tokens": 2}
+
+    def reply(text):
+        return {"content": [{"type": "text", "text": text}], "usage": usage}
+
+    replies = []
+    routing_requests = []
+
+    def choose_route(request):
+        routing_requests.append(request)
+        return {
+            "route_selection": [{"route_option": {"model": selected, "harness": "claude"}}],
+            "rationale": "Small delegated assignment.",
+        }
+
+    with messages_api(replies, route=choose_route) as (base, requests):
+        root = tmp_path / "session"
+        plugin = tmp_path / "cowork"
+        (plugin / ".claude-plugin").mkdir(parents=True)
+        (plugin / ".claude-plugin/plugin.json").write_text(
+            json.dumps({"name": "ug", "version": "1.0.0"})
+        )
+        config = {
+            "version": 1,
+            "workspace": base,
+            "profile": "fixture",
+            "use_pat": False,
+            "models": [selected, parent],
+            "headers": {},
+            "router_name": "task_v3",
+        }
+        cowork_routing.write_plugin(plugin, config, None)
+        app = root / ".ucode"
+        app.mkdir(parents=True)
+        (app / "state.json").write_text(
+            json.dumps(
+                {"state_version": 3, "workspaces": {base: {cowork_routing.ENABLED_STATE_KEY: True}}}
+            )
+        )
+        directory = desktop.claude_desktop_directory(home=root)
+        assert directory is not None
+        directory.mkdir(parents=True)
+        profile = desktop.render_profile(
+            model_ids=[selected, parent],
+            base_url=base + "/ai-gateway/anthropic",
+            helper_command="/runtime/python",
+            helper_args=["headers"],
+        )
+        (directory / f"{desktop.PROFILE_ID}.json").write_text(json.dumps(profile))
+        (directory / desktop.META_FILENAME).write_text(
+            json.dumps({"appliedId": desktop.PROFILE_ID})
+        )
+        policy = {}
+        _enable_header_mod(policy, install_header_mod(tmp_path / "managed-mod"))
+        env = {
+            "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+            "DATABRICKS_BEARER": "fixture-token",
+            "ENABLE_SMART_ROUTING_V2": "1",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": selected,
+        }
+        with Session(
+            native_binary,
+            root,
+            env,
+            api=base,
+            plugin_root=plugin,
+            managed_settings=policy,
+            user_settings={"permissions": {"allow": ["Agent"]}},
+        ) as session:
+            expected_recipes = []
+            for phase, (action, recipe) in enumerate(
+                [(None, "task_v3"), ("off", "DISABLED"), ("on", "task_v3")]
+            ):
+                if action:
+                    result = session.send(f"/smart-router {action}")
+                    assert f"Smart Router is {action}" in result["result"], (
+                        result,
+                        "".join(session.errors),
+                    )
+                    assert result["num_turns"] == 0
+                    logs = session.send("/smart-router logs")
+                    assert logs["num_turns"] == 0
+                    assert selected in logs["result"]
+                assignment = {
+                    "description": "Read the child assignment",
+                    "prompt": "Reply with child done.",
+                    "subagent_type": "general-purpose",
+                    "run_in_background": False,
+                }
+                replies.extend(
+                    [
+                        {
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": f"toolu_phase_{phase}",
+                                    "name": "Agent",
+                                    "input": assignment,
+                                }
+                            ],
+                            "usage": usage,
+                        },
+                        reply("child done"),
+                        reply("parent done"),
+                    ]
+                )
+                result = session.send("Delegate to the child, then say parent done.")
+                assert result["result"] == "parent done", result
+                child_model = selected if recipe == "task_v3" else parent
+                assert [request["model"] for request in requests[-3:]] == [
+                    parent,
+                    child_model,
+                    parent,
+                ]
+                expected_recipes.extend([recipe, recipe, recipe])
+                records = [
+                    json.loads(line)
+                    for path in (app / "smart-router/sessions").glob("cowork-*.jsonl")
+                    for line in path.read_text().splitlines()
+                    if json.loads(line).get("type") == "decision"
+                ]
+                assert len(records) == (2 if phase == 2 else 1)
+                assert records[-1]["selected_model"] == selected
+                assert records[-1]["tool_use_id"] == f"toolu_phase_{2 if phase == 2 else 0}"
+                count = len(requests)
+                for command in (
+                    "/smart-router logs",
+                    f"/smart-router logs --id {records[-1]['decision_id'][:8]}",
+                ):
+                    logs = session.send(command)
+                    assert logs["num_turns"] == 0
+                    assert records[-1]["decision_id"][:8] in logs["result"], (
+                        logs,
+                        "".join(session.errors),
+                    )
+                    assert selected in logs["result"]
+                    assert "Reply with child done" in logs["result"]
+                assert len(requests) == count
+
+        assert len(requests) == len(replies)
+        assert len(routing_requests) == 2
+        assert all(
+            request["task"]["prompt"] == "Reply with child done." for request in routing_requests
+        )
+        assert [request.get("smart_router_recipe_name") for request in requests] == expected_recipes
+        assert all(request["caller_field"] == "keep" for request in requests)

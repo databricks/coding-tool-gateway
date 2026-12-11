@@ -4,7 +4,7 @@ For macOS fleet provisioning, use
 [`ug configure --agents claude --global`](claude-desktop-mdm.md).
 The behavior below describes configure without a scope flag or with `--user`.
 Explicit `--global` uses the macOS MDM path and leaves Desktop's user files unchanged;
-on Windows and Linux it skips Desktop.
+on Windows it publishes registry policy and shared helpers; on Linux it skips Desktop.
 
 After Claude Code is successfully configured, `ug configure` also creates and
 selects a `Unity Gateway - <CLI profile name>` profile for Claude Desktop on macOS,
@@ -23,7 +23,7 @@ headers as Claude Code. There is no separate Desktop checkbox or managed field.
   `DATABRICKS_BEARER` and `DATABRICKS_BEARER_COMMAND` never reach UG's connector proxy.
   The proxy reads an OAuth login or the profile's PAT from disk instead. Custom OAuth
   profiles are not supported, and macOS MDM provisioning still requires OAuth profiles.
-- At least one Claude-named model in the configured static list or gateway catalog.
+- At least one model in the configured static list or gateway catalog that Desktop accepts.
 - For an Anthropic subscription relay, Claude Code installed and signed in on the
   same OS user account.
 
@@ -349,31 +349,217 @@ in Cowork scope; Claude Code's existing configuration is unchanged.
 
 ## Models and authentication
 
+### Smart Routing in Cowork
+
+When the workspace's managed configuration enables Claude's `smart_routing.enabled`,
+`ug configure` enables Cowork Smart Routing automatically. Open Cowork once before
+configuring, then quit and reopen Desktop to load the plugin. No separate enable command
+is needed. Without a managed default, enable it explicitly:
+
+```bash
+ug cowork-smart-routing on
+```
+
+`on` saves the workspace setting and refreshes the plugin without running router validation.
+Desktop validates the configured model list when a session starts. A rejected list or failed
+check disables routing and automatic orchestration for that session; prompt and compaction
+hooks return disabled context. The saved setting stays on, so another session can validate
+independently. These context hooks read the cached verdict without authenticating or
+contacting the router again.
+Automatic orchestration requires a successful cached validation result. If startup
+authentication or local cache publication fails, normal work continues without automatic
+orchestration; a later child-routing request can retry.
+
+Quit and reopen Desktop to load the updated plugin. Explicit `on` and `off` preferences
+are saved per workspace and take precedence over the managed default. Without either,
+routing is off. It selects a model for each fresh general-purpose
+subagent using the existing Unity Gateway router; the parent keeps its selected
+model. Candidates use every entry from the configured Desktop profile, preserving its model
+source and allowlist, so GPT/OSS models route under their Desktop aliases exactly as the
+CLI's Smart Router offers them. A profile larger than the router's 128-candidate limit keeps
+128 candidates, preferring the latest Claude of each family, matching the CLI. Specialized
+and resumed agents keep their existing behavior.
+Before authenticating, each hook checks that Desktop still selects the matching Gateway
+profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
+
+As with the CLI's default `subagent_orch_savings_v1_blind_subagent_model` version, enabling routing also turns on Smart Router
+Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
+Agent guidance, so the parent delegates substantive work to the workflow's `ug:explorer`,
+`ug:researcher`, `ug:worker`, `ug:tester` and `ug:reviewer` role agents. Each role child gets a
+routed model, and the role's instructions stay unchanged. The
+hooks read the saved setting on every prompt: turning routing off tells the running session to
+stop delegating automatically.
+
+On compatible Desktop versions the native Cowork activity label shows the selected model and task.
+It uses the profile's display name for gateway aliases while preserving the original model ID for spawning.
+Expand the agent activity to inspect its label. Selection is labeled explicitly;
+the native spawn receipt records the actual launched model. The parent model picker
+continues to show the parent model. These labels use Cowork's normal activity controls,
+so layout and truncation follow Desktop's rendering.
+
+The plugin uses native stream and spawn extensions. Desktop draws only recorded
+messages: SDK notices and streamed thinking never render, and blocks a plugin adds land
+after the model's calls. Under server-side auto review, UG therefore changes only the
+Agent call's `description`, to `<task> · <model>`, and keeps every other
+argument as streamed. On Desktop 7.37095.0 with embedded agent 2.1.331 (Apple Silicon)
+the relabelled call runs. The header now shows the selected model without the routing reason.
+When disabled local fallback checks prevent changing streamed labels, routing continues
+with the original label. If the native tool call still carries that original label and a
+child launch is confirmed, UG adds the CLI's launch receipt to the tool result so the
+parent can report the launched model and reason. Completed calls record the rewrite guard,
+selection phase, produced label and observed spawn in `~/.ucode/smart-router/sessions/cowork-*.jsonl`
+as `cowork_display` records. Recording uses the existing local CLI helper, requires no
+authentication, and does not write into the plugin cache.
+Server-side auto review keeps every reviewed argument except the display description,
+and disabled local fallback checks keep all of them. No permission decision is overridden. After updating UG, quit Desktop and run
+`ug cowork-smart-routing on` again to regenerate and refresh the plugin, then reopen it.
+
+Use `ug cowork-smart-routing status` to check the saved setting without authentication or
+model-list validation, and
+`ug cowork-smart-routing off` to stop routing. Existing hooks check that saved setting,
+so turning it off stops new routing decisions immediately. Restart Desktop afterward
+to remove the orchestration role agents from its loaded plugin. Reconfiguration refreshes
+the role agents alongside the workspace's existing skills and connectors. Updates to this
+implementation require regenerating the plugin; earlier experimental command hooks are
+no longer supported.
+
+Within an enabled Cowork task, `/smart-router off` stops routing and automatic
+orchestration; `/smart-router on` validates and restores them. No feedback is required.
+These commands apply immediately to this task, without restarting Desktop or changing the
+saved workspace preference. Other tasks are unaffected. `ug cowork-smart-routing off`
+clears task overrides, including when a status check is initializing them concurrently.
+If an existing task controls file becomes invalid or unreadable, routing stays off
+until `/smart-router on` successfully validates and saves the controls again.
+
+Same-task on/off/on, exact hidden-file completion and model-only labels passed on
+Intel macOS 15.7.9 with Desktop 7.37095.0 / agent 2.1.331 in [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577).
+
+Attribution uses the managed recipe plugin installed by `ug configure --agents claude`.
+Reconfigure without `--user` after updating UG to refresh that plugin, then regenerate
+the Cowork plugin.
+The first inference request carries `smart_router_recipe_name`. Each main turn keeps its
+starting state; a new turn uses the latest setting. Children keep their launch state.
+Off is recorded as `DISABLED`; on records the configured recipe. Gateway usage stores
+the resolved name in `session_metadata.smart_router_name`, so `stable` can appear as
+a versioned recipe. Other request fields and the parent model are preserved.
+
+`/smart-router logs` displays this task's local routing history as a Markdown table
+in the conversation, using Desktop's normal message formatting.
+Use `/smart-router logs --id <ID>` to inspect a decision's model, prompt preview,
+timing and rationale. History remains available while routing is off. These native
+commands make no model request and require no authentication.
+Like Claude Code and Codex, Cowork history stores only the first nonblank prompt line,
+truncated to 160 characters, plus the assignment's hash and length. List and detail
+views use that preview. Creating a new session log removes other session logs last
+modified more than 30 days ago.
+
+Anthropic also documents [interactive connectors (MCP Apps)](https://support.claude.com/en/articles/13454812-use-interactive-connectors-in-claude)
+for Cowork, including side-panel and fullscreen views. This plugin's local commands
+do not open an MCP App. A connector-backed log viewer would need a separate integration
+and verification that it can read the current task's local history.
+
+Routing failures preserve normal delegation. Classifier requests use the shared
+30-second router deadline; the native hook allows 60 seconds for authentication,
+validation, and selection. Selection failures silently preserve the original
+delegation. Hook stderr records safe timeout, HTTP status and connectivity diagnostics,
+and the exception type of unexpected hook failures,
+without tokens or backend response bodies. Startup validates the configured
+candidate list; an unsupported list or failed validation disables routing for that
+session. Decision logs live in `~/.ucode/smart-router/sessions/cowork-<session>.jsonl`.
+This initial integration uses the user marketplace plugin; organization-plugin/MDM
+delivery is not supported by this command. The earlier command-hook integration passed
+Windows and Intel macOS routing controls. The native stream/spawn label integration
+passed on Intel macOS 15.7.9 with Desktop 4.23118.0 and embedded agent 2.1.317:
+[run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
+Native activity labels contained the selected model and full reason; matching child
+execution, exact hidden-file completion, unchanged parent, and the disabled control
+also passed. On Intel macOS with Desktop 7.37095.0 and agent 2.1.331,
+[run 46667318836](https://github.com/databricks/unity-gateway/actions/runs/46667318836)
+verified the actual server-review guard, unchanged parent, selected/launched child model,
+child Read, exact hidden-file response and disabled control. Its visible model/reason
+assertion failed before server-review relabelling; a manual Apple Silicon run now shows
+both in the agent header. Earlier Desktop 4 results do not establish Desktop 7 display support.
+New native-module Windows and Apple Silicon validation remain pending.
+
+### Model inventory
+
 UG uses an admin's static model list when supplied. Otherwise it obtains the
 Anthropic-compatible gateway catalog, scoped to the same provider service or
-Unity Catalog location when applicable. For Desktop only, either source is filtered
-with case-insensitive `\bclaude-`: IDs such as `system.ai.claude-sonnet-5`,
-`databricks-claude-opus-5`, and `us.anthropic.claude-3-7-sonnet-20250219-v1:0`
-are retained; GPT/OSS IDs and their `anthropic-aigw-*` aliases are excluded unless
-their names also match. Retained IDs and their order are unchanged. This is a name
-filter, not verification of the underlying model-service destinations.
+Unity Catalog location when applicable. Claude model names stay recognizable so the native
+harness can infer model metadata and context limits. Non-Claude `system.ai.*` models and custom UC services
+outside provider catalogs are encoded locally as
+`anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`. Each UTF-8 byte becomes
+three decimal digits, with dots preserved between components. No version or checksum field
+is added; the numeric pattern is reserved for aliases. Canonical, legacy and numeric hosted
+IDs produce the same Desktop-safe ID.
 
-The filtered list is written into the profile with Desktop's model discovery
-disabled. It refreshes when `ug configure` runs again, not when the app opens or
-on a timer. If no Claude-named models remain, setup warns without changing Desktop
-files. Shared discovery and Claude Code's model list are unchanged.
+Custom UC services use numeric IDs only in Desktop, including user profiles and macOS/Windows
+MDM policy. For example, `main.models.custom` becomes
+`anthropic-aigw-109097105110.109111100101108115.099117115116111109`.
+Both `main.mcao.my_model_service` and `main.mcao.my_gpt_model_service` follow this rule;
+the picker still shows each full FQN. Names containing `claude` also follow this custom-service
+rule. Static lists and schema discovery normalize raw, legacy and numeric aliases identically.
 
-When the catalog provides a display name, UG writes it as
+Custom services migrate only when workspace or schema discovery advertises alias support, or
+their supplied ID is already aliased. Static lists also check the selected custom services'
+schemas, including services whose names contain `claude`. Existing raw IDs remain unchanged
+when neither catalog advertises support. A schema source may check the workspace catalog for
+capability; this never adds models to the selected source. Static allowlists preserve selection, order and
+duplicates. No context hints or preferences are inferred from custom names. Provider targets,
+backend discovery and Claude Code's model list stay unchanged.
+
+For the hosted `system.ai` entries, Desktop reuses Claude Code's GPT context-hint rule before
+encoding: versioned GPT models gain `[1m]`, while GPT-OSS does not. The hint stays outside
+the numeric payload, for example `system.ai.gpt-5` becomes
+`anthropic-aigw-115121115116101109.097105.103112116045053[1m]`.
+Those GPT entries also set [`prefer1m: true`](https://claude.com/docs/third-party/claude-desktop/configuration#models)
+so Desktop shows only the 1M option instead of separate standard-context and 1M rows.
+The same preference is included in MDM policy. `system.ai.claude-sonnet-5[1m]` stays unchanged.
+Literal brackets in custom service names are encoded inside the payload and decode literally.
+
+The new hosted-model aliases require the backend's dual-format decoder and existing
+`enableClaudeCodeModelAliases` gate enabled in that workspace. No additional header or
+advertisement flag is required. Keep decoding enabled for existing profiles. Custom-service migration checks advertised support first; provider IDs remain unchanged.
+
+Interactive custom-location selections and later configure runs reuse Claude Code's saved
+model location. An explicit location, provider service, or managed static model list takes
+precedence over a saved location.
+
+The list is written into the profile with Desktop's model discovery disabled.
+It refreshes when `ug configure` runs again, not when the app opens or on a timer.
+If discovery returns no models, setup warns without changing Desktop files.
+Shared discovery and Claude Code's model list are unchanged.
+
+Custom Unity Catalog model services outside `system.ai` use their full entity names as
 [`labelOverride`](https://claude.com/docs/third-party/claude-desktop/configuration#models).
-For example, `system.ai.claude-sonnet-5` can appear as `Claude Sonnet 5` in the
-picker. The `name` field remains the exact model ID sent to the gateway. Missing
-or empty display names, or display names equal to the model ID, use UG's model-name formatter. For example,
+For example, `anthropic-aigw-67165bde-main.default.leelly` displays as
+`main.default.leelly`, regardless of its backing model's display name. The `name`
+field remains the exact model ID sent to the gateway.
+
+System models and model-provider-service targets use catalog display names, so
+`system.ai.claude-sonnet-5` can appear as `Claude Sonnet 5`. Missing or empty
+display names, or display names equal to the model ID, use UG's model-name formatter. For example,
 `us.anthropic.claude-sonnet-4-5-20250929-v1:0` becomes `Claude Sonnet 4.5`.
-Distinct model IDs with the same label show their full IDs to keep routes distinguishable.
+Distinct provider or system model IDs with the same label show their full IDs to keep
+routes distinguishable. Custom service labels retain their entity names.
 For admin static lists, UG fetches the catalog only to attach matching display names;
 fallback labels also work when discovery is unavailable. The admin's model IDs and
 order remain authoritative. Labels refresh on `ug configure` alongside the
 model list.
+
+Desktop shows a model's effort levels only when it recognizes the model, and it
+does not recognize gateway routing IDs such as `system.ai.claude-opus-5-5`. UG
+therefore also writes [`behavesAs`](https://claude.com/docs/third-party/claude-desktop/configuration#param-behaves-as)
+with the Claude model ID behind a routing ID. Databricks-hosted `system.ai`
+Claude IDs — including their `anthropic-aigw-` gateway-alias spelling — and
+External Models targets, which name their model, both resolve to their Claude
+model ID, e.g. `claude-opus-5-5`: Anthropic native IDs, dated and regional
+Bedrock IDs (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`), Vertex
+`@`-dated IDs, and legacy `databricks-claude-*` spellings. It is taken from the
+ID, not the label, so it stays set when colliding labels show full IDs. Custom
+model services — full entity names and `main.models.*` pointers — and targets
+that don't name a Claude model, such as a Foundry deployment name, get no
+`behavesAs`.
 
 The profile uses a credential helper bound to the Python installation running UG.
 It stores only the workspace/profile name and command arguments, never a bearer
@@ -529,12 +715,13 @@ orchestration; they do not prove GUI inference on every app version.
 - UG does not configure Desktop's default-model selection.
   Inheriting a particular Claude Code default needs further native evidence; UG
   does not guess a field or claim that list order selects the default.
-- Inspected Desktop code rejects model IDs containing other vendors' model names,
-  including `glm` and `kimi`, before inference. Gateway protocol compatibility does
-  not remove this client restriction. UG filters Desktop's catalog to Claude-named
-  models without renaming them; that name filter does not reproduce every native
-  validation rule.
-- Custom OAuth/PAT profiles, Desktop Smart Routing, and native HTTP/OAuth connectors that
+- Desktop rejects model IDs containing other vendors' names before inference. UG's numeric IDs
+  encode non-Claude `system.ai` and supported custom service names while labels stay readable.
+  Custom/provider IDs retain their existing naming behavior. Underlying services keep their names. Native OSS acceptance remains a rollout gate until the decoder reaches a workspace
+  with working OSS routes.
+- Component checks verify context hints in generated profiles. Native Desktop context-window
+  recognition for the revised IDs still needs validation; successful inference alone does not prove it.
+- Custom OAuth/PAT profiles, Desktop parent-model routing, and native HTTP/OAuth connectors that
   bypass UG's MCP proxy are not implemented here. Native OTEL settings are generated, but native export and
   ingestion remain unverified; session auth limits are described above.
 - Anthropic subscription relay has native macOS proof-of-concept validation. Windows and
@@ -561,8 +748,8 @@ the body lists every configured connector and carries sign-in recovery instructi
 Service metadata is looked up when needed, without caching or a retry cooldown.
 Slow metadata discovery does not delay unrelated MCP responses.
 
-Two automated Desktop journeys run in the existing Linux/Windows Claude integration jobs:
-system.ai models and subscription-relay MPS. Each asserts the generated profile, executes its
+System.ai and subscription-relay Desktop journeys run in the Linux/Windows Claude integration
+jobs. Each asserts the generated profile, executes its
 credential helper, completes real Messages inference, installs Cowork through the Claude CLI,
 and discovers/calls web_search using the profile's stdio registration to find Databricks' official website.
 They also verify that the installed plugin contains no duplicate MCP declarations.
@@ -571,7 +758,10 @@ Both platforms invoke the Claude CLI's installed Cowork plugin and check registr
 the user source, a matching cached manifest, and no generated root organization plugin.
 All calls use the journey's existing model workspace. CUJ1 and CUJ2 compare complete Desktop
 profile/metadata JSON for system.ai models and non-relay Anthropic MPS. CUJ3's existing configure
-journey checks that its incompatible scoped aliases preserve all Desktop profile/metadata bytes.
+journey checks Desktop includes its scoped `claude_haiku` and `claude_sonnet` routes,
+includes gateway aliases for GPT/Kimi routes, and preserves unrelated profile data. A separate custom-service
+Desktop journey completes ordinary and streamed Messages requests using its generated profile
+and credential helper, then checks repeat configure and revert.
 These checks do not launch Desktop or validate native tool search, context savings, OAuth consent,
 skill use, or app reconnects. Native validation must confirm direct connectors appear once,
 a real connector call succeeds through tool search, and skills/hooks still execute.

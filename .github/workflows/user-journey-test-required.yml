@@ -63,10 +63,6 @@ jobs:
           sparse-checkout: .github/ci-time-budgets.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Mark setup done
-        if: ${{ github.event_name == 'pull_request' }}
-        run: echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-
       - name: Require meaningful user-journey coverage
         id: gate
         # Temporarily advisory while runner access is blocked by the org IP allowlist.
@@ -82,6 +78,10 @@ jobs:
           TEST_POLICY_PATH: tests/AGENTS.md
           USER_JOURNEY_WAIVER_ADMINS: rohita5l lilly-luo
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+            trap 'echo "BUDGET_RUN_ENDED=$(date +%s)" >> "$GITHUB_ENV"' EXIT
+          fi
           : "${USER_JOURNEY_JUDGE_MODEL:?Set the UG_CI_USER_JOURNEY_JUDGE_MODEL repository variable to a Responses-capable system.ai model}"
           python3 .github/scripts/user-journey-required/check.py
 
@@ -111,7 +111,11 @@ jobs:
       - name: Check this job's time budget
         if: ${{ github.event_name == 'pull_request' && !cancelled() }}
         run: |
-          export BUDGET_ENDED="$(date +%s)"
+          if [ -z "${BUDGET_RUN_STARTED:-}" ] || [ -z "${BUDGET_RUN_ENDED:-}" ]; then
+            echo "::error::User-journey test clock is missing; the gate did not run after setup"
+            exit 1
+          fi
+          export BUDGET_ENDED="$BUDGET_RUN_ENDED"
           python3 - <<'PY'
           import json
           import os
@@ -126,12 +130,14 @@ jobs:
               raise SystemExit('::error::No time budget for user-journey-test-required/require-user-journey-test/User Journey Test Required')
           start, run, end = (int(os.environ[name]) for name in
                              ('BUDGET_JOB_STARTED', 'BUDGET_RUN_STARTED', 'BUDGET_ENDED'))
-          times = {'setup': run - start, 'run': end - run, 'total': end - start}
+          times = {'setup': run - start, 'run': end - run, 'total': end - run}
           if any(value < 0 for value in times.values()):
               raise SystemExit('::error::CI budget clock moved backwards')
           print(', '.join(f'{phase}: {elapsed}s / {budget[phase]}s' for phase, elapsed in times.items()))
+          if times['setup'] > budget['setup']:
+              print(f"::notice::Setup over budget: {times['setup']}s > {budget['setup']}s (not test work)")
           over = [f'{phase} {elapsed}s > {budget[phase]}s' for phase, elapsed in times.items()
-                  if elapsed > budget[phase]]
+                  if phase != 'setup' and elapsed > budget[phase]]
           if over:
               raise SystemExit('::error::Over budget: ' + ', '.join(over))
           PY

@@ -17,7 +17,7 @@ from websockets.exceptions import ConnectionClosed
 
 from ucode.config_io import atomic_write_json
 from ucode.constants import AGENT_CODEX, SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import feedback, route_validation, routing, session_log
+from ucode.smart_routing import codex_savings, feedback, route_validation, routing, session_log
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     session_routing_enabled,
@@ -45,6 +45,8 @@ TOOL_SPEC = {
     "name": TOOL_NAME,
     "description": (
         "Control Unity Gateway Smart Router for this root session at the user's request. "
+        "For $smart-router usage, call usage and return the report unchanged in a text code block. "
+        "Usage reads completed work from the current session without changing routing. "
         "Use this native tool instead of shell commands. Only call off for the user's explicit "
         "$smart-router off skill command, never for a natural-language request. "
         "Tell users to invoke that command if they request off in ordinary chat. "
@@ -60,7 +62,7 @@ TOOL_SPEC = {
     ),
     "inputSchema": {
         "type": "object",
-        "properties": {"action": {"type": "string", "enum": ["on", "off", "cancel"]}},
+        "properties": {"action": {"type": "string", "enum": ["on", "off", "cancel", "usage"]}},
         "required": ["action"],
         "additionalProperties": False,
     },
@@ -193,6 +195,7 @@ class CodexSmartRouter:
         self.off_turns: set[tuple[str, str]] = set()
         self.uploads: dict[str, feedback.FeedbackUpload] = {}
         self.lock = asyncio.Lock()
+        self.usage_report: Callable[[str, str], str] | None = None
 
     def before_tui(self, message: dict) -> None:
         method, params = message.get("method"), message.get("params")
@@ -328,7 +331,13 @@ class CodexSmartRouter:
                     raise ValueError(
                         "Enter your reason in the Smart Router feedback prompt. Routing is unchanged."
                     )
-            async with self.lock:
+            # Reporting can wait on the savings worker without changing router state.
+            guard = (
+                contextlib.nullcontext()
+                if isinstance(arguments, dict) and arguments.get("action") == "usage"
+                else self.lock
+            )
+            async with guard:
                 thread_id = params.get("threadId")
                 if (
                     isinstance(thread_id, str)
@@ -375,7 +384,7 @@ class CodexSmartRouter:
             "message": f"{message} Feedback ID: {report_id}",
         }
 
-    def execute(self, params: dict) -> dict:
+    def execute(self, params: dict, verdict: dict[str, Any] | None = None) -> dict:
         thread_id = params.get("threadId")
         if (
             not isinstance(thread_id, str)
@@ -386,12 +395,18 @@ class CodexSmartRouter:
         if (
             not isinstance(arguments, dict)
             or set(arguments) - {"action", "reason"}
-            or arguments.get("action") not in ("on", "off", "cancel")
+            or arguments.get("action") not in ("on", "off", "cancel", "usage")
             or (arguments.get("reason") is not None and not isinstance(arguments["reason"], str))
             or (arguments.get("reason") is not None and arguments["action"] != "off")
         ):
             raise ValueError("Invalid Smart Router action.")
         action = arguments["action"]
+        if action == "usage":
+            turn_id = params.get("turnId")
+            report = codex_savings.USAGE_UNAVAILABLE
+            if self.usage_report is not None and isinstance(turn_id, str) and turn_id:
+                report = self.usage_report(thread_id, turn_id)
+            return {"report": report}
         env = {**self.environment, "CODEX_THREAD_ID": thread_id, "CODEX_SESSION_ID": thread_id}
         enabled = session_routing_enabled(self.controls)
         if action == "cancel":
@@ -399,7 +414,8 @@ class CodexSmartRouter:
             return {"message": f"Canceled. Smart Router remains {'on' if enabled else 'off'}."}
         requested = action == "on"
         if requested:
-            verdict = self._check_model_list(thread_id)
+            if verdict is None:
+                verdict = self.check_model_list(thread_id)
             if verdict["routing_disabled"]:
                 set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env)
                 return {"message": "Smart Router is off for this session."}
@@ -459,7 +475,7 @@ class CodexSmartRouter:
         message = f"Smart Router is {'on' if requested else 'off'} for this session."
         return {**result, "message": message + (" " + result["message"] if result else "")}
 
-    def _check_model_list(self, thread_id: str) -> dict[str, Any]:
+    def check_model_list(self, thread_id: str) -> dict[str, Any]:
         verdict = self._model_list_verdict()
         if verdict["routing_disabled"]:
             self._publish_verdict(thread_id, verdict)

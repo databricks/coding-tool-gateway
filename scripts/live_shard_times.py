@@ -1,6 +1,10 @@
 """Record per-case live-shard times from a run's artifacts, and prove the shards covered the lane.
 
-usage: live_shard_times.py <directory of downloaded shard artifacts> <output json>
+usage: live_shard_times.py [--launch] <directory of downloaded shard artifacts> <output json>
+
+The Integration workflow proves its own lanes; ``--launch`` instead proves the CI workflow's
+agent-launch-test lanes (``launch-*``, tests/test_e2e.py), whose shards run in a job graph the
+Integration workflow can't wait on (and fork-integration.yml never runs).
 
 Each artifact holds one shard's JUnit XML and the report tests/integration/conftest.py (or
 tests/e2e_cuj/conftest.py) wrote: its units, the lane's collected files, the cases this shard
@@ -20,16 +24,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests import live_shard, shard  # noqa: E402
 
 
-def nodeid(case: ElementTree.Element) -> str:
-    """JUnit classname ``test_x.TestY`` (or ``tests.test_x.TestY``) and name -> ``test_x.py::TestY::name``."""
-    parts = case.get("classname", "").split(".")
-    parts = parts[1:] if parts and parts[0] == "tests" else parts
-    module, *classes = parts or [""]
-    return "::".join([f"{module}.py", *classes, case.get("name", "")])
-
-
 def main() -> None:
-    artifacts, output = Path(sys.argv[1]), Path(sys.argv[2])
+    args = sys.argv[1:]
+    launch = args[:1] == ["--launch"]
+    artifacts, output = (Path(arg) for arg in args[int(launch) :])
     lanes: dict[tuple[str, str], list[tuple]] = {}
     problems = []
     # download-artifact makes one directory per artifact; dot-directories are harness noise.
@@ -46,8 +44,12 @@ def main() -> None:
         lanes.setdefault((report["lane"], report["os"]), []).append((report, cases))
     # The downloads fail open (an unmatched pattern downloads nothing), so the recorded shard
     # counts define the lanes this proof must see; a missing or renamed artifact fails it.
-    expected = live_shard.expected_shards()
-    for lane, (system, total) in sorted(expected.items()):
+    expected = {
+        (lane, system): shards
+        for (lane, system), shards in live_shard.expected_shards().items()
+        if lane.startswith(live_shard.LAUNCH_LANE_PREFIX) == launch
+    }
+    for (lane, system), total in sorted(expected.items()):
         shard_reports = lanes.get((lane, system))
         if not shard_reports:
             problems.append(f"{lane}/{system}: no shard artifacts downloaded")
@@ -60,7 +62,7 @@ def main() -> None:
     times = {}
     for (lane, system), shard_reports in sorted(lanes.items()):
         label = f"{lane}/{system}"
-        total = expected.get(lane, (system, len(shard_reports)))[1]
+        total = expected.get((lane, system), len(shard_reports))
         specs = sorted(shard.parse(report["shard"]) for report, _ in shard_reports)
         if specs != [(index, total) for index in range(1, total + 1)]:
             problems.append(f"{label}: shard set is {[r['shard'] for r, _ in shard_reports]}")
@@ -79,19 +81,22 @@ def main() -> None:
         for report, cases in sorted(
             shard_reports, key=lambda entry: shard.parse(entry[0]["shard"])
         ):
-            expected = report["expected"]
+            owned_by_file = report["expected"]
             ran = Counter()
+            # Retries within a shard count once; cases repeated across shards still fail.
+            attempts = Counter()
             for case in cases:
-                test = nodeid(case)
+                test = live_shard.junit_nodeid(case, report["files"])
+                attempts[test] += float(case.get("time", 0))
+            for test, seconds in attempts.items():
                 path = shard.file_of(test)
                 ran[path] += 1
                 by_case[test] += 1
-                seconds = float(case.get("time", 0))
                 by_case_seconds[test] = by_case_seconds.get(test, 0.0) + seconds
                 entry = by_file.setdefault(path, [0.0, 0])
                 entry[0] += seconds
                 entry[1] += 1
-            for path, owned in expected.items():
+            for path, owned in owned_by_file.items():
                 marker_dropped = report["marker_deselected"].get(path, 0)
                 if ran[path] != owned - marker_dropped:
                     problems.append(
@@ -99,7 +104,7 @@ def main() -> None:
                         f"{owned - marker_dropped} owned, marker-deselected cases"
                     )
             for path in ran:
-                if path not in expected:
+                if path not in owned_by_file:
                     problems.append(f"{label} shard {report['shard']}: ran foreign file {path}")
         owned = Counter()
         for report, _ in shard_reports:
@@ -111,16 +116,14 @@ def main() -> None:
             if seen != 1:
                 problems.append(f"{label}: case {test} ran {seen} times")
         print(f"{label}: {len(shard_reports)} shards, {sum(v[1] for v in by_file.values())} cases")
-        times[lane] = {
-            system: {
-                "shards": specs[0][1] if specs else 1,
-                "files": {path: [round(sec, 2), n] for path, (sec, n) in sorted(by_file.items())},
-                "slow": {
-                    test: round(by_case_seconds[test], 2)
-                    for test in sorted(by_case_seconds)
-                    if by_case_seconds[test] >= shard.SLOW_SECONDS
-                },
-            }
+        times.setdefault(lane, {})[system] = {
+            "shards": specs[0][1] if specs else 1,
+            "files": {path: [round(sec, 2), n] for path, (sec, n) in sorted(by_file.items())},
+            "slow": {
+                test: round(by_case_seconds[test], 2)
+                for test in sorted(by_case_seconds)
+                if by_case_seconds[test] >= shard.SLOW_SECONDS
+            },
         }
     if problems:
         raise SystemExit("::error::Live shards did not cover their lanes:\n" + "\n".join(problems))

@@ -1,9 +1,10 @@
 """Code shared by the OpenCode and Kilo agents.
 
 Kilo is a fork of OpenCode and reads the same config schema and plugin files, so the Databricks
-auth plugin, the provider ids ug manages and the model and version checks are defined once here.
-`opencode.py` and `kilo.py` call these functions and keep the values that tests patch (versions,
-paths and tokens).
+auth plugin, the provider ids ug manages, the model and version checks and the writing of the
+config file, its `mcp` table and the provider overlay are defined once here. `opencode.py` and
+`kilo.py` call these functions and keep the values that tests patch (versions, paths, tokens and
+state saving).
 
 The auth prelude is built once at import from `PROVIDER_IDS`."""
 
@@ -11,12 +12,27 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
-from ucode.databricks import build_auth_token_argv
+from ucode.config_io import (
+    apply_json_mcp_diff,
+    backup_existing_file,
+    deep_merge_dict,
+    read_json_safe,
+    write_json_file,
+)
+from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
+from ucode.custom_oauth import state_cli_profile
+from ucode.databricks import bare_model_name, build_auth_token_argv
+from ucode.state import mark_tool_managed
+from ucode.workspace import workspace_headers
+
+from .request_tags import request_tags_header_value
 
 # The providers ug writes into the config, and the ones the auth plugin refreshes tokens for.
-PROVIDER_IDS = ("databricks-anthropic", "databricks-google", "databricks-oss")
+PROVIDER_IDS = ("databricks-anthropic", "databricks-google", "databricks-oss", "databricks-openai")
 
 
 def provider_keys() -> list[list[str]]:
@@ -145,7 +161,7 @@ def render_auth_plugin(state: dict, *, v2: bool) -> str:
     """
     argv = build_auth_token_argv(
         state["workspace"],
-        state.get("profile"),
+        state_cli_profile(state),
         use_pat=bool(state.get("use_pat")),
     )
     # A 401 must not return the same still-unexpired cached credential.
@@ -164,6 +180,8 @@ class FamilySettings:
     default_model_state_key: str | None
     # Replaces the plain hint when `opencode_models` is empty.
     empty_models_hint: str | None
+    # Key under which the agent is recorded as managed in state.
+    tool: str
 
 
 def parse_version(value: str) -> tuple[int, int, int] | None:
@@ -197,7 +215,7 @@ def minimum_version_error(message: str | None, package: str) -> str | None:
 
 def resolve_model_selector(model: str, opencode_models: dict[str, list[str]]) -> str:
     """Return a model selector in provider/model form when possible."""
-    if model.startswith(("databricks-anthropic/", "databricks-google/", "databricks-oss/")):
+    if model.startswith(tuple(f"{provider_id}/" for provider_id in PROVIDER_IDS)):
         return model
 
     anthropic_models = opencode_models.get("anthropic") or []
@@ -211,6 +229,10 @@ def resolve_model_selector(model: str, opencode_models: dict[str, list[str]]) ->
     oss_models = opencode_models.get("oss") or []
     if model in oss_models:
         return f"databricks-oss/{model}"
+
+    gpt_models = opencode_models.get("openai") or []
+    if model in gpt_models:
+        return f"databricks-openai/{model}"
 
     return model
 
@@ -252,6 +274,30 @@ def resolve_explicit_model(settings: FamilySettings, model: str, state: dict) ->
     )
 
 
+def openai_models(codex_models: list[str]) -> list[str]:
+    """Return the Codex-family models the `databricks-openai` provider lists.
+
+    gpt-oss advertises only mlflow routes, so it is left out of this provider, which uses the
+    codex route."""
+    return [model for model in codex_models if "gpt-oss" not in bare_model_name(model)]
+
+
+def discovered_models(
+    claude: dict[str, str], codex: list[str], gemini: list[str], oss: list[str]
+) -> dict[str, list[str]]:
+    """Return `opencode_models` built from the discovered family lists, without empty buckets.
+
+    The buckets follow `default_model`'s order, since `ug status` shows the first model listed
+    as the default."""
+    buckets = {
+        "anthropic": list(claude.values()),
+        "gemini": gemini,
+        "oss": oss,
+        "openai": openai_models(codex),
+    }
+    return {bucket: models for bucket, models in buckets.items() if models}
+
+
 def default_model(settings: FamilySettings, state: dict) -> str | None:
     key = settings.default_model_state_key
     if key is not None and isinstance(state.get(key), str):
@@ -264,4 +310,209 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     if gemini:
         return gemini[0]
     oss = opencode_models.get("oss") or []
-    return oss[0] if oss else None
+    if oss:
+        return oss[0]
+    openai = opencode_models.get("openai") or []
+    return openai[0] if openai else None
+
+
+# Looks up the `limit` entry (context and output) for a model id, or None when there is none.
+LimitsLookup = Callable[[str], dict[str, int] | None]
+
+
+def model_overlay(model: str, headers: dict[str, str], limits: LimitsLookup | None) -> dict:
+    """Return the per-model entry: the headers, plus `limit` when `limits` knows the model.
+
+    `limit` lets OpenCode clamp `max_tokens` to a value the gateway accepts. The schema reads
+    it as a context and output pair, so the lookup supplies both."""
+    overlay: dict = {"headers": headers}
+    limit = limits(model) if limits is not None else None
+    if limit is not None:
+        overlay["limit"] = limit
+    return overlay
+
+
+def render_overlay(
+    model: str,
+    token: str,
+    opencode_base_urls: dict[str, str],
+    opencode_models: dict[str, list[str]],
+    *,
+    user_agent: str,
+    limits: Mapping[str, LimitsLookup],
+) -> tuple[dict, list[list[str]]]:
+    """Return (overlay, managed_key_paths) for the agent's config file.
+
+    `user_agent` is the full header value. `limits` maps a provider bucket (`anthropic`,
+    `gemini`, `oss` or `openai`) to the lookup that supplies its models' `limit`; a bucket
+    that is not in the mapping gets none."""
+    auth_headers = {"Authorization": f"Bearer {token}"}
+    # OpenCode sets its own `User-Agent` for every provider after the AI SDK merges headers,
+    # which overrides the provider-level `headers`. Per-model `headers` are merged after that
+    # and win, so the User-Agent lives on each model entry. Request tags ride there too.
+    ua_header = {"User-Agent": user_agent}
+    request_tags = request_tags_header_value()
+    if request_tags:
+        ua_header[AI_GATEWAY_REQUEST_TAGS_HEADER] = request_tags
+    gateway_url = next(iter(opencode_base_urls.values()), None)
+    selector = workspace_headers(gateway_url) if gateway_url else {}
+    auth_headers.update(selector)
+    ua_header.update(selector)
+
+    anthropic_models = opencode_models.get("anthropic") or []
+    gemini_models = opencode_models.get("gemini") or []
+    oss_models = opencode_models.get("oss") or []
+    gpt_models = opencode_models.get("openai") or []
+
+    providers: dict = {}
+    keys: list[list[str]] = [["model"]]
+    if anthropic_models:
+        # @ai-sdk/anthropic injects `eager_input_streaming: true` on tool definitions, which the
+        # Databricks gateway's validator rejects. OpenCode's auto-disable skips models whose id
+        # contains "claude", so each model opts out here. The setting is read from the per-model
+        # `options`, not the provider `options`.
+        providers["databricks-anthropic"] = {
+            "npm": "@ai-sdk/anthropic",
+            "options": {
+                "baseURL": opencode_base_urls["anthropic"],
+                "apiKey": token,
+                "headers": auth_headers,
+            },
+            "models": {
+                m: {
+                    **model_overlay(m, ua_header, limits.get("anthropic")),
+                    "options": {"toolStreaming": False},
+                }
+                for m in anthropic_models
+            },
+        }
+        keys.append(["provider", "databricks-anthropic"])
+    if gemini_models:
+        providers["databricks-google"] = {
+            "npm": "@ai-sdk/google",
+            "options": {
+                "baseURL": opencode_base_urls["gemini"],
+                "apiKey": token,
+                "headers": auth_headers,
+            },
+            "models": {m: model_overlay(m, ua_header, limits.get("gemini")) for m in gemini_models},
+        }
+        keys.append(["provider", "databricks-google"])
+    if oss_models:
+        providers["databricks-oss"] = {
+            "npm": "@ai-sdk/openai",
+            "options": {
+                "baseURL": opencode_base_urls["oss"],
+                "apiKey": token,
+                "headers": auth_headers,
+            },
+            "models": {m: model_overlay(m, ua_header, limits.get("oss")) for m in oss_models},
+        }
+        keys.append(["provider", "databricks-oss"])
+    if gpt_models:
+        providers["databricks-openai"] = {
+            "npm": "@ai-sdk/openai",
+            "options": {
+                "baseURL": opencode_base_urls["openai"],
+                "apiKey": token,
+                "headers": auth_headers,
+            },
+            "models": {m: model_overlay(m, ua_header, limits.get("openai")) for m in gpt_models},
+        }
+        keys.append(["provider", "databricks-openai"])
+
+    overlay: dict = {"model": resolve_model_selector(model, opencode_models)}
+    if providers:
+        overlay["provider"] = providers
+    return overlay, keys
+
+
+def write_tool_config(
+    settings: FamilySettings,
+    state: dict,
+    model: str,
+    token: str | None,
+    *,
+    config_path: Path,
+    backup_path: Path,
+    get_token: Callable[[str, str | None], str],
+    render_overlay: Callable[[str, str, dict, dict], tuple[dict, list[list[str]]]],
+    write_auth_plugin: Callable[[dict], None],
+    save_state: Callable[[dict], None],
+    build_base_urls: Callable[[str], dict],
+) -> tuple[dict, str]:
+    """Write the agent's config file and record it as managed. Returns the new state and token.
+
+    The callables and paths are the wrapper module's own names, looked up when the wrapper
+    calls this, so a test that patches them on `opencode.py` or `kilo.py` still reaches them.
+    """
+    backup_existing_file(config_path, backup_path)
+    if token is None:
+        token = get_token(state["workspace"], state_cli_profile(state))
+    opencode_base_urls = state.get("base_urls", {}).get("opencode") or build_base_urls(
+        state["workspace"]
+    )
+    overlay, managed_keys = render_overlay(
+        model,
+        token,
+        opencode_base_urls,
+        state.get("opencode_models") or {},
+    )
+    existing = read_json_safe(config_path)
+    write_auth_plugin(state)
+    providers = existing.get("provider")
+    if isinstance(providers, dict):
+        # Drop every managed provider so one the overlay no longer writes does not linger.
+        for stale in PROVIDER_IDS:
+            providers.pop(stale, None)
+    merged = deep_merge_dict(existing, overlay)
+    write_json_file(config_path, merged)
+    state = mark_tool_managed(state, settings.tool, managed_keys)
+    save_state(state)
+    return state, token
+
+
+def build_mcp_server_entry(argv: list[str]) -> dict:
+    # A `local` MCP server runs a command over stdio; `command` is the full
+    # argv. ug registers the `ug mcp-proxy ...` bridge here so the agent
+    # never speaks HTTP+bearer directly; the proxy mints fresh tokens itself.
+    return {
+        "type": "local",
+        "command": list(argv),
+        "enabled": True,
+    }
+
+
+def write_mcp_server_config(
+    name: str, argv: list[str], *, config_path: Path, backup_path: Path
+) -> bool:
+    """Add or replace one `mcp` entry. Returns True when the name was already there."""
+    backup_existing_file(config_path, backup_path)
+    existing = read_json_safe(config_path)
+    mcp_servers = existing.get("mcp")
+    if not isinstance(mcp_servers, dict):
+        mcp_servers = {}
+    removed = name in mcp_servers
+    mcp_servers[name] = build_mcp_server_entry(argv)
+    existing["mcp"] = mcp_servers
+    write_json_file(config_path, existing)
+    return removed
+
+
+def remove_mcp_server_config(name: str, *, config_path: Path) -> bool:
+    existing = read_json_safe(config_path)
+    mcp_servers = existing.get("mcp")
+    if not isinstance(mcp_servers, dict) or name not in mcp_servers:
+        return False
+    mcp_servers.pop(name)
+    existing["mcp"] = mcp_servers
+    write_json_file(config_path, existing)
+    return True
+
+
+def write_user_mcp_servers(
+    add: dict[str, dict], remove: set[str], *, config_path: Path, backup_path: Path
+) -> set[str]:
+    """Apply ``add``/``remove`` to the agent's `mcp` table in a single read-modify-write.
+    Returns the names actually removed."""
+    return apply_json_mcp_diff(config_path, "mcp", add, remove, backup_path=backup_path)

@@ -30,6 +30,63 @@ logs hint, writes a logs row immediately, and the command reply says routing is 
 `$smart-router off` clears any warning. A missing or unreadable check result leaves the
 plain footer.
 
+## Savings estimate
+
+`--enable-smart-routing` and managed routing default to
+`subagent_orch_savings_v1_blind_subagent_model`, with savings on and Auto off.
+Savings appear as `est. saved $… (…% vs main model)` in the footer in green, or
+`est. extra cost $… (…% vs main model)` in yellow.
+Select `subagent_auto_savings_v0` explicitly to enable Auto with savings.
+Savings remain off in other Codex presets. Without a preset, set
+`ENABLE_SMART_ROUTING_SAVINGS=1` alongside the legacy routing flags.
+The row wraps at the terminal width and gives routing warnings priority.
+
+Use `$smart-router usage` to see actual and baseline estimated costs, savings or
+extra cost, the latest 200 response costs, and token usage by model. The report
+uses the same accepted usage and cached endpoint prices as the footer. It covers
+completed turns and excludes the current command, which starts its own Codex
+turn. Other pending or incomplete work still makes the estimate unavailable.
+Before the first task, it explains that no requests have completed yet, without
+requiring cached prices or displaying dollar amounts.
+The command leaves routing settings unchanged. Older request rows can be omitted
+without reducing cumulative totals; the report labels missing history.
+
+The adapter prices `rawResponse/completed` usage with the shared endpoint-price cache.
+It subtracts cached input from ordinary input and does not count reasoning output twice.
+Routed children use the main model at the start of their turn as the baseline; unrouted
+children add their actual cost to both totals. First-prompt routing keeps the original
+main model as the baseline until a manual model switch. A turn must start with savings
+enabled to count, and responses accepted while routing or savings are off are excluded.
+Turning routing off hides the estimate immediately.
+If the adapter cannot establish whether earlier work ran with routing enabled,
+it keeps that session's estimate hidden. A new conversation starts fresh accounting.
+
+Prices refresh asynchronously using the launch's existing workspace token. Pricing and
+snapshot writes run outside native request forwarding and make no model calls.
+Prices expire after 24 hours. Missing prices, incomplete responses, unknown child routing,
+conflicting models, in-flight turns, and ambiguous compaction usage hide the estimate.
+Interrupted turns, native errors and automatic compaction leave that conversation's
+accounting incomplete. Its estimate stays hidden; start a new conversation for a fresh one.
+Known hosted GPT Responses models use the shared base cache-write rate, with writes
+subtracted from ordinary input. Other models' positive cache-write counts hide the
+estimate because Codex does not retain their billing TTL.
+Children whose native turn and response events are unavailable, including the legacy
+v1 collaboration path, keep the estimate hidden instead of leaving their cost out.
+
+Usage is saved separately from Claude's under `~/.ucode/codex-savings/`, scoped to the
+fully selected workspace and native root thread. Snapshots with no writes for 30 days
+are removed using the shared retention policy. Empty session lock files remain so
+overlapping connections keep using the same lock. Switching to a new native conversation
+starts independent totals. Returning to a tracked conversation in the same connection
+retains its totals. A cold `ug codex resume` preserves saved accounting but hides the
+estimate: Codex 0.171.0 cannot enable exact response events on cold resume or prove
+that no unobserved work happened between launches. Start a new conversation to get a
+fresh estimate. Context-window token counters are never used as billed usage.
+
+This display is limited to UG's interactive Codex terminal. Direct app-server consumers
+own their presentation and do not run this adapter. Native Windows savings rendering
+has not been validated.
+
 ## Validation
 
 Install the checkout in an isolated Python environment and use Codex
@@ -40,6 +97,7 @@ Run the offline checks:
 
 ```bash
 uv run pytest tests/test_codex_statusline.py tests/test_codex_smart_routing_v2.py \
+  tests/test_codex_savings.py tests/test_smart_routing_savings.py \
   tests/test_codex_metadata.py tests/test_smart_router_feedback.py \
   tests/test_smart_router_logs_cli.py tests/test_route_validation.py tests/test_agent_codex.py \
   tests/test_smart_router.py \

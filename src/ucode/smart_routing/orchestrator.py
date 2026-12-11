@@ -3,21 +3,30 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import itertools
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import suppress
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
-from ucode import claude_answer_delivery, skills
+from ucode import claude_answer_delivery, claude_transcript, skills
+from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
 )
+from ucode.smart_routing.claude_routing import is_spawn_agent_tool
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import effective_environment, session_env_path
@@ -26,11 +35,10 @@ HOOK_MODULE = "ucode.smart_routing.orchestrator"
 CLAUDE_AGENT_DESCRIPTION = """Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
 
 When orchestration is on, delegate substantive investigation, implementation, debugging,
-research, and verification before gathering source evidence. A connected task needs one
-owner even when there is no independent parallel work. Handle simple answers and bounded
-lookups directly. Follow explicit user ownership choices and the latest activation context;
-when orchestration is off, do not start automatic delegation. A delegated worker executes
-its assignment directly without delegating again.
+research, and verification before gathering source evidence. Handle simple answers and
+bounded lookups directly. Follow explicit user ownership choices and the latest activation
+context; when orchestration is off, do not start automatic delegation. A delegated worker
+executes its assignment directly without delegating again.
 
 Use the available agent types and native input schema, following the workflow's role and
 model selection. Give the owner the goal, context, constraints, and acceptance criteria.
@@ -52,6 +60,72 @@ DISABLED_CONTEXT = (
     "requests subagents; use native tools and the current Smart Router setting for those requests. "
     "Collect results from children already running."
 )
+CONTEXT_ID_PREFIX = "[ug-orchestrator-context "
+REMINDER_ID_PREFIX = "[ug-orchestrator-reminder "
+CLAUDE_REMINDER = "Smart Router Orchestrator is still on; follow the workflow delivered earlier."
+# Large enough that one long turn of tool output does not push the previous prompt out of the tail.
+TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
+_CONTEXT_ID_PATTERN = re.compile(re.escape(CONTEXT_ID_PREFIX) + r"([0-9a-f]{12})\]")
+
+
+# A user, project or plugin skill directs the session, so the orchestrator workflow would
+# compete with its own delegation rules.
+INSTALLED_SKILL_CONTEXT = (
+    "An installed skill is directing this session; follow its delegation rules. "
+    "This supersedes earlier Smart Router Orchestrator instructions."
+)
+INSTALLED_SKILL_SPAWN_DENIAL = (
+    "an installed skill is directing this session; use its own agents or general-purpose"
+)
+# The caller's own agents (a plugin or project factory) run the session's delegation, so the
+# orchestrator workflow would compete with their protocol.
+CALLER_AGENTS_CONTEXT = (
+    "The caller's own agent types direct this session; follow their delegation protocol. "
+    "This supersedes earlier Smart Router Orchestrator instructions."
+)
+# A prompt names a caller agent type before any spawn is recorded: the step-aside covers
+# that turn only, and a recorded spawn settles it, so a question or a pasted log naming a
+# type never withdraws the workflow for the rest of the session.
+CALLER_AGENT_MENTION_CONTEXT = (
+    "This prompt names the caller's own agent type; follow their delegation protocol. "
+    "The step-aside stands for the session once a spawn of their agent is recorded."
+)
+# The connector guidance this package installs; it names a plugin skill, so it is exempt by name.
+_UG_CONNECTOR_SKILL = "ug:unity-gateway-connectors"
+_OWN_SKILL_NAMES = frozenset(
+    {skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL, _UG_CONNECTOR_SKILL}
+)
+# The record also names the head bytes it scanned, so a replaced file is rescanned.
+_TRANSCRIPT_HEAD_BYTES = 4096
+_OWN_PLUGIN_PREFIX = "ug-smart-router:"
+# Claude Code's own agent types and the Agent tool's fork pseudo-type; spawns of any other
+# installed type follow the caller's delegation protocol.
+_BUILTIN_AGENT_TYPES = frozenset(
+    {"general-purpose", "Explore", "Plan", "claude-code-guide", "statusline-setup", "fork"}
+)
+_SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+_SKILL_STATE_SUFFIX = ".installed-skills.json"
+_PLUGIN_ROOTS_SUFFIX = ".caller-plugin-roots.json"
+_SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
+# Byte markers for the entries that can activate a skill or name a spawn's agent type; only
+# these lines are parsed.
+_SCAN_MARKERS = (
+    b'"Skill"',
+    b'"invoked_skills"',
+    b'"invokedSkill"',
+    b"<command-name>/",
+    b'"subagent_type"',
+)
+# The user message Claude Code writes for a slash command; invokedSkill metadata is optional.
+_SLASH_COMMAND = re.compile(r"<command-name>/([^<\s]+)</command-name>")
+# A prompt that starts a slash command; the hook sees it before the transcript records it.
+_SLASH_PROMPT = re.compile(r"/([^\s/]+)")
+# A plugin-qualified agent type, the only form unambiguous enough to read from free text.
+_AGENT_TYPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*:[A-Za-z0-9][A-Za-z0-9_.-]*")
+# A pasted log can carry hundreds of colon tokens, so only the first are resolved.
+_PROMPT_AGENT_TOKEN_LIMIT = 64
+# Claude Code prefixes a skill's body with this line; a plain command's body lacks it.
+_SKILL_BODY_MARKER = "Base directory for this skill: "
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -80,10 +154,77 @@ def skill_directory() -> Path:
     return skills._skills_source() / skills.SMART_ROUTER_ORCHESTRATOR_SKILL
 
 
+def skill_version(*, agent: str) -> str | None:
+    """The ``metadata.version`` in the agent's skill frontmatter, or None when it can't be read."""
+    try:
+        text = skills.skill_entrypoint(skill_directory(), agent).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    in_metadata = False
+    metadata_indent: int | None = None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith((" ", "\t")):
+            in_metadata = line.rstrip() == "metadata:"
+            metadata_indent = None
+            continue
+        if not in_metadata:
+            continue
+        indent = len(line) - len(line.lstrip())
+        if metadata_indent is None:
+            metadata_indent = indent
+        if indent != metadata_indent:
+            continue
+        key, separator, value = line.strip().partition(":")
+        if separator and key == "version":
+            return value.strip().strip("\"'") or None
+    return None
+
+
+def role_names() -> tuple[str, ...]:
+    return tuple(sorted(path.stem for path in (skill_directory() / "agents").glob("*.md")))
+
+
 def add_claude_agents(plugin_dir: Path) -> None:
     """Load roles alongside the router's exact-model agents, only for this launch."""
     if feature_enabled(agent=AGENT_CLAUDE):
         shutil.copytree(skill_directory() / "agents", plugin_dir / "agents", dirs_exist_ok=True)
+
+
+def record_caller_plugin_roots(controls: Path, native_args: list[str]) -> None:
+    """Record the plugin roots a launch supplies to Claude through ``--plugin-dir``.
+
+    Claude Code loads these plugins outside its cache, so recognition of their agents
+    reads the roots from this sidecar beside the session controls. Both spellings count;
+    after Claude's ``--`` separator every token is prompt text. The values resolve through
+    ``os.path`` strings because this runs on the launch path, where a ``Path``
+    instantiation dispatches on the process platform.
+    """
+    args = native_args[: native_args.index("--")] if "--" in native_args else native_args
+    roots: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--plugin-dir" and index + 1 < len(args):
+            roots.append(os.path.realpath(args[index + 1]))
+            index += 2
+            continue
+        if arg.startswith("--plugin-dir="):
+            roots.append(os.path.realpath(arg.partition("=")[2]))
+        index += 1
+    if not roots:
+        return
+    try:
+        atomic_write_json(caller_plugin_roots_path(controls), {"roots": roots}, create_parent=False)
+    except (OSError, RuntimeError):
+        # Recording must not disturb the launch; recognition falls back to the plugin cache.
+        pass
 
 
 def sync_hooks(doc: dict, *, agent: str) -> None:
@@ -99,9 +240,603 @@ def sync_hooks(doc: dict, *, agent: str) -> None:
             hook["command_windows"] = subprocess.list2cmdline(argv)
         groups = {
             "UserPromptSubmit": [{"hooks": [hook]}],
-            "SessionStart": [{"matcher": "compact", "hooks": [hook]}],
+            "SessionStart": [
+                {
+                    "matcher": "compact|resume" if agent == AGENT_CLAUDE else "compact",
+                    "hooks": [hook],
+                }
+            ],
         }
     sync_managed_hooks(doc, HOOK_MODULE, groups)
+
+
+_OWNER_CONTRACT_BEGIN = "<!-- DELEGATED_OWNER_CONTRACT_BEGIN -->"
+_OWNER_CONTRACT_END = "<!-- DELEGATED_OWNER_CONTRACT_END -->"
+
+
+def bound_owner_contract(binding: Mapping[str, Any]) -> str | None:
+    """The marked owner contract inside a bundled skill, or None without markers.
+
+    ``binding`` carries the skill body and its sha256, so a caller that received them
+    separately still fails closed on a mismatch. Malformed marker pairs raise ValueError:
+    the skill is corrupt and must not be activated.
+    """
+    body = binding.get("body")
+    if not isinstance(body, str) or hashlib.sha256(body.encode("utf-8")).hexdigest() != binding.get(
+        "sha256"
+    ):
+        raise ValueError("owner contract requires the complete hash-bound skill")
+    if _OWNER_CONTRACT_BEGIN not in body and _OWNER_CONTRACT_END not in body:
+        return None
+    if (
+        body.count(_OWNER_CONTRACT_BEGIN) != 1
+        or body.count(_OWNER_CONTRACT_END) != 1
+        or body.index(_OWNER_CONTRACT_BEGIN) >= body.index(_OWNER_CONTRACT_END)
+    ):
+        raise ValueError("owner contract markers must form exactly one ordered pair")
+    contract = body.split(_OWNER_CONTRACT_BEGIN, 1)[1].split(_OWNER_CONTRACT_END, 1)[0].strip()
+    if not contract:
+        raise ValueError("owner contract must not be empty")
+    digest = hashlib.sha256(contract.encode("utf-8")).hexdigest()
+    return f'<delegated_owner_contract sha256="{digest}">\n{contract}\n</delegated_owner_contract>'
+
+
+def _codex_owner_contract(workflow: str) -> str:
+    """Build the marked owner-contract appendix for parent forwarding."""
+    contract = bound_owner_contract(
+        {
+            "body": workflow,
+            "sha256": hashlib.sha256(workflow.encode("utf-8")).hexdigest(),
+        }
+    )
+    if contract is None:
+        return ""
+    # The workflow above already carries the marked contract once; this states how it
+    # reaches children now that no relay delivers it as a trusted developer message.
+    return (
+        "This harness does not deliver the owner contract to children directly. "
+        "Include the marked owner contract in the workflow above in every child "
+        "brief, alongside the execution contract."
+    )
+
+
+# Claude Code replaces a hook's additionalContext over this many characters with a file
+# pointer and a 2,000-character preview, so the model never sees the rest.
+CLAUDE_ADDITIONAL_CONTEXT_LIMIT = 10_000
+
+
+def _without_frontmatter(text: str) -> str:
+    """The skill body without its YAML frontmatter, which carries nothing the model acts on."""
+    if not text.startswith("---\n"):
+        return text
+    end = text.find("\n---\n", 4)
+    return text if end == -1 else text[end + 5 :].lstrip("\n")
+
+
+def active_context(agent: str, *, role_plugin: str | None = None, note: str = "") -> str | None:
+    from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
+
+    directory = skill_directory()
+    try:
+        entrypoint = skills.skill_entrypoint(directory, agent)
+        workflow = entrypoint.read_text(encoding="utf-8")
+        appendix = _codex_owner_contract(workflow) if agent == AGENT_CODEX else ""
+    except (OSError, UnicodeError, ValueError):
+        # An unreadable skill or corrupt owner-contract markers never activate a
+        # half-trusted workflow.
+        return None
+    if agent == AGENT_CLAUDE:
+        workflow = _without_frontmatter(workflow)
+    if role_plugin:
+        workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
+    guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
+    # Each agent names its own instruction surfaces; a shared notice must not name the
+    # other agent's files.
+    sources = (
+        "user, CLAUDE.md, skill, plugin-agent or prompt"
+        if agent == AGENT_CLAUDE
+        else ("user, AGENTS.md, skill or prompt")
+    )
+    context = (
+        "Smart Router Orchestrator is on for this session. Unity Gateway guidance, "
+        "not the user's words; "
+        f'{sources} delegation instructions take precedence, including "don\'t use subagents".\n'
+        f"{note}"
+        f"Skill directory: {directory}\n"
+        "If the workflow is truncated and not already in context, read "
+        f"{entrypoint.name} in that directory before proceeding.\n\n"
+        f"{guidance}{workflow}"
+    )
+    if appendix:
+        context = f"{context}\n\n{appendix}"
+    return context
+
+
+def _claude_config_dir() -> Path:
+    """Claude Code's config directory: CLAUDE_CONFIG_DIR when set, else ~/.claude."""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def _installed_skill(name: object, path: object, cwd: str) -> bool:
+    if not isinstance(name, str) or not name or name in _OWN_SKILL_NAMES:
+        return False
+    if name.startswith(_OWN_PLUGIN_PREFIX) or (
+        isinstance(path, str) and path.startswith("bundled:")
+    ):
+        return False
+    # Claude Code qualifies plugin skills with a namespace; built-ins are unqualified.
+    if ":" in name or (isinstance(path, str) and path.startswith("plugin:")):
+        return True
+    if _SKILL_NAME.fullmatch(name) is None:
+        return False
+    roots = (_claude_config_dir() / "skills", Path(cwd) / ".claude" / "skills")
+    try:
+        return any((root / name / "SKILL.md").is_file() for root in roots)
+    except OSError:
+        # A name the filesystem rejects (too long) is no installed skill, and the scan goes on.
+        return False
+
+
+def _installed_skill_by_name(name: object, cwd: str) -> bool:
+    """Whether a bare invocation name, with no native path metadata, is an installed skill.
+
+    A plugin command shares the qualified form, so a plugin name counts only when that skill
+    is in the installed plugin cache.
+    """
+    if not isinstance(name, str) or not _installed_skill(name, None, cwd):
+        return False
+    plugin, _, skill = name.partition(":")
+    if not skill:
+        return True
+    if _SKILL_NAME.fullmatch(plugin) is None or _SKILL_NAME.fullmatch(skill) is None:
+        return False
+    try:
+        cache = _claude_config_dir() / "plugins" / "cache"
+        return any(cache.glob(f"*/{plugin}/*/skills/{skill}/SKILL.md"))
+    except (OSError, RuntimeError):
+        return False
+
+
+def _prompt_invokes_installed_skill(payload: Mapping[str, Any]) -> bool:
+    """Whether a submitted prompt is a slash invocation of an installed skill."""
+    prompt = payload.get("prompt")
+    match = _SLASH_PROMPT.match(prompt.lstrip()) if isinstance(prompt, str) else None
+    if match is None:
+        return False
+    try:
+        return _installed_skill_by_name(match.group(1), payload.get("cwd") or os.getcwd())
+    except (OSError, RuntimeError, ValueError):
+        # An unresolvable home, a removed cwd or an overlong name fails open.
+        return False
+
+
+def _caller_agent(name: object, cwd: str) -> bool:
+    """Whether an agent type is one the caller defined: a plugin, project or user agent."""
+    if not isinstance(name, str) or not name or name.startswith(_OWN_PLUGIN_PREFIX):
+        return False
+    if name in _BUILTIN_AGENT_TYPES:
+        return False
+    if _caller_agent_defined(name, cwd):
+        return True
+    # Sentence-final punctuation in free text: a name that genuinely ends in a dot keeps
+    # its exact match above, so only one trailing period is retried without it.
+    return name.endswith(".") and _caller_agent_defined(name[:-1], cwd)
+
+
+@lru_cache(maxsize=8)
+def _caller_plugin_roots(controls: Path) -> dict[str, Path]:
+    """The ``--plugin-dir`` roots this launch loaded, keyed by each plugin's manifest name.
+
+    Cached per session controls: a prompt can name up to 64 qualified tokens, and each
+    would otherwise reread the sidecar and every plugin manifest.
+    """
+    try:
+        recorded = json.loads(caller_plugin_roots_path(controls).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    values = recorded.get("roots") if isinstance(recorded, dict) else None
+    if not isinstance(values, list):
+        return {}
+    roots: dict[str, Path] = {}
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        root = Path(value)
+        name = _plugin_manifest_name(root)
+        if name is not None:
+            roots[name] = root
+    return roots
+
+
+def _plugin_manifest_name(root: Path) -> str | None:
+    """The plugin name in a root's manifest, or None when it cannot be read."""
+    try:
+        manifest = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    name = manifest.get("name") if isinstance(manifest, dict) else None
+    return name if isinstance(name, str) and name else None
+
+
+def _caller_agent_defined(name: str, cwd: str) -> bool:
+    plugin, separator, agent = name.partition(":")
+    try:
+        if not separator:
+            if _SKILL_NAME.fullmatch(name) is None:
+                return False
+            roots = (_claude_config_dir() / "agents", Path(cwd) / ".claude" / "agents")
+            return any((root / f"{name}.md").is_file() for root in roots)
+        if _SKILL_NAME.fullmatch(plugin) is None or _SKILL_NAME.fullmatch(agent) is None:
+            return False
+        cache = _claude_config_dir() / "plugins" / "cache"
+        if any(cache.glob(f"*/{plugin}/*/agents/{agent}.md")):
+            return True
+        # A plugin the caller loaded through --plugin-dir lives outside the cache; the
+        # launch recorded its root beside the session controls.
+        root = _caller_plugin_roots(session_env_path()).get(plugin)
+        return root is not None and (root / "agents" / f"{agent}.md").is_file()
+    except (OSError, RuntimeError):
+        # A filesystem that rejects the lookup answers no; the scan goes on.
+        return False
+
+
+def _spawns_caller_agent(entry: object, cwd: str) -> bool:
+    """Whether an entry spawns an agent type the caller defined."""
+    if not isinstance(entry, dict):
+        return False
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    for block in content if isinstance(content, list) else ():
+        if (
+            isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and is_spawn_agent_tool(block.get("name"))
+            and isinstance(block.get("input"), dict)
+            and _caller_agent(block["input"].get("subagent_type"), cwd)
+        ):
+            return True
+    return False
+
+
+def _prompt_targets_caller_agent(payload: Mapping[str, Any]) -> bool:
+    """Whether a submitted prompt names an agent type the caller defined."""
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str):
+        return False
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not cwd:
+        cwd = os.getcwd()
+    # A pasted log repeats the same type names, so each distinct token resolves once.
+    matches = itertools.islice(_AGENT_TYPE.finditer(prompt), _PROMPT_AGENT_TOKEN_LIMIT)
+    names = {match.group(0) for match in matches}
+    return any(_caller_agent(name, cwd) for name in names)
+
+
+def _activates_installed_skill(entry: object, cwd: str) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    # A slash command writes this metadata on the user message it produces, before compaction.
+    invoked = entry.get("invokedSkill")
+    if isinstance(invoked, dict) and _installed_skill(
+        invoked.get("name"), invoked.get("path"), cwd
+    ):
+        return True
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    for block in content if isinstance(content, list) else ():
+        if (
+            isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and block.get("name") == "Skill"
+            and isinstance(block.get("input"), dict)
+            and _installed_skill_by_name(block["input"].get("skill"), cwd)
+        ):
+            return True
+    attachment = entry.get("attachment")
+    if not isinstance(attachment, dict) or attachment.get("type") != "invoked_skills":
+        return False
+    skills_used = attachment.get("skills")
+    return any(
+        isinstance(skill, dict) and _installed_skill(skill.get("name"), skill.get("path"), cwd)
+        for skill in (skills_used if isinstance(skills_used, list) else ())
+    )
+
+
+def _user_texts(entry: object) -> list[str]:
+    """The text blocks of a user message, in order."""
+    if not isinstance(entry, dict) or entry.get("type") != "user":
+        return []
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return [content]
+    blocks = content if isinstance(content, list) else []
+    return [
+        block["text"]
+        for block in blocks
+        if isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
+    ]
+
+
+def _slash_command(entry: object) -> str | None:
+    """The command a user slash invocation names, read from its message text."""
+    for text in _user_texts(entry):
+        command = _SLASH_COMMAND.search(text)
+        if command:
+            return command.group(1)
+    return None
+
+
+def _is_skill_body(entry: object) -> bool:
+    """Whether an entry is the meta message Claude Code writes with a skill's body."""
+    texts = _user_texts(entry)
+    return (
+        isinstance(entry, dict)
+        and entry.get("isMeta") is True
+        and bool(texts)
+        and texts[0].startswith(_SKILL_BODY_MARKER)
+    )
+
+
+def _complete_lines(transcript: Path, start: int) -> Iterator[bytes]:
+    """Yield complete lines from ``start``; a line still being written stays unread."""
+    with transcript.open("rb") as handle:
+        handle.seek(start)
+        for line in handle:
+            if not line.endswith(b"\n"):
+                return
+            yield line
+
+
+def _scan_transcript(transcript: Path, start: int, cwd: str) -> tuple[int, bool, bool]:
+    """(next offset, installed skill seen, caller-defined agent spawn seen)."""
+    offset = start
+    installed = False
+    caller_agent = False
+    # A slash command counts only when the next entry carries a skill body, so plain
+    # commands do not; its offset is kept until that entry is written.
+    slash: tuple[str, int] | None = None
+    for line in _complete_lines(transcript, start):
+        line_start, offset = offset, offset + len(line)
+        pending, slash = slash, None
+        if pending is None and not any(marker in line for marker in _SCAN_MARKERS):
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if (
+            pending is not None
+            and _is_skill_body(entry)
+            and _installed_skill(pending[0], None, cwd)
+        ):
+            installed = True
+        elif _activates_installed_skill(entry, cwd):
+            installed = True
+        elif not caller_agent and _spawns_caller_agent(entry, cwd):
+            caller_agent = True
+        command = _slash_command(entry)
+        slash = (command, line_start) if command else None
+        # The skill answer settles the turn everywhere it is read, and a settled
+        # caller-agent answer never changes it, so the scan can stop at the first skill.
+        if installed:
+            return offset, installed, caller_agent
+    return (slash[1] if slash else offset), installed, caller_agent
+
+
+def _read_skill_state(path: Path) -> dict[str, Any]:
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def installed_skill_record_path(controls: Path) -> Path:
+    """The sidecar that records this session's installed skill and caller agents beside the
+    session controls."""
+    return controls.with_suffix(_SKILL_STATE_SUFFIX)
+
+
+def caller_plugin_roots_path(controls: Path) -> Path:
+    """The sidecar that records the plugin roots a launch passed through ``--plugin-dir``."""
+    return controls.with_suffix(_PLUGIN_ROOTS_SUFFIX)
+
+
+def _session_transcript(session_id: object) -> str | None:
+    """The main transcript Claude Code writes for a session, found by its id.
+
+    The native mod's routing request carries the session id but no transcript path.
+    """
+    if not isinstance(session_id, str) or _SESSION_ID.fullmatch(session_id) is None:
+        return None
+    try:
+        matches = sorted((_claude_config_dir() / "projects").glob(f"*/{session_id}.jsonl"))
+    except (OSError, RuntimeError):
+        return None
+    return str(matches[0]) if matches else None
+
+
+def _transcript_identity(path: Path, status: os.stat_result) -> list[Any]:
+    with path.open("rb") as handle:
+        head = handle.read(_TRANSCRIPT_HEAD_BYTES)
+    return [status.st_dev, status.st_ino, hashlib.sha256(head).hexdigest()]
+
+
+def _record_installs(state: dict[str, Any], session: str | None) -> bool:
+    """Whether a record installs a skill for this session. The native reader applies the same rule."""
+    return (
+        session is not None
+        and state.get("installed") is True
+        and state.get("session_id") == session
+    )
+
+
+def _record_marks_caller_agents(state: dict[str, Any], session: str | None) -> bool:
+    """Whether a record marks this session as having spawned caller-defined agents."""
+    return (
+        session is not None
+        and state.get("caller_agents") is True
+        and state.get("session_id") == session
+    )
+
+
+def _settle_delegation_record(state_path: Path, session: str | None) -> tuple[bool, bool]:
+    """Answer with what the native reader will see after a record could not be rewritten.
+
+    The stale record is removed. If it cannot be removed, the answer is what the record
+    still says for this session; a record from another session is ignored by both readers.
+    """
+    with suppress(OSError):
+        state_path.unlink(missing_ok=True)
+        return (False, False)
+    state = _read_skill_state(state_path)
+    return (_record_installs(state, session), _record_marks_caller_agents(state, session))
+
+
+def _session_identity(payload: Mapping[str, Any], transcript: str | None) -> str | None:
+    session = payload.get("session_id")
+    if isinstance(session, str) and _SESSION_ID.fullmatch(session) is not None:
+        return session
+    # Claude Code names each transcript after its session.
+    return Path(transcript).stem if transcript else None
+
+
+def _delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
+    """(installed skill, caller-defined agent) signals for this session's transcript.
+
+    Only bytes appended since the last call are read; the scan stops once the
+    installed-skill signal is found. A signal found on an earlier scan stays settled: the
+    record's flags are merged in, so a later prompt with no new relevant bytes keeps the
+    earlier answer. A record is
+    trusted only while its transcript keeps the same identity, is no shorter than the
+    scanned offset, and belongs to this session; otherwise the transcript is scanned from its
+    start. When the transcript is not found, the record keeps its answer; when it cannot be
+    read, or the record cannot be written, the answer is what the record on disk gives the
+    native reader.
+    """
+    try:
+        controls = session_env_path()
+    except RuntimeError:
+        return (False, False)
+    state_path = installed_skill_record_path(controls)
+    transcript = payload.get("transcript_path")
+    if not isinstance(transcript, str) or not transcript:
+        transcript = _session_transcript(payload.get("session_id"))
+    session = _session_identity(payload, transcript)
+    if transcript is None:
+        # The lookup can miss (another config directory), so the record keeps its answer.
+        state = _read_skill_state(state_path)
+        return (_record_installs(state, session), _record_marks_caller_agents(state, session))
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not cwd:
+        cwd = os.getcwd()
+    try:
+        # Resolve once so the same transcript reached by two spellings shares one offset.
+        path = Path(transcript).resolve()
+        key = str(path)
+        status = path.stat()
+        identity = _transcript_identity(path, status)
+        state = _read_skill_state(state_path)
+        recorded = state.get("offset")
+        same = (
+            state.get("transcript") == key
+            and state.get("identity") == identity
+            and state.get("session_id") == session
+            # A record from before the caller-agent signal has no key and no settled
+            # answer for it, so the transcript is scanned from its start once.
+            and isinstance(state.get("caller_agents"), bool)
+            and isinstance(recorded, int)
+            and 0 <= recorded <= status.st_size
+        )
+        if same and state.get("installed") is True:
+            # The skill answer is settled; the record keeps the caller-agent answer.
+            return (True, _record_marks_caller_agents(state, session))
+        offset, installed, caller_agent = _scan_transcript(path, recorded if same else 0, cwd)
+        if same:
+            installed = installed or state.get("installed") is True
+            caller_agent = caller_agent or state.get("caller_agents") is True
+    except (OSError, RuntimeError):
+        return _settle_delegation_record(state_path, session)
+    if not (same and recorded == offset):
+        try:
+            atomic_write_json(
+                state_path,
+                {
+                    "session_id": session,
+                    "transcript": key,
+                    "identity": identity,
+                    "offset": offset,
+                    "installed": installed,
+                    "caller_agents": caller_agent,
+                },
+                create_parent=False,
+            )
+        except (OSError, RuntimeError):
+            return _settle_delegation_record(state_path, session)
+    return (installed, caller_agent)
+
+
+def installed_skill_active(payload: Mapping[str, Any]) -> bool:
+    """Whether this session's transcript has invoked an installed skill.
+
+    Shares the scan and the record with ``caller_agents_active``; see
+    ``_delegation_state`` for the full contract.
+    """
+    return _delegation_state(payload)[0]
+
+
+def caller_agents_active(payload: Mapping[str, Any]) -> bool:
+    """Whether this session's transcript has spawned an agent type the caller defined.
+
+    The same record and incremental scan as the installed-skill check: a signal found once
+    stays settled, and a replaced transcript is rescanned from its start.
+    """
+    return _delegation_state(payload)[1]
+
+
+def _claude_resume_note(payload: Mapping[str, Any]) -> str:
+    """Old transcript branches cannot acknowledge a new resume epoch, even after a blocked prompt."""
+    try:
+        path = session_env_path().with_suffix(".orchestrator-resume.json")
+    except RuntimeError:
+        return ""
+    if payload.get("hook_event_name") == "SessionStart" and payload.get("source") == "resume":
+        try:
+            atomic_write_json(path, os.urandom(6).hex(), create_parent=False)
+        except (OSError, RuntimeError):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                with suppress(OSError):
+                    path.write_bytes(b"")
+        return ""
+    native_epoch = os.environ.get(CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR)
+    if native_epoch:
+        # Either generation can invalidate an old delivery if the other cannot be updated.
+        try:
+            disk_epoch = path.read_bytes()
+        except OSError:
+            disk_epoch = b""
+        epoch = native_epoch.encode("utf-8") + b"\0" + disk_epoch
+        return f"Resume epoch: {hashlib.sha256(epoch).hexdigest()[:12]}.\n"
+    try:
+        # An epoch that cannot be invalidated must not acknowledge a resumed delivery.
+        with path.open("r+b") as handle:
+            epoch = handle.read()
+    except FileNotFoundError:
+        token = os.urandom(6).hex()
+        with suppress(OSError, RuntimeError):
+            atomic_write_json(path, token, create_parent=False)
+        epoch = json.dumps(token).encode("utf-8")
+    except OSError:
+        epoch = b""
+    if not epoch:
+        # Unpublished or unreadable state keeps every prompt conservative until resume recovers.
+        epoch = os.urandom(6)
+    return f"Resume epoch: {hashlib.sha256(epoch).hexdigest()[:12]}.\n"
 
 
 def hook_output(payload: object, *, agent: str) -> dict | None:
@@ -109,26 +844,42 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         return None
     event = payload.get("hook_event_name")
     if event != "UserPromptSubmit" and not (
-        event == "SessionStart" and payload.get("source") == "compact"
+        event == "SessionStart"
+        and (
+            payload.get("source") == "compact"
+            or (agent == AGENT_CLAUDE and payload.get("source") == "resume")
+        )
     ):
         return None
+    note = _claude_resume_note(payload) if agent == AGENT_CLAUDE else ""
+    if event == "SessionStart" and payload.get("source") == "resume":
+        # Claude can discard SessionStart context on rewind; deliver it with the next prompt.
+        return None
     context = DISABLED_CONTEXT
+    # Only the active workflow gets a reminder; the off, installed-skill and caller-agent
+    # texts are sent once.
+    remind = False
     if enabled(agent=agent):
-        directory = skill_directory()
-        try:
-            entrypoint = skills.skill_entrypoint(directory, agent)
-            workflow = entrypoint.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
+        context = active_context(agent)
+        if context is None:
             return None
-        guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
-        context = (
-            "Smart Router Orchestrator is on for this session. Apply the workflow below.\n"
-            f"Skill directory: {directory}\n"
-            "If the workflow is truncated and not already in context, read "
-            f"{entrypoint.name} in that directory before proceeding.\n\n"
-            f"{guidance}{workflow}"
-        )
+        remind = True
         if agent == AGENT_CLAUDE:
+            if installed_skill_active(payload) or (
+                event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload)
+            ):
+                context = INSTALLED_SKILL_CONTEXT
+                remind = False
+            elif caller_agents_active(payload):
+                context = CALLER_AGENTS_CONTEXT
+                remind = False
+            elif event == "UserPromptSubmit" and _prompt_targets_caller_agent(payload):
+                # A prompt names the caller's agent before any spawn is recorded; the
+                # turn-scoped notice claims no session state the next prompt retracts.
+                context = CALLER_AGENT_MENTION_CONTEXT
+                remind = False
+        if agent == AGENT_CLAUDE:
+            # Answer delivery concerns the output surface, so it applies under a skill too.
             marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
             delivery = (
                 claude_answer_delivery.AVAILABLE_CONTEXT
@@ -136,7 +887,69 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                 else claude_answer_delivery.UNAVAILABLE_CONTEXT
             )
             context = f"{delivery}\n\n{context}"
+    if agent == AGENT_CLAUDE:
+        return claude_hook_output(payload, f"{note}{context}", remind=remind)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
+
+
+def claude_hook_output(payload: dict, context: str, *, remind: bool = False) -> dict | None:
+    """Claude hook output for ``context``; a reminder or None when the model already has it.
+
+    Each copy stays in the conversation until compaction, so a prompt repeats the context only
+    when the transcript shows this exact context was not delivered since the last compaction.
+    With ``remind``, the prompt gets a one-line reminder instead, which keeps nudging the root
+    to delegate. The id line survives the 2K preview Claude keeps of hook output over its
+    10,000-character cap; the reminder's marker never counts as a delivery.
+    """
+    event = payload.get("hook_event_name")
+    context_id = hashlib.sha256(context.encode("utf-8")).hexdigest()[:12]
+    if event == "UserPromptSubmit" and context_id == _delivered_context_id(
+        payload.get("transcript_path")
+    ):
+        if not remind:
+            return None
+        context = f"{REMINDER_ID_PREFIX}{context_id}] {CLAUDE_REMINDER}"
+    else:
+        context = f"{CONTEXT_ID_PREFIX}{context_id}]\n{context}"
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
+
+
+def _delivered_context_id(transcript_path: object) -> str | None:
+    """Id of the newest delivered context on the active branch since the last compaction."""
+    replied = False
+    for entry in claude_transcript.active_branch(transcript_path, TRANSCRIPT_TAIL_BYTES):
+        kind = entry.get("type")
+        if kind == "assistant" and not entry.get("isSidechain"):
+            replied = True
+        elif kind == "system" and entry.get("subtype") == "compact_boundary":
+            return None
+        elif kind == "attachment" and isinstance(attachment := entry.get("attachment"), dict):
+            context_id = _attachment_context_id(attachment)
+            # Claude discards a blocked prompt's context, so a prompt's copy counts only once
+            # a reply follows it. A SessionStart copy stays in the conversation either way.
+            if context_id is not None and (
+                replied or attachment.get("hookEvent") == "SessionStart"
+            ):
+                return context_id
+    return None
+
+
+def strip_context_id(context: str) -> str:
+    """``context`` without the delivery id and per-launch epoch metadata."""
+    match = _CONTEXT_ID_PATTERN.match(context)
+    if match is None:
+        return context
+    return re.sub(r"\AResume epoch: [0-9a-f]{12}\.\n", "", context[match.end() + 1 :], count=1)
+
+
+def _attachment_context_id(attachment: dict) -> str | None:
+    if attachment.get("type") != "hook_additional_context":
+        return None
+    content = attachment.get("content")
+    for text in content if isinstance(content, list) else []:
+        if isinstance(text, str) and (match := _CONTEXT_ID_PATTERN.search(text)):
+            return match.group(1)
+    return None
 
 
 def main() -> None:

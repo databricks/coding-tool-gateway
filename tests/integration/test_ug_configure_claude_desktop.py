@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ from utils.desktop import (
     prepare_cowork_home,
 )
 from utils.harness import process_group_options, stop_process
+from utils.model_discovery import claude_desktop_model_id
 from utils.provider_catalog import fetch_anthropic_parent_catalog
 from utils.terminal import ConfigureTerminal, TerminalProcess
 
@@ -31,6 +33,15 @@ CLI_PROFILE = "desktop-integration"
 UNRELATED_PROFILE = {"inferenceProvider": "anthropic", "userSetting": "keep"}
 UNRELATED_PLUGIN_ID = "personal@desktop-integration"
 UNRELATED_PLUGIN_MANIFEST = {"name": "personal", "version": "1.0.0"}
+REQUEST_EVIDENCE_HEADERS = {
+    "anthropic-version",
+    "content-type",
+    "databricks-model-provider-service",
+    "databricks-model-service-parent-schema",
+    "x-databricks-org-id",
+    "x-databricks-use-coding-agent-mode",
+    "x-databricks-workspace-id",
+}
 
 
 def _prepare_desktop(session, workspace):
@@ -171,13 +182,14 @@ def _run_credential_helper(session, profile):
     return token_output
 
 
-def _assert_desktop_message(session, profile, model, headers, evidence_name):
+def _assert_desktop_message(session, profile, model, headers, evidence_name, *, stream=False):
     request = urllib.request.Request(
         profile["inferenceGatewayBaseUrl"] + "/v1/messages",
         data=json.dumps(
             {
                 "model": model,
                 "max_tokens": 32,
+                "stream": stream,
                 "messages": [{"role": "user", "content": "Reply with a short greeting."}],
             }
         ).encode(),
@@ -188,9 +200,49 @@ def _assert_desktop_message(session, profile, model, headers, evidence_name):
             "Content-Type": "application/json",
         },
     )
+    session.record(
+        evidence_name.removesuffix(".json") + "-request.json",
+        {
+            "url": request.full_url,
+            "payload": json.loads(request.data),
+            "header_names": sorted(name.casefold() for name, _ in request.header_items()),
+            "headers": {
+                name.casefold(): value
+                for name, value in request.header_items()
+                if name.casefold() in REQUEST_EVIDENCE_HEADERS
+            },
+        },
+    )
     try:
         with urllib.request.urlopen(request, timeout=120) as response:
             assert response.status == 200
+            if stream:
+                events = [
+                    json.loads(line.removeprefix("data: "))
+                    for raw in response
+                    if (line := raw.decode().strip()).startswith("data: ")
+                ]
+                session.record(
+                    evidence_name,
+                    {"status": response.status, "requested_model": model, "events": events},
+                )
+                assert events, "Desktop Messages stream returned no data events"
+                assert events[0]["type"] == "message_start", events
+                assert events[0]["message"]["role"] == "assistant", events
+                assert events[0]["message"]["type"] == "message", events
+                assert events[0]["message"]["model"].strip(), events
+                assert events[-1]["type"] == "message_stop", events
+                assert any(
+                    event["type"] == "message_delta"
+                    and event["delta"].get("stop_reason") == "end_turn"
+                    for event in events
+                ), events
+                assert "".join(
+                    event["delta"].get("text", "")
+                    for event in events
+                    if event["type"] == "content_block_delta"
+                ).strip(), events
+                return
             message = json.load(response)
     except urllib.error.HTTPError as error:
         details = session.redact(error.read().decode("utf-8", errors="replace"))
@@ -206,6 +258,97 @@ def _assert_desktop_message(session, profile, model, headers, evidence_name):
     assert message["stop_reason"] == "end_turn"
     assert "".join(part["text"] for part in message["content"] if part["type"] == "text").strip()
     return message
+
+
+def test_ug_configure_claude_desktop_custom_model(
+    live_session, unmanaged_workspace, parent_schema, claude_parent_model
+):
+    """Scenario: select a custom model location interactively on an unmanaged workspace.
+
+    Expected: installed ug preserves the unrelated profile, exposes the service using the
+    numeric Desktop ID when aliases are advertised, labels it with its full entity name, and completes
+    ordinary and streamed Messages inference using the generated profile and credential helper.
+    Reconfigure without a source flag retains the profile and completes another inference;
+    revert restores the previous selection. No Desktop GUI is launched.
+    """
+    session = live_session
+    workspace = unmanaged_workspace
+    assert "claude-" not in claude_parent_model.lower(), claude_parent_model
+    assert claude_parent_model.startswith(parent_schema + "."), claude_parent_model
+    config_library, root, unrelated_plugin = _prepare_desktop(session, workspace)
+    configure_args = (
+        "configure",
+        "--profile",
+        CLI_PROFILE,
+        "--skip-upgrade",
+        "--disable-databricks-ai-tools",
+    )
+    with ConfigureTerminal(
+        session,
+        "claude",
+        [str(session.binary), *configure_args],
+        "configure-desktop-custom",
+    ) as configure:
+        configure.select_agent("Claude Code")
+        configure.choose("How should Claude Code get its models?", "Custom Model Location")
+        configure.wait_for(
+            lambda text: "Model location (<catalog>.<schema>" in text, "model location prompt"
+        )
+        configure.submit(parent_schema)
+        configure.finish(timeout=240)
+    profile = _desktop_profile(session, config_library, workspace)
+    headers = {key.lower(): value for key, value in profile["inferenceCustomHeaders"].items()}
+    assert headers["databricks-model-service-parent-schema"] == parent_schema
+    assert headers["x-databricks-use-coding-agent-mode"] == "true"
+    token = _run_credential_helper(session, profile).strip()
+    token_matches = token == session.env["DATABRICKS_BEARER"].strip()
+    assert token_matches, "Desktop helper must emit only the configured CI bearer"
+    catalog = fetch_anthropic_parent_catalog(workspace, token, parent_schema)
+    matching_models = [
+        entry
+        for entry in catalog.model_ids
+        if entry
+        in (claude_parent_model, claude_desktop_model_id(claude_parent_model, custom_services=True))
+        or re.fullmatch(r"anthropic-aigw-[0-9a-fA-F]{7,8}-" + re.escape(claude_parent_model), entry)
+    ]
+    assert len(matching_models) == 1, catalog
+    advertised = matching_models[0]
+    aliases_supported = any(entry.startswith("anthropic-aigw-") for entry in catalog.model_ids)
+    if not aliases_supported:
+        workspace_catalog = fetch_anthropic_parent_catalog(workspace, token, "system.ai")
+        aliases_supported = any(
+            entry.startswith("anthropic-aigw-") for entry in workspace_catalog.model_ids
+        )
+    model = (
+        claude_desktop_model_id(claude_parent_model, custom_services=True)
+        if aliases_supported or advertised != claude_parent_model
+        else claude_parent_model
+    )
+    assert {"name": model, "labelOverride": claude_parent_model} in profile["inferenceModels"]
+    _assert_desktop_message(
+        session, profile, model, {"Authorization": "Bearer " + token}, "desktop-custom-message.json"
+    )
+    _assert_desktop_message(
+        session,
+        profile,
+        model,
+        {"Authorization": "Bearer " + token},
+        "desktop-custom-stream.json",
+        stream=True,
+    )
+    _assert_desktop_selection(config_library, configured=True)
+    session.run(*configure_args, "--agents", "claude", timeout=240)
+    reconfigured_profile = _desktop_profile(session, config_library, workspace)
+    assert reconfigured_profile == profile
+    _assert_desktop_message(
+        session,
+        reconfigured_profile,
+        model,
+        {"Authorization": "Bearer " + token},
+        "desktop-custom-reconfigure-message.json",
+    )
+    _assert_unrelated_cowork_plugin(root, unrelated_plugin)
+    _revert_desktop(session, config_library, root, unrelated_plugin)
 
 
 def test_ug_configure_claude_desktop_profile_lifecycle(live_session, workspace):
@@ -252,20 +395,19 @@ def test_ug_configure_claude_desktop_profile_lifecycle(live_session, workspace):
     session.record("desktop-helper.json", {"model_count": len(catalog.model_ids)})
 
     models = profile["inferenceModels"]
-    assert models and all(
-        model["name"].startswith("system.ai.") and "claude-" in model["name"].lower()
-        for model in models
-    )
-    assert {model["name"] for model in models} <= set(catalog.model_ids)
+    assert models
+    assert {model["name"] for model in models} == {
+        claude_desktop_model_id(model) for model in catalog.model_ids
+    }
     headers = {key.casefold(): value for key, value in profile["inferenceCustomHeaders"].items()}
     assert headers["x-databricks-use-coding-agent-mode"] == "true"
     assert "databricks-model-provider-service" not in headers
-    assert CLAUDE_TEST_MODEL in {model["name"] for model in models}
+    assert claude_desktop_model_id(CLAUDE_TEST_MODEL) in {model["name"] for model in models}
     assert_desktop_model_labels(session, {CLAUDE_TEST_MODEL: "Claude Haiku 4.5"})
     _assert_desktop_message(
         session,
         profile,
-        CLAUDE_TEST_MODEL,
+        claude_desktop_model_id(CLAUDE_TEST_MODEL),
         {"Authorization": "Bearer " + token_output.strip()},
         "desktop-system-ai-message.json",
     )

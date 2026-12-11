@@ -24,7 +24,11 @@ from utils.agents.claude import (
     claude_delivered_child_answers,
     parent_tool_calls,
 )
-from utils.agents.codex import completed_smart_router_results, routed_assignment_digests
+from utils.agents.codex import (
+    completed_smart_router_results,
+    routed_assignment_digests,
+    routing_native_slugs,
+)
 from utils.evidence import (
     FileTask,
     SubagentCalculation,
@@ -36,12 +40,9 @@ from utils.evidence import (
     read_jsonl,
 )
 from utils.harness import ANSI
-from utils.managed import (
-    MANAGED_CONFIG_FIXTURES,
-    use_managed_config_fixture,
-    use_smart_routing_fixture,
-)
+from utils.managed import MANAGED_CONFIG_FIXTURES, use_smart_routing_fixture
 from utils.request_recorder import (
+    ROUTE_VALIDATION_PATH,
     TuiRequestRecorder,
     record_claude_response_protocol,
     served_inference_request,
@@ -52,7 +53,6 @@ pytestmark = pytest.mark.harness_latest
 
 SMART_ROUTING_BANNER = "Using Unity Gateway Smart Router."
 SMART_ROUTING_SUBAGENT_NOTICE = "Using Unity Gateway Smart Router - Subagent"
-ROUTE_VALIDATION_PATH = "/ai-gateway/routing/v1/routes:validate"
 # No selector or legacy flag: the managed config's smart_routing.enabled alone turns routing on.
 MANAGED_DEFAULT = "managed-default"
 
@@ -66,8 +66,6 @@ def _fixture_routing_models(agent: str) -> list[str]:
 
 CLAUDE_MODELS = _fixture_routing_models("claude")
 CODEX_MODELS = _fixture_routing_models("codex")
-# Expected native Codex slugs, independently of the application's model mapper.
-CODEX_MODEL_SLUGS = {"gpt-6-sol", "gpt-6-1-sol", "gpt-6-luna"}
 SKILL_ROOTS = {"claude": ".claude/skills", "codex": ".codex/skills"}
 
 
@@ -112,10 +110,12 @@ def _run_calculation(
     agent: str,
     expression: str,
     expected: str,
-    orchestration_enabled: bool,
     *,
     routed: bool,
+    subagent_display: bool = True,
 ):
+    """Run a tagged child calculation; ``subagent_display`` is False for versions that hide the
+    subagent's model box in the main TUI (e.g. ``subagent_auto_v0``)."""
     task = SubagentCalculation(expression, expected)
     before = _routing_decisions(session, agent)
     prompt = task.prompt
@@ -124,13 +124,13 @@ def _run_calculation(
         prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
     tui.submit(prompt)
 
-    if routed:
+    if routed and subagent_display:
         tui.wait_for(
             lambda screen: _routing_display_for_task(
                 screen,
                 task.marker,
                 agent=agent,
-                orchestrator_on=orchestration_enabled,
+                orchestrator_on=True,
             ),
             f"the Smart Router subagent display for {task.marker}",
             timeout=120,
@@ -145,6 +145,11 @@ def _run_calculation(
     )
     task.assert_completed(session, agent)
     task.assert_completed(session, agent, child=True)
+    if routed and not subagent_display:
+        # Hidden-display versions must keep the child's model row off the screen.
+        assert not _routing_display_for_task(
+            tui.visible, task.marker, agent=agent, orchestrator_on=True
+        ), tui.visible
 
     after = _routing_decisions(session, agent)
     new_decisions = after[len(before) :]
@@ -162,7 +167,7 @@ def _run_calculation(
     else:
         assert all(task.marker in row.get("task_name", "") for row in new_decisions), new_decisions
     decision = new_decisions[0]
-    if agent == "claude":
+    if agent == "claude" and subagent_display:
         model = decision["requested_model"].removeprefix("system.ai.").removeprefix("databricks-")
         rationale = decision["rationale"]
         tui.wait_for(
@@ -229,8 +234,12 @@ def _toggle_with_skill(
             "ENABLE_SMART_ROUTING_V2": "0",
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
             "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
+            "ENABLE_SMART_ROUTING_SAVINGS": "0",
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
             "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0",
+            "ENABLE_SMART_ROUTING_EFFORT": "0",
+            # The flag-style wholesale clear includes the policy version key.
+            "ROUTER_POLICIES_VERSION": "0",
         }
     )
     assert json.loads(controls[0].read_text()) != expected
@@ -283,36 +292,25 @@ def _toggle_with_skill(
 @pytest.mark.parametrize(
     "SMART_ROUTER_CONFIG_VERSION",
     [
-        None,
         "first_prompt_and_subagent_no_orch_v0",
-        "subagent_only_v0",
-        "subagent_only_v1",
         "subagent_orch_v0",
-    ],
-    ids=[
-        "legacy-env",
-        "first_prompt_and_subagent_no_orch_v0",
-        "subagent_only_v0",
-        "subagent_only_v1",
-        "subagent_orch_v0",
+        "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0",
     ],
 )
 def test_smart_routing_claude_route_subagent_hook(
     live_session, workspace, SMART_ROUTER_CONFIG_VERSION
 ):
-    """Scenario: the Claude mod's routing CLI receives an Agent call under legacy
-    subagent routing or each supported selector.
+    """Scenario: the Claude mod's routing CLI receives an Agent call under a supported
+    subagent-routing selector.
 
-    Expected: the shared Python client calls the real router and returns only the
-    spawn-ready model and rationale, leaving the mod's reviewed tool input intact.
+    Expected: the shared Python client calls the real router and returns the
+    spawn-ready model and rationale, with an optional eligible effort only for the
+    opt-in selector, leaving the mod's reviewed tool input intact.
     One decision is audited for the session. This checks the mod's CLI protocol;
     no native mod or agent decides to spawn.
     """
     session = live_session
-    if SMART_ROUTER_CONFIG_VERSION is None:
-        session.env["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] = "1"
-    else:
-        session.env["SMART_ROUTER_CONFIG_VERSION"] = SMART_ROUTER_CONFIG_VERSION
+    session.env["SMART_ROUTER_CONFIG_VERSION"] = SMART_ROUTER_CONFIG_VERSION
     payload = {
         "session_id": "claude-route-subagent-hook",
         "tool_name": "Agent",
@@ -320,7 +318,6 @@ def test_smart_routing_claude_route_subagent_hook(
             "description": "Refactor the parser",
             "prompt": "Refactor the parser module into a package and add unit tests.",
             "subagent_type": "general-purpose",
-            "model": "sonnet",
         },
     }
     result = session.run(
@@ -336,7 +333,11 @@ def test_smart_routing_claude_route_subagent_hook(
     output = json.loads(result.stdout)
     assert output["model"] in CLAUDE_MODELS, output
     assert isinstance(output["rationale"], str), output
-    assert set(output) == {"model", "rationale"}, output
+    if SMART_ROUTER_CONFIG_VERSION.endswith("_routed_effort_v0"):
+        assert output.get("effort") in (None, "high"), output
+        assert set(output) <= {"model", "rationale", "effort"}, output
+    else:
+        assert set(output) == {"model", "rationale"}, output
 
     decisions_path = session.home / ".ucode" / "claude-smart-routing-decisions.jsonl"
     assert decisions_path.is_file(), f"hook wrote no routing decision record: {decisions_path}"
@@ -356,44 +357,31 @@ def test_smart_routing_claude_route_subagent_hook(
 @pytest.mark.codex
 @pytest.mark.parametrize(
     "SMART_ROUTER_CONFIG_VERSION",
-    [
-        None,
-        "first_prompt_and_subagent_no_orch_v0",
-        "subagent_only_v0",
-        "subagent_only_v1",
-        "subagent_orch_v0",
-    ],
-    ids=[
-        "legacy-env",
-        "first_prompt_and_subagent_no_orch_v0",
-        "subagent_only_v0",
-        "subagent_only_v1",
-        "subagent_orch_v0",
-    ],
+    ["first_prompt_and_subagent_no_orch_v0", "subagent_orch_v0"],
 )
 def test_smart_routing_codex_route_subagent_hook(
     live_session, workspace, SMART_ROUTER_CONFIG_VERSION
 ):
-    """Scenario: legacy subagent routing or each supported selector makes Codex fire PreToolUse
+    """Scenario: a supported subagent-routing selector makes Codex fire PreToolUse
     for a spawn_agent call, piping the payload to ``ug codex-router-hook route-subagent``.
 
     Expected: the hook allows the call against the real workspace router, rewrites the
-    requested model to the bundled catalog slug of an offered model while preserving the
-    task message, and audits one decision matching the response for the session. Only the
-    hook contract is asserted; no agent decides to spawn.
+    requested model to the native slug ug's mapper emits for an offered model while
+    preserving the task message, and audits one decision matching the response for the
+    session. Only the hook contract is asserted; no agent decides to spawn.
     """
     session = live_session
-    if SMART_ROUTER_CONFIG_VERSION is None:
-        session.env["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] = "1"
-    else:
-        session.env["SMART_ROUTER_CONFIG_VERSION"] = SMART_ROUTER_CONFIG_VERSION
+    # The runner's codex bundle may predate the offered family, so the expected slugs
+    # follow ug's dashed-to-dotted mapping instead of any installed catalog.
+    native_slugs = routing_native_slugs(CODEX_MODELS)
+    assert native_slugs, CODEX_MODELS
+    session.env["SMART_ROUTER_CONFIG_VERSION"] = SMART_ROUTER_CONFIG_VERSION
     payload = {
         "session_id": "codex-route-subagent-hook",
         "tool_name": "spawn_agent",
         "tool_input": {
             "task_name": "Refactor the parser",
             "message": "Refactor the parser module into a package and add unit tests.",
-            "model": "gpt-5.5",
         },
     }
     result = session.run(
@@ -412,7 +400,7 @@ def test_smart_routing_codex_route_subagent_hook(
     assert hook["permissionDecision"] == "allow", output
     assert SMART_ROUTING_SUBAGENT_NOTICE in output["systemMessage"], output
     updated = hook["updatedInput"]
-    assert updated["model"] in CODEX_MODEL_SLUGS, updated
+    assert updated["model"] in native_slugs, updated
     assert updated["message"] == payload["tool_input"]["message"], updated
     assert updated["task_name"] == payload["tool_input"]["task_name"] + "__sr_on", updated
 
@@ -430,86 +418,39 @@ def test_smart_routing_codex_route_subagent_hook(
     assert row["requested_model"] == updated["model"], row
 
 
-SMART_ROUTER_CASES = [
-    (False, None),
-    (True, None),
-    (True, MANAGED_DEFAULT),
-    (False, "subagent_only_v0"),
-    (False, "subagent_only_v1"),
-    (True, "subagent_orch_v0"),
-]
-SMART_ROUTER_CASE_IDS = [
-    "routing-only",
-    "orchestration",
-    MANAGED_DEFAULT,
-    "subagent_only_v0",
-    "subagent_only_v1",
-    "subagent_orch_v0",
-]
-SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
-    "orchestration_enabled, SMART_ROUTER_CONFIG_VERSION",
-    SMART_ROUTER_CASES,
-    ids=SMART_ROUTER_CASE_IDS,
+# These journeys assert subagent-only routing (no first-prompt wrapper or banner), so every
+# case runs with the orchestrator on. Claude also keeps the managed default that turns routing
+# on without any selector; first_prompt_and_subagent_no_orch_v0 stays covered by the direct
+# hook-protocol tests above and the CUJ4 preset journeys.
+CLAUDE_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
+    "SMART_ROUTER_CONFIG_VERSION",
+    ["subagent_orch_v0", MANAGED_DEFAULT],
+    ids=["subagent_orch_v0", MANAGED_DEFAULT],
 )
 
-# GLM child sessions intermittently fail SubagentHandback, so GLM stays out of the shared Claude
-# routing menu and gets one launch case whose menu offers only GLM.
-CLAUDE_GLM_ROUTING_FIXTURE = "claude_smart_routing_glm"
-CLAUDE_AT_LAUNCH_VERSIONS = pytest.mark.parametrize(
-    "orchestration_enabled, SMART_ROUTER_CONFIG_VERSION, routing_fixture",
-    [
-        *((*case, None) for case in SMART_ROUTER_CASES),
-        (False, "subagent_only_v0", CLAUDE_GLM_ROUTING_FIXTURE),
-    ],
-    ids=[*SMART_ROUTER_CASE_IDS, "subagent_only_v0-glm"],
-)
+
+def _subagent_display_shown(config_version) -> bool:
+    """Whether the version shows the child's model row in the main TUI.
+
+    The managed default is subagent_orch_savings_v0_blind_subagent_model, which hides it; the audited decision and the
+    recorded gateway traffic still prove the routing.
+    """
+    return config_version != MANAGED_DEFAULT
+
 
 CODEX_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
-    "orchestration_enabled, SMART_ROUTER_CONFIG_VERSION",
-    [
-        (False, None),
-        (True, None),
-        (False, "subagent_only_v0"),
-        (False, "subagent_only_v1"),
-        (True, "subagent_orch_v0"),
-    ],
-    ids=[
-        "routing-only",
-        "orchestration",
-        "subagent_only_v0",
-        "subagent_only_v1",
-        "subagent_orch_v0",
-    ],
+    "SMART_ROUTER_CONFIG_VERSION",
+    ["subagent_orch_v0"],
 )
 
 
-def _select_smart_router_version(
-    session,
-    agent: str,
-    workspace,
-    tmp_path,
-    orchestration_enabled,
-    config_version,
-    routing_fixture: str | None = None,
-) -> None:
-    """Choose the legacy flags, a subagent selector, or the managed default; install the fixture.
-
-    ``routing_fixture`` replaces the workspace's shared routing fixture for a selector case.
-    """
+def _select_smart_router_version(session, agent: str, workspace, tmp_path, config_version) -> None:
+    """Choose a subagent selector or the managed default; install the routing fixture."""
     session.env["TMPDIR"] = str(tmp_path)
-    if config_version is None:
-        session.env["ENABLE_SMART_ROUTING_V2"] = "1"
-        session.env["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] = "1"
-        if orchestration_enabled:
-            session.env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] = "1"
-    elif config_version != MANAGED_DEFAULT:
+    if config_version != MANAGED_DEFAULT:
         session.env["SMART_ROUTER_CONFIG_VERSION"] = config_version
-    if routing_fixture is not None:
-        assert config_version is not None, "a routing fixture enables managed smart routing"
-        use_managed_config_fixture(session, routing_fixture)
-        return
-    # Managed smart routing would override the legacy env vars set above.
-    use_smart_routing_fixture(session, agent, workspace, smart_routing=config_version is not None)
+    # Managed smart routing would override the selector set above.
+    use_smart_routing_fixture(session, agent, workspace, smart_routing=True)
 
 
 def _assert_claude_calculation_requests(
@@ -519,7 +460,6 @@ def _assert_claude_calculation_requests(
     *,
     routed: bool,
     launch_recipe: str | None,
-    orchestration_enabled: bool,
 ) -> str:
     """Assert the recorded gateway traffic for one Claude calculation; return its recipe."""
     requests = recorder.requests_after(checkpoint)
@@ -560,7 +500,7 @@ def _assert_claude_calculation_requests(
             if tool.get("name") not in {"Agent", "Task"}:
                 continue
             description = tool["description"]
-            if orchestration_enabled and routed:
+            if routed:
                 assert "before gathering source evidence" in description, description
                 assert "notification in a later turn" in description
                 assert "end the current turn and wait for that notification" in description
@@ -611,6 +551,82 @@ def _assert_claude_not_wrapped(session, transcript: str) -> None:
 
 @pytest.mark.live
 @pytest.mark.claude
+@pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", ["subagent_orch_v0"])
+def test_smart_routing_claude_keeps_a_named_spawn_model(
+    live_session, workspace, SMART_ROUTER_CONFIG_VERSION
+):
+    """Scenario: the Claude mod's routing CLI receives an Agent call that names a model.
+
+    Expected: the call is not routed. The CLI returns no decision, and no routing record
+    is written, so the spawn keeps the model it named.
+    """
+    session = live_session
+    session.env["SMART_ROUTER_CONFIG_VERSION"] = SMART_ROUTER_CONFIG_VERSION
+    payload = {
+        "session_id": "claude-named-model-hook",
+        "tool_name": "Agent",
+        "tool_input": {
+            "description": "Refactor the parser",
+            "prompt": "Refactor the parser module into a package and add unit tests.",
+            "subagent_type": "general-purpose",
+            "model": "sonnet",
+        },
+    }
+    result = session.run(
+        "claude-router-hook",
+        "route-subagent-mod",
+        "--host",
+        workspace,
+        *(arg for model in CLAUDE_MODELS for arg in ("--model", model)),
+        input_text=json.dumps(payload),
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "", result.stdout
+    decisions_path = session.home / ".ucode" / "claude-smart-routing-decisions.jsonl"
+    assert not decisions_path.exists(), f"hook routed a spawn that names a model: {decisions_path}"
+
+
+@pytest.mark.live
+@pytest.mark.codex
+@pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", ["subagent_orch_v0"])
+def test_smart_routing_codex_keeps_a_named_spawn_model(
+    live_session, workspace, SMART_ROUTER_CONFIG_VERSION
+):
+    """Scenario: a Codex spawn_agent call names a model.
+
+    Expected: the hook does not route the call, so the spawn keeps the named model,
+    and no routing record is written.
+    """
+    session = live_session
+    session.env["SMART_ROUTER_CONFIG_VERSION"] = SMART_ROUTER_CONFIG_VERSION
+    payload = {
+        "session_id": "codex-named-model-hook",
+        "tool_name": "spawn_agent",
+        "tool_input": {
+            "task_name": "Refactor the parser",
+            "message": "Refactor the parser module into a package and add unit tests.",
+            "model": "gpt-5.5",
+        },
+    }
+    result = session.run(
+        "codex-router-hook",
+        "route-subagent",
+        "--host",
+        workspace,
+        *(arg for model in CODEX_MODELS for arg in ("--model", model)),
+        input_text=json.dumps(payload),
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+    assert updated["model"] == "gpt-5.5", updated
+    decisions_path = session.home / ".ucode" / "codex-smart-routing-decisions.jsonl"
+    assert not decisions_path.exists(), f"hook routed a spawn that names a model: {decisions_path}"
+
+
+@pytest.mark.live
+@pytest.mark.claude
 @pytest.mark.managed_fixture
 def test_smart_router_claude_resumes_same_subagent_with_send_message(
     live_session, workspace, tmp_path
@@ -623,7 +639,7 @@ def test_smart_router_claude_resumes_same_subagent_with_send_message(
     no child session or Agent/Task call, and SendMessage resolves to a pre-existing child.
     """
     session = live_session
-    _select_smart_router_version(session, "claude", workspace, tmp_path, True, "subagent_orch_v0")
+    _select_smart_router_version(session, "claude", workspace, tmp_path, "subagent_orch_v0")
     session.run(
         "configure",
         "--workspace",
@@ -691,39 +707,28 @@ def test_smart_router_claude_resumes_same_subagent_with_send_message(
 @pytest.mark.live
 @pytest.mark.claude
 @pytest.mark.managed_fixture
-@pytest.mark.soft_fail
-@CLAUDE_AT_LAUNCH_VERSIONS
+@pytest.mark.advisory
+@CLAUDE_SMART_ROUTER_VERSIONS
 def test_smart_router_routes_claude_subagent_at_launch(
-    live_session,
-    workspace,
-    tmp_path,
-    orchestration_enabled,
-    SMART_ROUTER_CONFIG_VERSION,
-    routing_fixture,
+    live_session, workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
 ):
-    """Scenario: launch Claude with the legacy flags, a subagent selector, or only the managed
-    config's smart routing default and, without touching the Smart Router skill, spawn one child in
-    the real TUI. The ``subagent_only_v0-glm`` case offers only GLM, so its parent and routed
-    child both run on GLM.
+    """Scenario: launch Claude with the subagent_orch_v0 selector or only the managed
+    config's smart routing default and, without touching the Smart Router skill, spawn one
+    child in the real TUI.
 
-    Expected: routing-only cases install Smart Router; enabling orchestration also installs
-    Smart Router Orchestrator. The uniquely tagged calculation completes in native parent and
+    Expected: every case installs Smart Router and Smart Router
+    Orchestrator. The uniquely tagged calculation completes in native parent and
     child sessions; its recorded inference payloads carry smart_router_recipe_name with the
     launch recipe, without a recipe header, and receive non-empty HTTP 200 responses
     (including verified native compatibility retries). The child shows the native
-    model/rationale row and produces one live gateway decision correlated with it. Claude's
+    model/rationale row (except under the managed default, subagent_orch_savings_v0_blind_subagent_model, which hides it)
+    and produces one live gateway decision. Claude's
     native task view reports no running tasks before /exit. No first-prompt routing wrapper
     starts.
     """
     session = live_session
     _select_smart_router_version(
-        session,
-        "claude",
-        workspace,
-        tmp_path,
-        orchestration_enabled,
-        SMART_ROUTER_CONFIG_VERSION,
-        routing_fixture,
+        session, "claude", workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
     )
     with record_claude_response_protocol(session, workspace) as recorder:
         # Configure through the forwarding URL using the public CLI, keeping ug state real.
@@ -741,7 +746,13 @@ def test_smart_router_routes_claude_subagent_at_launch(
             tui.boot()
             checkpoint = recorder.checkpoint()
             task = _run_calculation(
-                tui, session, "claude", "1+1", "2", orchestration_enabled, routed=True
+                tui,
+                session,
+                "claude",
+                "1+1",
+                "2",
+                routed=True,
+                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
             )
             _assert_claude_calculation_requests(
                 recorder,
@@ -749,7 +760,6 @@ def test_smart_router_routes_claude_subagent_at_launch(
                 task,
                 routed=True,
                 launch_recipe=None,
-                orchestration_enabled=orchestration_enabled,
             )
             transcript = _assert_claude_session_finished(session, tui)
     _assert_claude_not_wrapped(session, transcript)
@@ -758,17 +768,17 @@ def test_smart_router_routes_claude_subagent_at_launch(
 @pytest.mark.live
 @pytest.mark.claude
 @pytest.mark.managed_fixture
-@pytest.mark.soft_fail
-@SMART_ROUTER_VERSIONS
+@pytest.mark.advisory
+@CLAUDE_SMART_ROUTER_VERSIONS
 def test_smart_router_skill_turns_claude_subagent_routing_off(
-    live_session, workspace, tmp_path, orchestration_enabled, SMART_ROUTER_CONFIG_VERSION
+    live_session, workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
 ):
-    """Scenario: launch Claude with the legacy flags, a subagent selector, or only the managed
-    config's smart routing default, invoke the installed Smart Router skill to turn routing off,
-    then spawn a child in the same real TUI session.
+    """Scenario: launch Claude with the subagent_orch_v0 selector or only the managed
+    config's smart routing default, invoke the installed Smart Router skill to turn routing
+    off, then spawn a child in the same real TUI session.
 
-    Expected: routing-only cases install Smart Router; enabling orchestration also installs
-    Smart Router Orchestrator. The local invocation confirms "Smart Router is off" in the TUI.
+    Expected: every case installs Smart Router and Smart Router
+    Orchestrator. The local invocation confirms "Smart Router is off" in the TUI.
     The uniquely tagged calculation completes in native parent and child sessions; its recorded
     inference payloads carry smart_router_recipe_name DISABLED, without a recipe header, and
     receive non-empty HTTP 200 responses (including verified native compatibility retries).
@@ -778,7 +788,7 @@ def test_smart_router_skill_turns_claude_subagent_routing_off(
     """
     session = live_session
     _select_smart_router_version(
-        session, "claude", workspace, tmp_path, orchestration_enabled, SMART_ROUTER_CONFIG_VERSION
+        session, "claude", workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
     )
     with record_claude_response_protocol(session, workspace) as recorder:
         session.run(
@@ -793,18 +803,15 @@ def test_smart_router_skill_turns_claude_subagent_routing_off(
             session, "claude", [str(session.binary), "claude"], "smart-router-skill-off"
         ) as tui:
             tui.boot()
-            _toggle_with_skill(
-                tui, session, "claude", enabled=False, orchestration_enabled=orchestration_enabled
-            )
+            _toggle_with_skill(tui, session, "claude", enabled=False, orchestration_enabled=True)
             checkpoint = recorder.checkpoint()
-            task = _run_calculation(tui, session, "claude", "1+2", "3", False, routed=False)
+            task = _run_calculation(tui, session, "claude", "1+2", "3", routed=False)
             recipe = _assert_claude_calculation_requests(
                 recorder,
                 checkpoint,
                 task,
                 routed=False,
                 launch_recipe=None,
-                orchestration_enabled=orchestration_enabled,
             )
             assert recipe == "DISABLED", recipe
             transcript = _assert_claude_session_finished(session, tui)
@@ -814,30 +821,30 @@ def test_smart_router_skill_turns_claude_subagent_routing_off(
 @pytest.mark.live
 @pytest.mark.claude
 @pytest.mark.managed_fixture
-@pytest.mark.soft_fail
-@SMART_ROUTER_VERSIONS
+@pytest.mark.advisory
+@CLAUDE_SMART_ROUTER_VERSIONS
 def test_smart_router_skill_turns_claude_subagent_routing_back_on(
-    live_session, workspace, tmp_path, orchestration_enabled, SMART_ROUTER_CONFIG_VERSION
+    live_session, workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
 ):
-    """Scenario: launch Claude with the legacy flags, a subagent selector, or only the managed
-    config's smart routing default, spawn a child, invoke the installed Smart Router skill to turn
-    routing off, spawn a second child, turn routing back on, and spawn a third child in the same
-    real TUI session.
+    """Scenario: launch Claude with the subagent_orch_v0 selector or only the managed
+    config's smart routing default, spawn a child, invoke the installed Smart Router skill to
+    turn routing off, spawn a second child, turn routing back on, and spawn a third child in
+    the same real TUI session.
 
-    Expected: routing-only cases install Smart Router; enabling orchestration also installs
-    Smart Router Orchestrator. Each local invocation confirms the new state in the TUI. Turning
+    Expected: every case installs Smart Router and Smart Router
+    Orchestrator. Each local invocation confirms the new state in the TUI. Turning
     routing on sends one routes:validate request that the Gateway answers with HTTP 200 and
     is_supported true. All uniquely tagged calculations complete in native parent and child
     sessions. The second child's recorded inference payloads carry smart_router_recipe_name
     DISABLED, with no native model/rationale row and no live gateway decision. The first and
-    third children show native model/rationale rows with live gateway decisions correlated with
-    them; the third is routed again with the same recipe as the first, and both carry that recipe. All payloads omit a recipe header and receive non-empty HTTP 200
+    third children have live gateway decisions and, except under the managed default
+    (subagent_auto_v0, which hides the row), native model/rationale rows correlated with them; the third is routed again with the same recipe as the first, and both carry that recipe. All payloads omit a recipe header and receive non-empty HTTP 200
     responses (including verified native compatibility retries). Claude's native task view
     reports no running tasks before /exit. No first-prompt routing wrapper starts.
     """
     session = live_session
     _select_smart_router_version(
-        session, "claude", workspace, tmp_path, orchestration_enabled, SMART_ROUTER_CONFIG_VERSION
+        session, "claude", workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
     )
     with record_claude_response_protocol(session, workspace) as recorder:
         session.run(
@@ -854,7 +861,13 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
             tui.boot()
             checkpoint = recorder.checkpoint()
             launch_task = _run_calculation(
-                tui, session, "claude", "1+1", "2", orchestration_enabled, routed=True
+                tui,
+                session,
+                "claude",
+                "1+1",
+                "2",
+                routed=True,
+                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
             )
             launch_recipe = _assert_claude_calculation_requests(
                 recorder,
@@ -862,25 +875,23 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
                 launch_task,
                 routed=True,
                 launch_recipe=None,
-                orchestration_enabled=orchestration_enabled,
             )
             _toggle_with_skill(
                 tui,
                 session,
                 "claude",
                 enabled=False,
-                orchestration_enabled=orchestration_enabled,
+                orchestration_enabled=True,
             )
             # Prove "off" takes effect after a routed child before turning routing back on.
             checkpoint = recorder.checkpoint()
-            off_task = _run_calculation(tui, session, "claude", "1+2", "3", False, routed=False)
+            off_task = _run_calculation(tui, session, "claude", "1+2", "3", routed=False)
             recipe = _assert_claude_calculation_requests(
                 recorder,
                 checkpoint,
                 off_task,
                 routed=False,
                 launch_recipe=None,
-                orchestration_enabled=orchestration_enabled,
             )
             assert recipe == "DISABLED", recipe
             validation_checkpoint = recorder.checkpoint()
@@ -889,12 +900,18 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
                 session,
                 "claude",
                 enabled=True,
-                orchestration_enabled=orchestration_enabled,
+                orchestration_enabled=True,
             )
             _assert_route_validation_on_toggle(recorder, validation_checkpoint, "claude")
             checkpoint = recorder.checkpoint()
             task = _run_calculation(
-                tui, session, "claude", "2+2", "4", orchestration_enabled, routed=True
+                tui,
+                session,
+                "claude",
+                "2+2",
+                "4",
+                routed=True,
+                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
             )
             _assert_claude_calculation_requests(
                 recorder,
@@ -902,7 +919,6 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
                 task,
                 routed=True,
                 launch_recipe=launch_recipe,
-                orchestration_enabled=orchestration_enabled,
             )
             transcript = _assert_claude_session_finished(session, tui)
     _assert_claude_not_wrapped(session, transcript)
@@ -914,22 +930,20 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
 @pytest.mark.codex_smart_routing
 @CODEX_SMART_ROUTER_VERSIONS
 def test_smart_router_skill_turns_codex_subagent_routing_off(
-    live_session, workspace, tmp_path, orchestration_enabled, SMART_ROUTER_CONFIG_VERSION
+    live_session, workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
 ):
-    """Scenario: launch Codex with the legacy flags or a subagent selector, invoke the installed
+    """Scenario: launch Codex with the subagent_orch_v0 selector, invoke the installed
     Smart Router skill to turn routing off, then spawn a child in the same real TUI session.
 
-    Expected: routing-only cases install Smart Router; enabling orchestration also installs
-    Smart Router Orchestrator. The invocation records the CLI confirmation in the native
+    Expected: every case installs Smart Router and Smart Router
+    Orchestrator. The invocation records the CLI confirmation in the native
     transcript and changes the saved routing controls, even with collapsed terminal output.
     The uniquely tagged calculation completes in a native child session, shows no
     subagent-routing banner, and produces no live gateway decision. First-prompt
     model selection stays disabled; the metadata interposer remains active.
     """
     session = live_session
-    _select_smart_router_version(
-        session, "codex", workspace, tmp_path, orchestration_enabled, SMART_ROUTER_CONFIG_VERSION
-    )
+    _select_smart_router_version(session, "codex", workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION)
     session.run(
         "configure",
         "--workspace",
@@ -942,10 +956,8 @@ def test_smart_router_skill_turns_codex_subagent_routing_off(
         session, "codex", [str(session.binary), "codex"], "smart-router-skill-off"
     ) as tui:
         tui.boot()
-        _toggle_with_skill(
-            tui, session, "codex", enabled=False, orchestration_enabled=orchestration_enabled
-        )
-        _run_calculation(tui, session, "codex", "1+2", "3", False, routed=False)
+        _toggle_with_skill(tui, session, "codex", enabled=False, orchestration_enabled=True)
+        _run_calculation(tui, session, "codex", "1+2", "3", routed=False)
         tui.exit_normally()
         transcript = "".join(tui.output)
     assert SMART_ROUTING_BANNER not in transcript, transcript
@@ -958,62 +970,64 @@ def test_smart_router_skill_turns_codex_subagent_routing_off(
 @pytest.mark.codex_smart_routing
 @CODEX_SMART_ROUTER_VERSIONS
 def test_smart_router_skill_turns_codex_subagent_routing_back_on(
-    live_session, workspace, tmp_path, orchestration_enabled, SMART_ROUTER_CONFIG_VERSION
+    live_session, workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
 ):
-    """Scenario: launch Codex with the legacy flags or a subagent selector, spawn a child, invoke the
+    """Scenario: launch Codex with the subagent_orch_v0 selector, spawn a child, invoke the
     installed Smart Router skill to turn routing off, spawn a second child, turn routing back on,
     and spawn a third child in the same real TUI session.
 
-    Expected: routing-only cases install Smart Router; enabling orchestration also installs
-    Smart Router Orchestrator. Each invocation records the CLI confirmation in the native
+    Expected: every case installs Smart Router and Smart Router
+    Orchestrator. Each invocation records the CLI confirmation in the native
     transcript and changes the saved routing controls (off, then restored), even with collapsed
     terminal output. Each uniquely tagged calculation completes in a native child session. The
-    first and third show the subagent-routing banner (including [orchestrator on] when
-    orchestration is enabled) and produce one live gateway decision correlated with that child;
+    first and third show the subagent-routing banner (including [orchestrator on]) and
+    produce one live gateway decision correlated with that child;
     the second shows no banner and produces no decision. Turning
     routing on sends one routes:validate request that the Gateway answers with HTTP 200 and
     is_supported true. First-prompt model selection stays disabled; the metadata interposer
     remains active.
     """
     session = live_session
-    _select_smart_router_version(
-        session, "codex", workspace, tmp_path, orchestration_enabled, SMART_ROUTER_CONFIG_VERSION
-    )
-    with TuiRequestRecorder(workspace) as recorder:
-        session.run(
-            "configure",
-            "--workspace",
-            recorder.url,
-            "--skip-validate",
-            "--skip-upgrade",
-            "--disable-databricks-ai-tools",
-        )
-        with AgentTerminal(
-            session, "codex", [str(session.binary), "codex"], "smart-router-skill-back-on"
-        ) as tui:
-            tui.boot()
-            _run_calculation(tui, session, "codex", "1+1", "2", orchestration_enabled, routed=True)
-            _toggle_with_skill(
-                tui,
-                session,
-                "codex",
-                enabled=False,
-                orchestration_enabled=orchestration_enabled,
+    _select_smart_router_version(session, "codex", workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION)
+    recorder = TuiRequestRecorder(workspace)
+    try:
+        with recorder:
+            session.run(
+                "configure",
+                "--workspace",
+                recorder.url,
+                "--skip-validate",
+                "--skip-upgrade",
+                "--disable-databricks-ai-tools",
             )
-            # Prove "off" takes effect after a routed child before turning routing back on.
-            _run_calculation(tui, session, "codex", "1+2", "3", False, routed=False)
-            validation_checkpoint = recorder.checkpoint()
-            _toggle_with_skill(
-                tui,
-                session,
-                "codex",
-                enabled=True,
-                orchestration_enabled=orchestration_enabled,
-            )
-            _assert_route_validation_on_toggle(recorder, validation_checkpoint, "codex")
-            _run_calculation(tui, session, "codex", "2+2", "4", orchestration_enabled, routed=True)
-            tui.exit_normally()
-            transcript = "".join(tui.output)
+            with AgentTerminal(
+                session, "codex", [str(session.binary), "codex"], "smart-router-skill-back-on"
+            ) as tui:
+                tui.boot()
+                _run_calculation(tui, session, "codex", "1+1", "2", routed=True)
+                _toggle_with_skill(
+                    tui,
+                    session,
+                    "codex",
+                    enabled=False,
+                    orchestration_enabled=True,
+                )
+                # Prove "off" takes effect after a routed child before turning routing back on.
+                _run_calculation(tui, session, "codex", "1+2", "3", routed=False)
+                validation_checkpoint = recorder.checkpoint()
+                _toggle_with_skill(
+                    tui,
+                    session,
+                    "codex",
+                    enabled=True,
+                    orchestration_enabled=True,
+                )
+                _assert_route_validation_on_toggle(recorder, validation_checkpoint, "codex")
+                _run_calculation(tui, session, "codex", "2+2", "4", routed=True)
+                tui.exit_normally()
+                transcript = "".join(tui.output)
+    finally:
+        session.record("route-validation-upstream.json", recorder.validation_timings())
     assert SMART_ROUTING_BANNER not in transcript, transcript
     assert "[ROUTE]" not in session.routing_log("codex")
 
@@ -1041,9 +1055,7 @@ def test_smart_router_managed_default_matches_codex_version_at_launch(
     if os.environ.get("UG_INTEGRATION_OLD_CODEX_BIN_DIR"):
         assert installed_version == (0, 156, 0), version_output
     routing_supported = installed_version >= (0, 171, 0)
-    _select_smart_router_version(
-        session, "codex", workspace, tmp_path, routing_supported, MANAGED_DEFAULT
-    )
+    _select_smart_router_version(session, "codex", workspace, tmp_path, MANAGED_DEFAULT)
     session.run(
         "configure",
         "--workspace",
@@ -1074,7 +1086,13 @@ def test_smart_router_managed_default_matches_codex_version_at_launch(
             installed_skills
         )
         _run_calculation(
-            tui, session, "codex", "1+1", "2", routing_supported, routed=routing_supported
+            tui,
+            session,
+            "codex",
+            "1+1",
+            "2",
+            routed=routing_supported,
+            subagent_display=_subagent_display_shown(MANAGED_DEFAULT),
         )
         tui.exit_normally()
         transcript = "".join(tui.output)
@@ -1101,11 +1119,11 @@ def test_smart_router_managed_default_routes_supported_codex_at_launch(
     """Scenario: launch supported Codex with managed smart routing and no explicit selector.
 
     Expected: both routing skills are installed, and a tagged native child and parent complete
-    the calculation with a correlated live routing decision and orchestration notice. The
-    shared default routes subagents only, so no first-prompt routing request is made.
+    the calculation with a correlated live routing decision. The shared default routes
+    subagents only, so no first-prompt routing request is made.
     """
     session = live_session
-    _select_smart_router_version(session, "codex", workspace, tmp_path, True, MANAGED_DEFAULT)
+    _select_smart_router_version(session, "codex", workspace, tmp_path, MANAGED_DEFAULT)
     session.run(
         "configure",
         "--workspace",
@@ -1123,7 +1141,15 @@ def test_smart_router_managed_default_routes_supported_codex_at_launch(
         installed_skills = _installed_skills(session, "codex")
         assert "smart-router" in installed_skills, installed_skills
         assert "smart-router-orchestrator" in installed_skills, installed_skills
-        _run_calculation(tui, session, "codex", "1+1", "2", True, routed=True)
+        _run_calculation(
+            tui,
+            session,
+            "codex",
+            "1+1",
+            "2",
+            routed=True,
+            subagent_display=_subagent_display_shown(MANAGED_DEFAULT),
+        )
         tui.exit_normally()
         transcript = "".join(tui.output)
     assert SMART_ROUTING_BANNER not in transcript, transcript

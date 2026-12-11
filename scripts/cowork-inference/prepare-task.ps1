@@ -37,17 +37,34 @@ function Find-CoworkPlugin {
 }
 
 function New-CoworkTask {
-    param([string]$Capability, [string]$EvidenceDirectory)
+    param([string]$Capability, [string]$EvidenceDirectory, [bool]$RoutingEnabled = $true,
+        [string]$RoutingParentModel)
     $fixture = Get-Content -LiteralPath "$PSScriptRoot/task-fixture.json" -Raw | ConvertFrom-Json
     $task = [ordered]@{
         capability = $Capability
-        expected = "$Capability-proof-" + [Guid]::NewGuid().ToString('N').Substring(0, 12)
-        prompt = $fixture.prompts.$Capability
+        prompt = "Task $([Guid]::NewGuid().ToString('N').Substring(0, 8)). $($fixture.prompts.$Capability)"
     }
+    if ($Capability -ne 'routing') {
+        $task.expected = "$Capability-proof-" + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+    }
+    if ($env:UG_COWORK_VERIFY_MODEL) { $task.expectedModel = $env:UG_COWORK_VERIFY_MODEL }
     $evidence = $EvidenceDirectory
     $previousConfigDirectory = $env:CLAUDE_CONFIG_DIR
     try {
         switch ($Capability) {
+        'routing' {
+            $mode = if ($RoutingEnabled) { 'on' } else { 'off' }
+            $output = & $env:UG_COWORK_TEST_BINARY cowork-smart-routing $mode 2>&1 | Out-String
+            Protect-DiagnosticText $output | Set-Content (Join-Path $evidence 'routing-configure.txt')
+            if ($LASTEXITCODE -ne 0) { throw 'Could not configure Cowork Smart Routing' }
+            $configuration = Get-Content (Join-Path (Split-Path $evidence -Parent) 'configuration.json') -Raw | ConvertFrom-Json
+            $task.parentModel = if ($RoutingParentModel) { $RoutingParentModel } else { $configuration.targetModel }
+            $task.routingEnabled = $RoutingEnabled
+            $task.routerLogDirectory = Join-Path $env:USERPROFILE '.ucode/smart-router/sessions'
+            $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json'
+            $desktopProfile = Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json
+            $task.candidates = @($desktopProfile.inferenceModels | ForEach-Object { $_.name })
+        }
         'file' {
             $folder = Join-Path $env:USERPROFILE 'Documents/CoworkProbe'
             New-Item -ItemType Directory -Path $folder -Force | Out-Null

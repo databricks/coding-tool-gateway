@@ -7,6 +7,7 @@ workspace. The relay, shared backend, MCP SDK and socket lifecycle stay real.
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import os
@@ -28,6 +29,13 @@ import anyio
 import pytest
 
 from ucode import mcp_proxy, mcp_proxy_daemon, mcp_proxy_runtime
+
+GATEWAY_SIGN_IN_URL = "https://component.example/mcp-service-login?name=main.default.exa&o=1"
+GATEWAY_SIGN_IN_MESSAGE = (
+    "You're not signed in to the MCP service 'main.default.exa'. "
+    f"Sign in at {GATEWAY_SIGN_IN_URL}, then retry your request."
+)
+GATEWAY_DENIAL_MESSAGE = "The connection for MCP service 'main.default.exa' no longer exists."
 
 
 class _Client:
@@ -168,8 +176,71 @@ def peer():
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             method = request.get("method", "")
+            if self.path.endswith("/modern"):
+                meta = request["params"]["_meta"]
+                expected = {
+                    "MCP-Protocol-Version": meta["io.modelcontextprotocol/protocolVersion"],
+                    "Mcp-Method": method,
+                }
+                name = request["params"].get("name", request["params"].get("uri"))
+                name_matches = self.headers.get("Mcp-Name") is None
+                if name is not None:
+                    value = self.headers.get("Mcp-Name", "")
+                    if value.startswith("=?base64?") and value.endswith("?="):
+                        value = base64.b64decode(value[9:-2], validate=True).decode("utf-8")
+                    name_matches = value == name and len(self.headers.get_all("Mcp-Name", [])) == 1
+                if not name_matches or any(
+                    self.headers.get_all(key) != [value] for key, value in expected.items()
+                ):
+                    self.reply(
+                        400,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request["id"],
+                            "error": {"code": -32020, "message": "Modern MCP header mismatch"},
+                        },
+                    )
+                    return
+                self.reply(
+                    200,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "result": {"request": request, "headers": dict(self.headers)},
+                    },
+                )
+                return
+            if self.path.endswith("/connection-deleted") and method != "initialize":
+                # The gateway's authorization denial: in-band for requests, HTTP 403 for
+                # notifications, which may not carry a 200 body.
+                denial = {"code": -32007, "message": GATEWAY_DENIAL_MESSAGE}
+                if "id" in request:
+                    self.reply(200, {"jsonrpc": "2.0", "id": request["id"], "error": denial})
+                else:
+                    self.reply(403, {"jsonrpc": "2.0", "id": None, "error": denial})
+                return
             if "id" not in request:
                 self.reply(202)
+                return
+            if self.path.endswith("/needs-sign-in"):
+                # The gateway's answer when the caller has no credential for the service's
+                # connection: an RFC 9728 challenge plus a JSON-RPC body naming the sign-in page.
+                body = {
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "error": {"code": -32006, "message": GATEWAY_SIGN_IN_MESSAGE},
+                }
+                encoded = json.dumps(body).encode()
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.send_header(
+                    "WWW-Authenticate",
+                    'Bearer resource_metadata="https://component.example/.well-known/'
+                    'oauth-protected-resource/ai-gateway/mcp-services/main.default.exa"',
+                )
+                self.end_headers()
+                self.wfile.write(encoded)
                 return
             session = self.headers.get("Mcp-Session-Id")
             if method == "initialize":
@@ -231,6 +302,7 @@ def clients(tmp_path):
             "PYTHONPATH": str(Path(mcp_proxy_runtime.__file__).parents[1]),
         }
     )
+    env.pop("UCODE_RELAYED_PROXY_DIAGNOSTICS", None)
     started = []
 
     def start(
@@ -243,10 +315,12 @@ def clients(tmp_path):
         workspace="https://component.example",
         workspace_id=None,
         executable=sys.executable,
+        diagnostics=True,
     ):
         client = _Client(
             {
                 **env,
+                **({"UCODE_RELAYED_PROXY_DIAGNOSTICS": "1"} if diagnostics else {}),
                 "UG_HEADERS": header,
                 "DATABRICKS_BEARER": bearer,
                 "DATABRICKS_BEARER_COMMAND": bearer_command,
@@ -276,11 +350,101 @@ def clients(tmp_path):
                 raise
 
 
+@pytest.mark.parametrize(
+    "name", ["search", " search ", "検索\r\nInjected: value", "=?base64?c2VhcmNo?="]
+)
+def test_modern_stdio_discovery_and_named_requests_keep_wire_metadata(clients, peer, name):
+    url, _ = peer
+    client = clients(
+        url + "/modern",
+        header=(
+            "X-Agent: preserved\nMCP-Protocol-Version: stale\nMCP-METHOD: stale\nmcp-name: stale"
+        ),
+    )
+    for request_id, (method, name_key) in enumerate(
+        [
+            ("server/discover", None),
+            ("tools/call", "name"),
+            ("resources/read", "uri"),
+            ("prompts/get", "name"),
+        ],
+        1,
+    ):
+        request = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": (
+                        "2026-07-28" if request_id % 2 else "2027-01-01"
+                    ),
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "foreign": {"preserved": True},
+                },
+                **({name_key: name} if name_key else {}),
+            },
+        }
+        client.send(request)
+        response = client.receive()
+        assert "error" not in response, response
+        assert response["result"]["request"] == request
+        headers = {key.lower(): value for key, value in response["result"]["headers"].items()}
+        assert headers["x-agent"] == "preserved"
+        assert "injected" not in headers
+    client.close()
+
+
 def _endpoints(tmp_path):
     return [
         json.loads(path.read_text())
         for path in (tmp_path / ".ucode" / "mcp-proxy").glob("*/endpoint.json")
     ]
+
+
+def _wait_for_diagnostic_events(path, ready, deadline):
+    text = ""
+    while time.monotonic() < deadline:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            text = ""
+        events = [
+            json.loads(line.removeprefix("mcp-diagnostic "))
+            for line in text.splitlines(keepends=True)
+            if line.startswith("mcp-diagnostic ") and line.endswith("\n")
+        ]
+        if ready(events):
+            return text, events
+        time.sleep(0.01)
+    pytest.fail("MCP diagnostic events did not become ready before the existing deadline")
+
+
+def _failed_connection_diagnostics_ready(events):
+    starts = {event["session_id"] for event in events if event["event"] == "session_start"}
+    failed = {
+        event["session_id"]
+        for event in events
+        if event.get("phase", "").endswith("connect_tcp.failed")
+    }
+    errors = {event["session_id"] for event in events if event["event"] == "session_error"}
+    ends = {event["session_id"] for event in events if event["event"] == "session_end"}
+    successful = {
+        event["session_id"]
+        for event in events
+        if event.get("phase", "").endswith("receive_response_headers.complete")
+        and event.get("status") == 200
+    }
+    failed_session = starts & failed & errors & ends
+    return (
+        len(starts) == 2 and bool(failed_session) and bool((starts & successful) - failed_session)
+    )
+
+
+def _concurrent_diagnostics_ready(events):
+    starts = {event["session_id"] for event in events if event["event"] == "session_start"}
+    requests = {event["session_id"] for event in events if event["event"] == "request_start"}
+    return len(starts) == 2 and starts <= requests
 
 
 @pytest.fixture
@@ -316,6 +480,229 @@ print(bearer)
         encoding="utf-8",
     )
     return helper, observations
+
+
+@pytest.mark.parametrize("error", [OSError, ValueError])
+def test_backend_diagnostics_do_not_break_when_output_is_unavailable(error):
+    class Unavailable:
+        def info(self, *_args):
+            raise error("diagnostic output unavailable")
+
+    mcp_proxy_daemon._log_diagnostic(Unavailable(), "synthetic-session", "session_start", {})
+
+
+def test_backend_diagnostics_do_not_block_session_when_output_stalls():
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    class BlockingLogger:
+        handlers = ()
+
+        def info(self, *_args):
+            entered.set()
+            release.wait()
+            finished.set()
+
+    writer = mcp_proxy_daemon._DiagnosticWriter(BlockingLogger())
+    record = writer.record
+    returned = threading.Event()
+    thread = threading.Thread(
+        target=lambda: (record("synthetic-session", "session_start", {}), returned.set())
+    )
+    try:
+        thread.start()
+        assert entered.wait(2), "diagnostic output did not start"
+        assert returned.wait(2), "blocked diagnostic output delayed the session"
+    finally:
+        release.set()
+        thread.join()
+        assert finished.wait(2)
+        writer.close()
+
+
+def test_transport_diagnostics_rotate_with_one_size_capped_backup(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcp_proxy_daemon, "_TRACE_LOG_MAX_BYTES", 1024)
+    backend = tmp_path / "backend.log"
+    backend.write_text("existing traceback\n")
+    path = tmp_path / "transport.log"
+    logger = mcp_proxy_daemon._trace_logger(path)
+    writer = mcp_proxy_daemon._DiagnosticWriter(logger)
+    for i in range(40):
+        writer.record("session", "transport", {"phase": f"event-{i}-" + "x" * 60})
+    writer.record("session", "transport", {"phase": "x" * 2000})
+    writer.close()
+    writer._thread.join(timeout=5)
+    assert not writer._thread.is_alive()
+    logs = sorted(tmp_path.glob("transport.log*"))
+    assert [p.name for p in logs] == ["transport.log", "transport.log.1"]
+    assert all(p.stat().st_size <= 1024 for p in logs)
+    assert sum(p.stat().st_size for p in logs) <= 2048
+    assert backend.read_text() == "existing traceback\n"
+    assert any('"event":"diagnostic_dropped"' in p.read_text() for p in logs)
+    if os.name != "nt":
+        assert all(p.stat().st_mode & 0o077 == 0 for p in logs)
+
+
+def test_backend_diagnostics_bound_the_queue_and_report_drops(monkeypatch):
+    entered, release, reported = threading.Event(), threading.Event(), threading.Event()
+    lines = []
+
+    class BlockingLogger:
+        handlers = ()
+
+        def info(self, _format, value):
+            if not entered.is_set():
+                entered.set()
+                release.wait()
+            lines.append(value)
+            if '"event":"diagnostic_dropped"' in value:
+                reported.set()
+
+    monkeypatch.setattr(mcp_proxy_daemon, "_DIAGNOSTIC_QUEUE_SIZE", 1)
+    writer = mcp_proxy_daemon._DiagnosticWriter(BlockingLogger())
+    try:
+        writer.record("first", "session_start", {})
+        assert entered.wait(2)
+        writer.record("second", "session_start", {})
+        returned = threading.Event()
+
+        def record_two_dropped_events():
+            writer.record("third", "session_start", {})
+            writer.record("fourth", "session_start", {})
+            returned.set()
+
+        thread = threading.Thread(target=record_two_dropped_events)
+        thread.start()
+        assert returned.wait(2), "a full diagnostic queue blocked the session"
+        thread.join()
+        release.set()
+        assert reported.wait(2), "dropped events were not reported"
+    finally:
+        release.set()
+        writer.close()
+    parsed = [json.loads(line.removeprefix("mcp-diagnostic ")) for line in lines]
+    drops = [event for event in parsed if event["event"] == "diagnostic_dropped"]
+    assert sum(event["dropped_count"] for event in drops) == 2
+
+
+def test_shutdown_flushes_a_trailing_dropped_count(tmp_path):
+    path = tmp_path / "transport.log"
+    writer = mcp_proxy_daemon._DiagnosticWriter(mcp_proxy_daemon._trace_logger(path))
+    with writer._drop_lock:
+        writer._dropped = 3
+    writer.close()
+    writer._thread.join(timeout=5)
+    events = [
+        json.loads(line.removeprefix("mcp-diagnostic ")) for line in path.read_text().splitlines()
+    ]
+    assert [(event["event"], event["dropped_count"]) for event in events] == [
+        ("diagnostic_dropped", 3)
+    ]
+
+
+def test_diagnostic_readiness_waits_for_the_failed_session_end(tmp_path):
+    path = tmp_path / "backend.log"
+    events = [
+        {"event": "session_start", "session_id": "good"},
+        {"event": "session_start", "session_id": "bad"},
+        {
+            "event": "transport",
+            "session_id": "good",
+            "phase": "http11.receive_response_headers.complete",
+            "status": 200,
+        },
+        {"event": "transport", "session_id": "bad", "phase": "connection.connect_tcp.failed"},
+        {"event": "session_error", "session_id": "bad"},
+        {"event": "session_end", "session_id": "good"},
+    ]
+    path.write_text("".join("mcp-diagnostic " + json.dumps(event) + "\n" for event in events))
+    observed = threading.Event()
+
+    def delayed_sink():
+        assert observed.wait(2)
+        with path.open("a", encoding="utf-8") as output:
+            output.write(
+                "mcp-diagnostic " + json.dumps({"event": "session_end", "session_id": "bad"}) + "\n"
+            )
+
+    def ready(records):
+        observed.set()
+        return _failed_connection_diagnostics_ready(records)
+
+    thread = threading.Thread(target=delayed_sink)
+    thread.start()
+    try:
+        _, records = _wait_for_diagnostic_events(path, ready, time.monotonic() + 2)
+    finally:
+        observed.set()
+        thread.join()
+    assert any(
+        event["event"] == "session_end" and event["session_id"] == "bad" for event in records
+    )
+
+
+def test_diagnostic_readiness_waits_for_both_concurrent_requests(tmp_path):
+    path = tmp_path / "backend.log"
+    events = [
+        {"event": "session_start", "session_id": "first"},
+        {"event": "session_start", "session_id": "second"},
+        {"event": "request_start", "session_id": "first"},
+    ]
+    path.write_text("".join("mcp-diagnostic " + json.dumps(event) + "\n" for event in events))
+    observed = threading.Event()
+
+    def delayed_sink():
+        assert observed.wait(2)
+        with path.open("a", encoding="utf-8") as output:
+            output.write(
+                "mcp-diagnostic "
+                + json.dumps({"event": "request_start", "session_id": "second"})
+                + "\n"
+            )
+
+    def ready(records):
+        observed.set()
+        return _concurrent_diagnostics_ready(records)
+
+    thread = threading.Thread(target=delayed_sink)
+    thread.start()
+    try:
+        _, records = _wait_for_diagnostic_events(path, ready, time.monotonic() + 2)
+    finally:
+        observed.set()
+        thread.join()
+    assert any(
+        event["event"] == "request_start" and event["session_id"] == "second" for event in records
+    )
+
+
+def test_backend_logs_session_scoped_transport_events_without_secrets(clients, peer, tmp_path):
+    good = clients(peer[0] + "/mcp")
+    good.initialize()
+    assert good.call("sensitive-query")["value"] == "sensitive-query"
+    bad = clients("http://127.0.0.1:1/unreachable")
+    bad.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    deadline = time.monotonic() + 8
+    assert bad.process.wait(timeout=8) == 2
+
+    (endpoint,) = list((tmp_path / ".ucode" / "mcp-proxy").glob("*/endpoint.json"))
+    path = endpoint.parent / "transport.log"
+    text, events = _wait_for_diagnostic_events(path, _failed_connection_diagnostics_ready, deadline)
+    assert all(isinstance(event["timestamp_ms"], int) for event in events)
+    starts = [event for event in events if event["event"] == "session_start"]
+    assert len(starts) == 2 and len({event["session_id"] for event in starts}) == 2
+    assert any(event.get("phase", "").endswith("connect_tcp.failed") for event in events)
+    assert any(event["event"] == "session_error" for event in events)
+    assert any(event["event"] == "session_end" for event in events)
+    assert any(
+        event.get("phase", "").endswith("receive_response_headers.complete")
+        and event.get("status") == 200
+        for event in events
+    )
+    backend_text = (endpoint.parent / "backend.log").read_text(encoding="utf-8")
+    assert "component-bearer" not in text + backend_text
+    assert "sensitive-query" not in text + backend_text
 
 
 def test_backend_fetches_external_bearer_for_each_request(clients, peer, bearer_helper):
@@ -441,6 +828,18 @@ def test_concurrent_agents_share_backend_with_distinct_sessions(clients, peer, t
         ("/second", "β", "second"),
     ]
     assert all(r["authorization"] == "Bearer component-bearer" for r in responses)
+    (endpoint,) = list((tmp_path / ".ucode" / "mcp-proxy").glob("*/endpoint.json"))
+    _, events = _wait_for_diagnostic_events(
+        endpoint.parent / "transport.log", _concurrent_diagnostics_ready, time.monotonic() + 15
+    )
+    session_ids = {event["session_id"] for event in events if event["event"] == "session_start"}
+    assert len(session_ids) == 2
+    for session_id in session_ids:
+        assert any(
+            event["session_id"] == session_id and event["event"] == "request_start"
+            for event in events
+        )
+    assert all(event["session_id"] in session_ids for event in events)
     for response, name in zip(responses, ["first-agent", "second-agent"], strict=True):
         assert len(sessions.user_agents[response["session"]]) == 2
         assert all(
@@ -507,6 +906,43 @@ def test_backend_disconnect_reports_reconnect(reset):
                     os.close(write_fd)
 
 
+def test_gateway_sign_in_challenge_reaches_the_agent(clients, peer):
+    client = clients(peer[0] + "/needs-sign-in")
+    client.send(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "component", "version": "1"},
+            },
+        }
+    )
+    reply = client.receive()
+    assert reply["id"] == 1
+    assert reply["error"]["code"] == -32006
+    assert GATEWAY_SIGN_IN_URL in reply["error"]["message"]
+    client.close()
+    assert client.process.returncode == 0, client.process.stderr.read()
+    # The session that saw the challenge must not take the shared backend down with it.
+    other = clients(peer[0] + "/mcp")
+    other.initialize()
+    assert other.call("still-serving")["value"] == "still-serving"
+
+
+def test_gateway_denial_of_a_notification_keeps_the_session(clients, peer):
+    client = clients(peer[0] + "/connection-deleted")
+    client.initialize()
+    client.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    reply = client.receive()
+    assert reply["id"] == 2
+    assert reply["error"] == {"code": -32007, "message": GATEWAY_DENIAL_MESSAGE}
+    client.close()
+    assert client.process.returncode == 0, client.process.stderr.read()
+
+
 def test_backend_crash_fails_session_and_next_agent_restarts(clients, peer, tmp_path):
     url, _ = peer
     first = clients(url + "/mcp")
@@ -551,6 +987,27 @@ def test_private_endpoint_rejects_unauthenticated_local_connections(clients, pee
         assert path.parent.stat().st_mode & 0o077 == 0
 
 
+def test_diagnostics_are_opt_in_and_isolate_shared_backends(clients, peer, tmp_path):
+    url = peer[0] + "/mcp"
+    ordinary = clients(url, diagnostics=False)
+    ordinary.initialize()
+    assert ordinary.call("ordinary")["value"] == "ordinary"
+    (ordinary_endpoint,) = (tmp_path / ".ucode/mcp-proxy").glob("*/endpoint.json")
+
+    traced = clients(url, diagnostics=True)
+    traced.initialize()
+    assert traced.call("traced")["value"] == "traced"
+    endpoints = list((tmp_path / ".ucode/mcp-proxy").glob("*/endpoint.json"))
+    assert len(endpoints) == 2
+    traced_endpoint = next(p for p in endpoints if p != ordinary_endpoint)
+    _wait_for_diagnostic_events(
+        traced_endpoint.parent / "transport.log",
+        lambda events: any(e["event"] == "request_start" for e in events),
+        time.monotonic() + 8,
+    )
+    assert not list(ordinary_endpoint.parent.glob("transport.log*"))
+
+
 def test_backend_exits_after_last_client_disconnects(tmp_path):
     directory = tmp_path / "idle-backend"
     directory.mkdir()
@@ -574,6 +1031,60 @@ def test_backend_exits_after_last_client_disconnects(tmp_path):
         assert not (directory / "endpoint.json").exists()
 
     asyncio.run(scenario())
+
+
+def test_idle_backend_waits_for_queued_session_end(tmp_path, monkeypatch):
+    directory = tmp_path / "idle-backend"
+    directory.mkdir()
+    entered = threading.Event()
+    release = threading.Event()
+    lines = []
+
+    class BlockingLogger:
+        handlers = []
+
+        def info(self, _format, line):
+            if '"event":"session_end"' in line:
+                entered.set()
+                assert release.wait(5)
+            lines.append(line)
+
+    async def no_op_run(*args, **kwargs):
+        return None
+
+    monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
+    monkeypatch.setattr(mcp_proxy_daemon, "_trace_logger", lambda _path: BlockingLogger())
+    monkeypatch.setattr(mcp_proxy_daemon, "session_token_provider", lambda *args: lambda: "token")
+    monkeypatch.setattr(mcp_proxy_daemon, "_run", no_op_run)
+
+    async def scenario():
+        backend = asyncio.create_task(mcp_proxy_daemon.run_backend(directory, idle_timeout=0.1))
+        try:
+            async with asyncio.timeout(5):
+                while not (directory / "endpoint.json").exists():
+                    await asyncio.sleep(0.01)
+                metadata = json.loads((directory / "endpoint.json").read_text())
+                reader, writer = await asyncio.open_connection("127.0.0.1", metadata["port"])
+                writer.write(json.dumps({"secret": metadata["secret"]}).encode() + b"\n")
+                await writer.drain()
+                assert json.loads(await reader.readline()) == {"ready": True}
+                writer.write(
+                    json.dumps({"url": "http://example", "workspace": "example"}).encode() + b"\n"
+                )
+                await writer.drain()
+                await reader.read()
+                assert await asyncio.to_thread(entered.wait, 2)
+                await asyncio.sleep(0.25)
+                assert not backend.done()
+                release.set()
+                await backend
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            release.set()
+
+    asyncio.run(scenario())
+    assert any('"event":"session_end"' in line for line in lines)
 
 
 def test_pat_tokens_are_scoped_to_each_session(monkeypatch):
