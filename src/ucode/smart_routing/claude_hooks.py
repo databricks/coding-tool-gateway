@@ -127,12 +127,17 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
             }
         ],
     }
-    # Always registered: a user who enables the orchestrator mid-session needs the
-    # hook already in place, and `_orchestrator_prompt_route` gates the cost.
-    prompt_argv = routing_hook_argv(state, ROUTE_ORCH_PROMPT_EVENT)
-    groups["UserPromptSubmit"] = [
-        {"hooks": [_routing_command_hook(prompt_argv, status="Routing the prompt")]}
-    ]
+    from ucode.constants import AGENT_CLAUDE
+    from ucode.smart_routing import orchestrator
+
+    # The launch sets the orchestrator's root model and prices only when the feature
+    # is on, so without it this blocking hook could never route and would only cost
+    # a CLI start per prompt.
+    if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
+        prompt_argv = routing_hook_argv(state, ROUTE_ORCH_PROMPT_EVENT)
+        groups["UserPromptSubmit"] = [
+            {"hooks": [_routing_command_hook(prompt_argv, status="Routing the prompt")]}
+        ]
     return groups
 
 

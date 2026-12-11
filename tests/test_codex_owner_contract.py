@@ -1188,6 +1188,80 @@ def _async_session(monkeypatch) -> None:
     """A Codex session with the async prompt-time route enabled."""
     _feature_on(monkeypatch)
     _priced_root(monkeypatch, AGENT_CODEX)
+    monkeypatch.setattr(orchestrator, "async_route_enabled", lambda agent: agent == AGENT_CODEX)
+
+
+@pytest.mark.parametrize("succeeds", [True, False])
+def test_codex_first_prompt_hook_reuses_interposer_decision(monkeypatch, capsys, succeeds):
+    from ucode import cli
+    from ucode.smart_routing import codex_interposer, routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    calls = []
+    session = codex_interposer._Session(
+        target_model=None,
+        log=lambda _message: None,
+        route_decision=lambda prompt: (
+            calls.append(prompt)
+            or (routing.RoutingDecision(model="system.ai.gpt-6-luna") if succeeds else None),
+            None,
+        ),
+    )
+    session.on_tui_frame(
+        json.dumps(
+            {
+                "method": "turn/start",
+                "params": {
+                    "threadId": "first-owner",
+                    "model": "system.ai.gpt-6-2-sol",
+                    "input": "Fix it",
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(orchestrator, "async_route_enabled", lambda _agent: False)
+    monkeypatch.setattr(
+        cli, "_prompt_route_decision", lambda *_a: pytest.fail("the first prompt was routed twice")
+    )
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "first-owner",
+        "turn_id": "turn-1",
+        "prompt": "Fix it",
+        "model": "gpt-6-luna",
+    }
+    cli._orchestrator_prompt_route(
+        payload,
+        agent=AGENT_CODEX,
+        host="https://w",
+        profile=None,
+        use_pat=False,
+        models=["system.ai.gpt-6-luna"],
+        provider=None,
+    )
+    assert calls == ["Fix it"]
+    output = json.loads(capsys.readouterr().out)
+    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
+
+
+def test_codex_first_prompt_handoff_is_scoped_and_single_use(monkeypatch):
+    from ucode.smart_routing import routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    decision = routing.RoutingDecision(model="system.ai.gpt-6-luna", rationale="cheap")
+    orchestrator.record_codex_first_prompt_decision("a", "first task", decision)
+    assert (
+        orchestrator.take_codex_first_prompt_decision({"session_id": "b", "prompt": "first task"})
+        is None
+    )
+    assert (
+        orchestrator.take_codex_first_prompt_decision({"session_id": "a", "prompt": "another task"})
+        is None
+    )
+    orchestrator.record_codex_first_prompt_decision("a", "first task", decision)
+    payload = {"session_id": "a", "prompt": "first task"}
+    assert orchestrator.take_codex_first_prompt_decision(payload)["model"] == decision.model
+    assert orchestrator.take_codex_first_prompt_decision(payload) is None
 
 
 def test_prompt_route_forwards_the_policy_and_the_prompt(monkeypatch):
@@ -1215,10 +1289,13 @@ def test_registers_the_prompt_route_hook_with_credentials(monkeypatch):
         "claude_models": {"a": "m1"},
         "codex_models": ["m2"],
     }
+    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    assert "UserPromptSubmit" not in claude_hooks._routing_hook_groups(state)
+    assert "UserPromptSubmit" not in codex_hooks._routing_hook_groups(state)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     claude = claude_hooks._routing_hook_groups(state)["UserPromptSubmit"][0]["hooks"][0]["command"]
     assert "route-orch-prompt" in claude and "--host" in claude and "m1" in claude
-    # The configure-time prompt hook registers only where the orchestrator is on.
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     codex = codex_hooks._routing_hook_groups(state)["UserPromptSubmit"][0]["hooks"][0]["command"]
     assert "route-orch-prompt" in codex and "--host" in codex and "m2" in codex
 
@@ -1335,18 +1412,20 @@ def test_routes_every_prompt_and_briefs_the_current_one(monkeypatch, capsys):
             orchestrator.hook_output({**_tool(tool), "session_id": "s1"}, agent=AGENT_CLAUDE)
             is None
         )
-    assert orchestrator.native_turn(AGENT_CLAUDE)
+    assert orchestrator.native_turn(_prompt_payload(), agent=AGENT_CLAUDE)
     env = session_env.effective_environment(agent=AGENT_CLAUDE)
     assert env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1"
 
     turn("add a test for it")  # turn 3 routes again and resumes the native turn's pause
     assert len(calls) == 3
-    assert not orchestrator.native_turn(AGENT_CLAUDE)
+    assert not orchestrator.native_turn(_prompt_payload(), agent=AGENT_CLAUDE)
     env = session_env.effective_environment(agent=AGENT_CLAUDE)
     assert env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1"
     brief = orchestrator.with_verbatim_brief(owner, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
     assert brief.startswith("add a test for it") and "fix the parser" not in brief
-    assert capsys.readouterr().out.count("additionalContext") == 2
+    outputs = capsys.readouterr().out
+    assert outputs.count("additionalContext") == 3
+    assert orchestrator.NATIVE_TURN_INSTRUCTION in outputs
 
 
 @pytest.mark.parametrize("agent", [AGENT_CODEX, AGENT_CLAUDE])
@@ -1396,10 +1475,8 @@ def test_cli_prompt_route_skips_a_child_prompt_and_routes_root_prompts(monkeypat
     from ucode import cli
     from ucode.smart_routing import codex_routing, routing, v2
 
-    if agent == AGENT_CODEX and not hasattr(os, "fork"):
-        # The detached worker needs a fork; without one the route runs synchronously,
-        # which the Claude parameterization above already covers on this platform.
-        pytest.skip("the async route needs a POSIX fork")
+    if agent == AGENT_CODEX:
+        monkeypatch.setattr(os, "fork", lambda: 1, raising=False)
     _feature_on(monkeypatch)
     _priced_root(monkeypatch, agent)
     calls = []
@@ -1422,12 +1499,12 @@ def test_cli_prompt_route_skips_a_child_prompt_and_routes_root_prompts(monkeypat
         provider=None,
     )
     # A child's own prompt event never routes, on either harness.
-    assert orchestrator.codex_child_prompt(child, agent=agent) is True
+    assert orchestrator.codex_child_prompt(child) is True
     assert calls == []
     assert "additionalContext" not in capsys.readouterr().out
     # A real root prompt (captured shapes: Codex 0.171 and Claude Code 2.1.325 carry no agent_id) routes.
     root = CODEX_ROOT_PROMPT_PAYLOAD if agent == AGENT_CODEX else CLAUDE_ROOT_PROMPT_PAYLOAD
-    assert orchestrator.codex_child_prompt(root, agent=agent) is False
+    assert orchestrator.codex_child_prompt(root) is False
     args = {
         "host": "https://w",
         "profile": None,
@@ -1441,8 +1518,8 @@ def test_cli_prompt_route_skips_a_child_prompt_and_routes_root_prompts(monkeypat
         cli._orchestrator_prompt_route(
             {**root, "prompt": "Fix the failing test."}, agent=agent, **args
         )
-        assert calls == [] and orchestrator.route_pending()
-        nonce = orchestrator.read_pending(orchestrator._route_pending_path())["nonce"]
+        assert calls == [] and orchestrator.route_pending(root)
+        nonce = orchestrator._session_pending(orchestrator._route_pending_path(), root)["nonce"]
         cli._async_prompt_route_body(
             {**root, "prompt": "Fix the failing test."}, AGENT_CODEX, nonce=nonce, **args
         )
@@ -1488,7 +1565,6 @@ def test_without_a_fork_the_codex_prompt_route_delivers_synchronously(monkeypatc
     _assert_delegate_context(out["hookSpecificOutput"]["additionalContext"], AGENT_CODEX)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_cli_prompt_hook_returns_before_routing_and_the_worker_records_it(monkeypatch, capsys):
     import os
 
@@ -1498,7 +1574,7 @@ def test_cli_prompt_hook_returns_before_routing_and_the_worker_records_it(monkey
     _async_session(monkeypatch)
     calls = []
     monkeypatch.setattr(cli, "_router_hook_token", lambda *args: "t")
-    monkeypatch.setattr(os, "fork", lambda: 1)  # the hook process is the parent
+    monkeypatch.setattr(os, "fork", lambda: 1, raising=False)  # the hook process is the parent
 
     def decide(*args, **kwargs):
         calls.append(args)
@@ -1517,18 +1593,18 @@ def test_cli_prompt_hook_returns_before_routing_and_the_worker_records_it(monkey
     }
     cli._orchestrator_prompt_route(payload, agent=AGENT_CODEX, **args)
     assert calls == [] and capsys.readouterr().out == ""
-    state = orchestrator.await_route(timeout=0)
+    state = orchestrator.await_route(payload, timeout=0)
     assert state is None  # pending: the hook returned before any router call
-    nonce = orchestrator.read_pending(orchestrator._route_pending_path())["nonce"]
+    nonce = orchestrator._session_pending(orchestrator._route_pending_path(), payload)["nonce"]
     cli._async_prompt_route_body(payload, AGENT_CODEX, nonce=nonce, **args)
     assert len(calls) == 1
-    _assert_delegate_context(orchestrator.await_route(timeout=0)["context"], AGENT_CODEX)
+    _assert_delegate_context(orchestrator.await_route(payload, timeout=0)["context"], AGENT_CODEX)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_async_route_registers_a_shell_guarded_deliver_hook(monkeypatch):
     from ucode.smart_routing import codex_hooks
 
+    monkeypatch.setattr(orchestrator, "async_route_enabled", lambda _agent: True)
     state = {"workspace": "https://w", "codex_models": ["system.ai.gpt-6-luna"]}
     _async_session(monkeypatch)
     pre = codex_hooks._routing_hook_groups(state)["PreToolUse"]
@@ -1541,10 +1617,10 @@ def test_async_route_registers_a_shell_guarded_deliver_hook(monkeypatch):
     assert codex_hooks.ROUTE_DELIVER_EVENT in command
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_async_route_wait_leaves_headroom_under_the_hook_timeout(monkeypatch):
     from ucode.smart_routing import codex_hooks
 
+    monkeypatch.setattr(orchestrator, "async_route_enabled", lambda _agent: True)
     _async_session(monkeypatch)
     state = {"workspace": "https://w", "codex_models": ["system.ai.gpt-6-luna"]}
     group = next(
@@ -1552,3 +1628,111 @@ def test_async_route_wait_leaves_headroom_under_the_hook_timeout(monkeypatch):
     )
     assert group["hooks"][0]["timeout"] - orchestrator.ROUTE_WAIT_SECONDS >= 10
 
+
+def _invoke_spawn_hook(monkeypatch, spawn: dict, *, token="t"):
+    """Run the real Codex spawn hook; returns the token and router mocks."""
+    from unittest.mock import Mock
+
+    from typer.testing import CliRunner
+
+    from ucode import cli
+
+    token_mock = Mock(return_value=token)
+    route = Mock(return_value=None)
+    monkeypatch.setattr(cli, "_router_hook_token", token_mock)
+    monkeypatch.setattr("ucode.smart_routing.codex_routing.route_pre_tool_use", route)
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "route-subagent", "--host", "https://w"],
+        input=json.dumps(spawn),
+    )
+    assert result.exit_code == 0, result.output
+    return token_mock, route
+
+
+_ROOT_SPAWN = {
+    "tool_name": "collaboration.spawn_agent",
+    "session_id": CODEX_ROOT_PROMPT_PAYLOAD["session_id"],
+    "tool_use_id": "spawn-1",
+    "tool_input": {"task_name": "worker", "message": "work"},
+}
+
+
+def test_a_spawn_does_not_wait_on_another_conversation(monkeypatch):
+    _async_session(monkeypatch)
+    pending = {**CODEX_ROOT_PROMPT_PAYLOAD, "session_id": "conversation-a", "prompt": "first"}
+    orchestrator.begin_async_route(pending)
+    other = {**_ROOT_SPAWN, "session_id": "conversation-b"}
+    token, route = _invoke_spawn_hook(monkeypatch, other)
+    assert token.call_count == 1 and route.call_count == 1
+    assert orchestrator.route_pending(pending)
+    assert not orchestrator.route_pending(other)
+
+
+def test_a_child_spawn_routes_without_waiting_on_the_root_decision(monkeypatch):
+    import time
+
+    _async_session(monkeypatch)
+    monkeypatch.setattr(orchestrator, "ROUTE_WAIT_SECONDS", 3.0)
+    orchestrator.begin_async_route({**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "New task."})
+    started = time.monotonic()
+    _, route = _invoke_spawn_hook(monkeypatch, {**_ROOT_SPAWN, "agent_id": "child"})
+    assert time.monotonic() - started < 2.0
+    assert route.call_count == 1  # the child's own routing
+    assert orchestrator.route_pending(_ROOT_SPAWN)  # the root's decision is left for the root
+
+
+def test_a_decision_the_deliver_hook_lost_keeps_root_spawns_native(monkeypatch):
+    _async_session(monkeypatch)
+    monkeypatch.setattr(orchestrator, "ROUTE_WAIT_SECONDS", 0.2)
+    orchestrator.begin_async_route({**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the test."})
+    tool = {"session_id": CODEX_ROOT_PROMPT_PAYLOAD["session_id"], "tool_name": "exec_command"}
+    assert orchestrator.deliver_route(tool, agent=AGENT_CODEX) is None  # lost after its wait
+    assert not orchestrator.route_pending(_ROOT_SPAWN)
+    for _ in range(2):
+        token, route = _invoke_spawn_hook(monkeypatch, _ROOT_SPAWN)
+        assert token.call_count == 0 and route.call_count == 0
+    # The next prompt starts a fresh turn that routes again.
+    orchestrator.begin_async_route({**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Next."})
+    assert not orchestrator.route_lost(_ROOT_SPAWN)
+
+
+def test_a_decision_delivered_before_the_spawn_wait_ends_keeps_its_pin(monkeypatch):
+    _async_session(monkeypatch)
+    payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the test."}
+    nonce = orchestrator.begin_async_route(payload)
+    orchestrator.finish_async_route(payload, None, "", agent=AGENT_CODEX, nonce=nonce)
+    assert orchestrator.settle_route(payload) is not None  # delivered and consumed
+    assert orchestrator.discard_route_after_wait(payload) is True
+
+
+@pytest.mark.parametrize(("spent", "routes"), [(34.0, False), (30.0, True)])
+def test_the_spawn_route_gets_only_the_hook_budget_left(monkeypatch, spent, routes):
+    import time
+
+    from ucode import cli
+
+    _async_session(monkeypatch)
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def slow_token(*args):
+        clock[0] += spent
+        return "t"
+
+    monkeypatch.setattr(cli, "_router_hook_token", slow_token)
+    from unittest.mock import Mock
+
+    from typer.testing import CliRunner
+
+    route = Mock(return_value=None)
+    monkeypatch.setattr("ucode.smart_routing.codex_routing.route_pre_tool_use", route)
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "route-subagent", "--host", "https://w"],
+        input=json.dumps(_ROOT_SPAWN),
+    )
+    assert result.exit_code == 0, result.output
+    assert route.called is routes
+    if routes:
+        assert route.call_args.kwargs["timeout"] == pytest.approx(35.0 - 2.0 - spent)

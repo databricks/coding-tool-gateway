@@ -38,15 +38,27 @@ def remove_smart_routing_hooks(doc: dict) -> bool:
     return hooks.remove_managed_hooks(doc, ROUTING_HOOK_COMMAND_MARKER)
 
 
-def deliver_hook_group(state: dict) -> dict | None:
-    """The guarded PreToolUse group that hands a late decision to the root, or None
-    on a platform where the route cannot fork a worker."""
+def prompt_route_hook_groups(
+    state: dict, *, available_models: list[str] | None = None
+) -> dict[str, list[dict]]:
+    """The prompt-time route hook and its guarded deliver group, for an orchestrated launch.
+
+    The launch sets the orchestrator's root model and prices only when the feature is
+    on, so without it the prompt hook could never route and would only cost a `ug`
+    start per prompt; the deliver group also needs a platform that can fork a worker.
+    """
     from ucode.constants import AGENT_CODEX
     from ucode.smart_routing import orchestrator
 
-    if not orchestrator.async_route_enabled(AGENT_CODEX):
-        return None
-    return _route_deliver_hook_group(state)
+    if not orchestrator.feature_enabled(agent=AGENT_CODEX):
+        return {}
+    prompt_argv = _routing_hook_argv(
+        state, ROUTE_ORCH_PROMPT_EVENT, available_models=available_models
+    )
+    groups = {"UserPromptSubmit": [{"hooks": [_routing_command_hook(prompt_argv)]}]}
+    if orchestrator.async_route_enabled(AGENT_CODEX):
+        groups["PreToolUse"] = [_route_deliver_hook_group(state)]
+    return groups
 
 
 def _routing_hook_groups(
@@ -68,22 +80,8 @@ def _routing_hook_groups(
             }
         ],
     }
-
-    # Always registered: a user who enables the orchestrator mid-session needs the
-    # hook already in place, and `_orchestrator_prompt_route` gates the cost.
-    prompt_argv = _routing_hook_argv(
-        state, ROUTE_ORCH_PROMPT_EVENT, available_models=available_models
-    )
-    groups["UserPromptSubmit"] = [{"hooks": [_routing_command_hook(prompt_argv)]}]
-    from ucode.constants import AGENT_CODEX
-    from ucode.smart_routing import orchestrator
-
-    if orchestrator.feature_enabled(agent=AGENT_CODEX):
-        # The guarded deliver group costs a shell test per tool call, so only a
-        # launch that opted into the orchestrator carries it.
-        deliver = deliver_hook_group(state)
-        if deliver is not None:
-            groups["PreToolUse"].append(deliver)
+    for event, extra in prompt_route_hook_groups(state, available_models=available_models).items():
+        groups.setdefault(event, []).extend(extra)
     return groups
 
 

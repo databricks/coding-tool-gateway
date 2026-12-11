@@ -124,12 +124,8 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     assert captured["plugin_agents"] == []
     assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
     assert v2.ENABLE_SMART_ROUTING_ENV_VAR not in settings["env"]
-    # The prompt-time hook is registered on every smart-routing launch (a user can
-    # enable the orchestrator mid-session; the hook gates its own cost), and the
-    # Windows wiring must not need the Unix PTY machinery the first-prompt hold uses.
-    user_prompt_submit = settings["hooks"]["UserPromptSubmit"]
-    assert len(user_prompt_submit) == 1
-    assert "route-orch-prompt" in user_prompt_submit[0]["hooks"][0]["command"]
+    # Without orchestration, no blocking prompt route is installed.
+    assert "UserPromptSubmit" not in settings["hooks"]
     # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
     pretooluse = settings["hooks"]["PreToolUse"]
     assert len(pretooluse) == 1

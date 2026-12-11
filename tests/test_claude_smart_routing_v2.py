@@ -1002,7 +1002,6 @@ class TestFirstPromptHook:
         assert orchestrator.held_prompt_pick(payload) is None
         assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
 
-
     @requires_pty
     def test_first_prompt_hold_preserves_pick_for_one_replay(self, tmp_path, monkeypatch):
         controls: dict[str, str] = {}
@@ -1032,7 +1031,6 @@ class TestFirstPromptHook:
             assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
         finally:
             stop.set()
-
 
     @requires_pty
     def test_orchestrator_context_survives_the_first_prompt_hold(self, tmp_path, monkeypatch):
@@ -1076,7 +1074,6 @@ class TestFirstPromptHook:
         context = replay_context["hookSpecificOutput"]["additionalContext"]
         assert "Smart Router Orchestrator is on for this session" in context
         assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
-
 
     @requires_pty
     def test_orchestrator_prompt_route_survives_first_prompt_hold(
@@ -1145,9 +1142,9 @@ class TestFirstPromptHook:
         assert replay_route == held_route
         context = replay_route["hookSpecificOutput"]["additionalContext"]
         assert context.startswith(orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE])
-        # The instruction leads and the shipped workflow follows it.
-        assert "# Smart Router Orchestrator" in context
-
+        # The delegate instruction carries the compact workflow and its source pointer.
+        assert orchestrator.COMPACT_WORKFLOW in context
+        assert "Full workflow file:" in context
 
     def test_first_prompt_hook_is_per_launch(self):
         settings = {
@@ -1688,12 +1685,9 @@ class TestV2Launch:
             group["hooks"][0]["command"]
             for group in captured["settings"]["hooks"]["UserPromptSubmit"]
         ]
-        # The first-prompt hold and the prompt-time orchestrator route both fire per prompt.
+        # The orchestrator route is absent because this launch leaves it off.
         assert "/bin/ug claude-router-hook route-first-prompt" in prompt_commands
-        assert any(
-            command.startswith("/bin/ug claude-router-hook route-orch-prompt")
-            for command in prompt_commands
-        )
+        assert not any("route-orch-prompt" in command for command in prompt_commands)
         command = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
             "routeCommand"
         ]
@@ -1952,23 +1946,16 @@ class TestV2Launch:
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in env
         # The managed recipe mod reads its recipe from the environment, not pluginConfigs.
         assert env[routing.ROUTER_NAME_ENV_VAR] == routing.ROUTER_NAME
-        # The prompt-time orchestrator route registers only for orchestrated sessions.
-        orchestrated = (
-            os.environ.get(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) == "1"
-            or "ENABLE_SMART_ROUTER_ORCHESTRATOR" in settings["env"]
-        )
-        if orchestrated:
-            prompt_commands = [
-                group["hooks"][0]["command"] for group in settings["hooks"]["UserPromptSubmit"]
-            ]
-            assert any("route-orch-prompt" in command for command in prompt_commands)
+        prompt_commands = [
+            group["hooks"][0]["command"] for group in settings["hooks"].get("UserPromptSubmit", [])
+        ]
         assert (
             any("ucode.smart_routing.orchestrator" in command for command in prompt_commands)
             is auto_picker
         )
-        # The routing prompt hook registers for every routed Claude session; only the
-        # orchestrator's own module follows the orchestrator flag.
-        assert any("route-orch-prompt" in command for command in prompt_commands)
+        assert any("route-orch-prompt" in command for command in prompt_commands) is (
+            settings["env"][v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR] == "1"
+        )
         # Routing stays in the mod; the poll hold is the only PreToolUse hook.
         pretooluse = settings["hooks"]["PreToolUse"]
         poll_hold = next(group for group in pretooluse if group["matcher"] != ".*")
@@ -4255,7 +4242,6 @@ def _launch_price_cache(monkeypatch) -> str:
     return str(cache)
 
 
-
 def _routed_prompt(monkeypatch, payload: dict) -> dict | None:
     """The prompt-time route's output for this prompt: a delegating turn, else None.
 
@@ -4269,3 +4255,42 @@ def _routed_prompt(monkeypatch, payload: dict) -> dict | None:
         payload, "system.ai.gpt-6-luna", "cheap for this task", agent=AGENT_CLAUDE
     )
 
+
+def test_the_prompt_route_defers_the_held_first_prompt_to_the_hold(tmp_path, monkeypatch):
+    """Both prompt hooks fire for the held first prompt; only the hold may route it."""
+    from ucode import cli
+    from ucode.smart_routing import orchestrator
+
+    socket_path = tmp_path / "first.sock"
+    socket_path.touch()
+    monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+    monkeypatch.setattr(orchestrator, "prompt_route_claim", lambda *a, **k: True)
+    monkeypatch.setattr(orchestrator, "prompt_route_active", lambda agent: True)
+    monkeypatch.setattr(orchestrator, "held_prompt_pick", lambda payload: None)
+    decisions = []
+    monkeypatch.setattr(cli, "_prompt_route_decision", lambda *a: decisions.append(a))
+    monkeypatch.setattr(orchestrator, "prompt_route_output", lambda *a, **k: None)
+    args = {
+        "agent": "claude",
+        "host": "https://w",
+        "profile": None,
+        "use_pat": False,
+        "models": [],
+        "provider": None,
+    }
+    record = claude_hooks.held_prompt_record(socket_path)
+
+    # Before the hold claims, and while it holds this prompt: no second router call.
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "fix it"}, **args)
+    record.write_text("fix it", encoding="utf-8")
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "fix it"}, **args)
+    assert decisions == []
+    # A different prompt, a slash command, and any prompt after the replay route normally.
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "other"}, **args)
+    record.write_text("", encoding="utf-8")
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "fix it"}, **args)
+    record.unlink()
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "/compact"}, **args)
+    socket_path.unlink()  # no hold serving this launch
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "fix it"}, **args)
+    assert len(decisions) == 4

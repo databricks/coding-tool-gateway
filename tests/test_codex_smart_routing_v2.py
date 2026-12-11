@@ -1590,15 +1590,24 @@ class TestLaunchCodex:
             prompt_commands
         )
         deliver = [
-            hook["command"]
+            hook
             for group in configured["PreToolUse"]
             for hook in group["hooks"]
             if "deliver-route" in hook["command"]
         ]
         assert len(deliver) == 1
-        assert deliver[0].startswith(
+        assert deliver[0]["command"].startswith(
             '[ -e "${UCODE_SESSION_ENV_FILE%/*}/orchestrator-route-pending" ] || exit 0; exec '
         )
+        from ucode.smart_routing import codex_hooks, orchestrator
+
+        # The hook outlives the decision wait, so it never cuts off a decision still recording.
+        assert deliver[0]["timeout"] - orchestrator.ROUTE_WAIT_SECONDS >= 10
+        # The configure path registers the same deliver group through the same builder.
+        configure = codex_hooks._routing_hook_groups({"workspace": WS, "profile": "myprof"})
+        assert [g for g in configure["PreToolUse"] if g["matcher"] == ".*"] == [
+            g for g in configured["PreToolUse"] if deliver[0] in g["hooks"]
+        ]
 
     def test_missing_cached_models_starts_with_bootstrap_model(self, monkeypatch):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")

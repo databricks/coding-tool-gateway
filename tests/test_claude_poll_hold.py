@@ -1268,7 +1268,8 @@ def test_timestamps_and_durations_do_not_defeat_identity_detection(tmp_path):
 # --- Installation ------------------------------------------------------------
 
 
-def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
+def test_enabling_installs_marker_hooks_and_disabling_removes_only_them(monkeypatch):
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     doc = {
         "hooks": {
             "PreToolUse": [
@@ -1289,8 +1290,18 @@ def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
         claude_hooks.sync_smart_routing_hooks(
             doc, {"workspace": "https://example.com"}, enabled=True
         )
-    for event in (hold.HOLD_EVENT, hold.RECORD_EVENT, "session-start", "record-subagent"):
+    for event in (
+        hold.HOLD_EVENT,
+        hold.RECORD_EVENT,
+        "session-start",
+        "record-subagent",
+        claude_hooks.ROUTE_ORCH_PROMPT_EVENT,
+    ):
         assert str(doc).count(event) == 1
+    # The prompt route's pick shapes the turn's first call, so it blocks the prompt.
+    prompt_handler = doc["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+    assert claude_hooks.ROUTE_ORCH_PROMPT_EVENT in prompt_handler["command"]
+    assert "async" not in prompt_handler
     commands = [
         handler["command"]
         for groups in doc["hooks"].values()
@@ -1334,6 +1345,7 @@ def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
     ]
     assert "SessionStart" not in doc["hooks"]
     assert "SubagentStart" not in doc["hooks"]
+    assert "UserPromptSubmit" not in doc["hooks"]
 
     # A document holding only ug's hold hook is left with no hooks at all.
     owned_only = {

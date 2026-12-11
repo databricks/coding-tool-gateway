@@ -126,6 +126,9 @@ class _Session:
                     self.log("[ROUTE] first turn had no plaintext prompt; keeping current model")
                     return TuiFrameResult(raw, needs_settings_update=False)
                 decision, reason = self.route_decision(prompt)
+                from ucode.smart_routing import orchestrator
+
+                orchestrator.record_codex_first_prompt_decision(self.thread_id, prompt, decision)
                 if decision is None:
                     self.log(f"[ROUTE] selection failed; keeping current model: {reason}")
                     return TuiFrameResult(raw, needs_settings_update=False)

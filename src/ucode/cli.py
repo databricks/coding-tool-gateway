@@ -3805,9 +3805,7 @@ def _orchestrator_prompt_route(
 
     from ucode.smart_routing import orchestrator, routing
 
-    if orchestrator.codex_child_prompt(payload, agent=agent) or orchestrator.synthetic_prompt(
-        payload
-    ):
+    if orchestrator.codex_child_prompt(payload) or orchestrator.synthetic_prompt(payload):
         # A child's own prompt (Codex delivers a spawned child's brief as a UserPromptSubmit carrying
         # the child's agent_id) or a background agent's completion notice continues the turn.
         return
@@ -3819,6 +3817,19 @@ def _orchestrator_prompt_route(
         # never route the root's prompt, so they make no router call here; the
         # orchestrator hook supplies the standing context instead.
         return
+    if agent == AGENT_CODEX:
+        handoff = orchestrator.take_codex_first_prompt_decision(payload)
+        if handoff is not None:
+            output = orchestrator.prompt_route_output(
+                payload,
+                handoff["model"],
+                handoff["rationale"],
+                agent=agent,
+                route_options=handoff["route_options"],
+            )
+            if output is not None:
+                sys.stdout.write(json.dumps(output))
+            return
     held = orchestrator.held_prompt_pick(payload)
     if held:
         # The first-prompt hold already routed this prompt; its selection is the
@@ -3830,6 +3841,13 @@ def _orchestrator_prompt_route(
         if output is not None:
             sys.stdout.write(json.dumps(output))
         return
+    if agent == AGENT_CLAUDE:
+        from ucode.smart_routing.claude_hooks import first_prompt_hold_owns
+
+        if first_prompt_hold_owns(payload.get("prompt")):
+            # The first-prompt hold routes this event and blocks it; its replay reuses
+            # the hold's pick above, so this event makes no router call of its own.
+            return
     if orchestrator.async_route_enabled(agent):
         # The worker owns this turn's state: the reset and the nonce replacement share
         # the marker's lock, so a late worker's publication cannot repin a turn whose
@@ -3842,7 +3860,7 @@ def _orchestrator_prompt_route(
                 forked = os.fork()
             except OSError:
                 # A worker that could not start must not leave the hooks waiting 25s.
-                orchestrator.discard_route()
+                orchestrator.discard_route(payload)
             else:
                 if forked == 0:
                     _async_prompt_route_worker(
@@ -4023,35 +4041,38 @@ def codex_router_hook_cmd(
         from ucode.smart_routing import orchestrator
 
         routed_ready = True
-        hook_budget_started = time.monotonic()
-        if orchestrator.async_route_enabled(AGENT_CODEX) and orchestrator.route_pending():
-            # Pin and brief from this turn's decision, never from a pending one. A done
-            # decision stays for the root's deliver hook; a LOST one is dropped after one
-            # wait and this spawn stays native — waiting again into a fresh router call
-            # would push the spawn hook past its own timeout.
-            routed_ready = orchestrator.discard_route_after_wait()
+        # The spawn hook runs under its own 35 s timeout; the wait, the token fetch,
+        # and the router call share it, with 2 s left to emit the result.
+        hook_deadline = time.monotonic() + 35.0 - 2.0
+        if (
+            orchestrator.async_route_enabled(AGENT_CODEX)
+            and not payload.get("agent_id")
+            and (orchestrator.route_pending(payload) or orchestrator.route_lost(payload))
+        ):
+            # A root spawn pins and briefs from this turn's decision, never from a
+            # pending one. A done decision stays for the root's deliver hook; a LOST one
+            # keeps every root spawn of the turn native, since waiting again into a fresh
+            # router call would push the spawn hook past its own timeout. A child's spawn
+            # is its own routing and never waits on the root's decision.
+            routed_ready = orchestrator.discard_route_after_wait(payload)
         token = _router_hook_token(host, profile, use_pat) if routed_ready else None
-        if token:
-            # The spawn hook runs under its own 35 s timeout; the wait above spends part
-            # of it, and what is left bounds the router call so the hook is not killed
-            # mid-route on a slow decision.
-            remaining = 35.0 - (time.monotonic() - hook_budget_started) - 2.0
+        remaining = hook_deadline - time.monotonic()
+        if token and remaining > 0:
             output = route_pre_tool_use(
                 payload,
                 workspace=host,
                 token=token,
                 available_models=model or [],
-                timeout=max(5.0, remaining),
+                timeout=remaining,
                 audit_decision=True,
                 show_notice=show_subagent_model,
                 **({"provider": provider} if provider else {}),
             )
-    record_spawn(payload, output, environment)
     if (output or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
-        # A spawn the orchestrator refuses (root review, owner limit) never
-        # launches, so it carries no task stamp.
+        # A refused spawn never launches and must not be recorded or stamped.
         sys.stdout.write(json.dumps(output))
         return
+    record_spawn(payload, output, environment)
     output = stamp_spawn(payload, enabled=enabled, output=output)
     if output is not None:
         sys.stdout.write(json.dumps(output))

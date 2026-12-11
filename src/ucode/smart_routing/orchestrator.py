@@ -2253,6 +2253,45 @@ def _attachment_context_id(attachment: dict) -> str | None:
     return None
 
 
+def record_codex_first_prompt_decision(
+    session_id: str | None, prompt: str, decision: RoutingDecision | None
+) -> None:
+    """Publish the interposer's first decision without retaining the prompt text."""
+    if not _orchestrating(AGENT_CODEX):
+        return
+    path = _session_file({"session_id": session_id}, "first-prompt-decision")
+    if path is None:
+        return
+    state = {
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        "model": decision.model if decision else None,
+        "rationale": decision.rationale if decision else "",
+        "route_options": list(decision.route_options) if decision else [],
+    }
+    with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+        _write_private_text(path, json.dumps(state))
+
+
+def take_codex_first_prompt_decision(payload: dict) -> dict | None:
+    """Consume the interposer's decision only for the same conversation and prompt."""
+    prompt = payload.get("prompt")
+    path = _session_file(payload, "first-prompt-decision")
+    if path is None or not isinstance(prompt, str):
+        return None
+    with suppress(OSError, RuntimeError, UnicodeError, ValueError), _route_lock(path):
+        state = json.loads(path.read_text(encoding="utf-8"))
+        path.unlink()
+        if (
+            isinstance(state, dict)
+            and state.get("prompt_sha256") == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+            and (state.get("model") is None or isinstance(state.get("model"), str))
+            and isinstance(state.get("rationale"), str)
+            and isinstance(state.get("route_options"), list)
+        ):
+            return state
+    return None
+
+
 def record_session_root_model(payload: dict, model: str, *, agent: str) -> None:
     """Record the session's current root model beside its controls."""
     if not _orchestrating(agent):
