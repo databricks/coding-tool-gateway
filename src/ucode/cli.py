@@ -4631,8 +4631,13 @@ def _print_budget_panel(recommendation: dict, tool: str, managed: dict | None = 
         extra_lines=[line] if line else None,
         managed=managed,
     )
-    if panel is not None and not is_quiet_startup():
+    if panel is None:
+        return
+    if not is_quiet_startup():
         console.print(panel)
+    elif line:
+        # Quiet startup still explains why the launch picked a model other than the usual one.
+        console.print(line)
 
 
 def _configure_managed_mcp_servers(managed: dict | None) -> list[dict] | None:

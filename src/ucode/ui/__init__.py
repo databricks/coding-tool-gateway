@@ -39,9 +39,13 @@ err_console = Console(stderr=True, highlight=False)
 # errors and prompts still print, and the agent's own terminal output is untouched.
 QUIET_STARTUP_ENV = "UCODE_QUIET_STARTUP"
 
+# Read once and removed, so the agent this ug hands off to, and any ug run in the agent's shell,
+# print normally.
+_quiet_startup_requested = os.environ.pop(QUIET_STARTUP_ENV, None) == "1"
+
 
 def is_quiet_startup() -> bool:
-    return os.environ.get(QUIET_STARTUP_ENV) == "1"
+    return _quiet_startup_requested or os.environ.get(QUIET_STARTUP_ENV) == "1"
 
 
 def redirect_output_to_stderr() -> None:

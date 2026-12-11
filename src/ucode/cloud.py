@@ -28,6 +28,7 @@ from typer.core import TyperCommand
 
 from ucode import cloud_compat, cloud_probe, ui
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import databricks_cli_path, list_profile_entries
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import OS, current_os
@@ -166,7 +167,7 @@ def target(
             and saved
             and resolve_workspace(saved) == resolve_workspace(workspace)
         ):
-            profile = state.get("profile")
+            profile = state_cli_profile(state)
             workspace = _saved_workspace_key(state)
     if not workspace:
         raise RuntimeError(
@@ -755,7 +756,7 @@ def _cloud_selection(t: Target) -> list[str]:
         isinstance(saved, str)
         and saved
         and resolve_workspace(saved) == t.key
-        and state.get("profile") == t.profile
+        and state_cli_profile(state) == t.profile
     ):
         return []
     return ["--profile", t.profile] if t.profile else ["--workspace", t.host]
@@ -1108,7 +1109,12 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
                     typer.echo(f"Could not save the resume shortcut: {exc}", err=True)
                     instructions = resume_instructions(t, sid, agent, session, shortcut=False)
             handed_off = True
-            exec_or_spawn(endpoint.argv(with_exit_instructions(remote, instructions), tty=True))
+            try:
+                exec_or_spawn(endpoint.argv(with_exit_instructions(remote, instructions), tty=True))
+            except OSError:
+                # exec never started the session, so the finally block still owns cleanup.
+                handed_off = False
+                raise
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         typer.echo(f"Error: {exc}", err=True)
         exit_code = 1

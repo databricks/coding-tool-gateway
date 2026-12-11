@@ -127,6 +127,8 @@ class FakeCloud:
                     {
                         "credential_available": not self.credentials_missing,
                         "configured": self.probe.get("configured", False),
+                        "workspace": self.probe.get("workspace"),
+                        "profile": self.probe.get("profile"),
                     }
                 )
             )
@@ -371,6 +373,19 @@ def test_interactive_setup_failure_deletes_created_sandbox(fake, monkeypatch):
     assert fake.exec_argv is None
 
 
+def test_failed_exec_at_handoff_deletes_created_sandbox(fake, monkeypatch):
+    interactive(monkeypatch)
+
+    def exec_fails(argv):
+        raise OSError("ssh: not executable")
+
+    monkeypatch.setattr(cloud, "exec_or_spawn", exec_fails)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 1
+    assert "ssh: not executable" in result.output
+    assert fake.deleted == ["test-sbx"]
+
+
 def test_interactive_ctrl_c_before_handoff_deletes_created_sandbox(fake, monkeypatch):
     interactive(monkeypatch)
 
@@ -394,7 +409,10 @@ def test_interactive_failure_on_reused_sandbox_retains_it_with_commands(fake, mo
     assert "Delete: ug cloud --profile test delete existing" in result.output
 
 
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize(
+    "signum",
+    [s for s in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)) if s],
+)
 def test_termination_signal_during_headless_run_deletes_created_sandbox(fake, monkeypatch, signum):
     """H1: SIGTERM/SIGHUP take the same cleanup path as Ctrl-C and restore the old handlers."""
     interactive(monkeypatch, False)
@@ -547,6 +565,19 @@ def test_saved_workspace_with_trailing_slash_selects_saved_profile(fake):
     t = cloud.target("https://test.cloud.databricks.com", None, None, "/tmp/project")
     assert t.profile == "test"
     assert t.key == "https://test.cloud.databricks.com"
+
+
+def test_saved_custom_oauth_profile_selects_and_hints_with_it(fake):
+    fake.state = {
+        "workspace": "https://test.cloud.databricks.com",
+        "profile": "test",
+        "custom_oauth": {"profile": "test-custom-oauth"},
+    }
+    t = cloud.target("https://test.cloud.databricks.com", None, None, "/tmp/project")
+    assert t.profile == "test-custom-oauth"
+    assert cloud.ug_cloud_command(t, "delete", "x") == "ug cloud delete x"
+    generic = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    assert cloud.ug_cloud_command(generic, "delete", "x") == "ug cloud --profile test delete x"
 
 
 def test_session_key_is_normalized_across_equivalent_workspace_strings(fake):
@@ -979,6 +1010,51 @@ def test_legacy_image_uses_compatibility_probe_and_adapter(fake, monkeypatch, ca
     assert "predates ug cloud-probe" in result.output
 
 
+def test_legacy_image_saved_for_another_workspace_is_not_overwritten(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    fake.legacy_image = True
+    fake.probe = dict(
+        MODERN_PAYLOAD, configured=False, workspace="https://other.cloud.databricks.com"
+    )
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1
+    assert "will not overwrite" in result.output
+    assert fake.configure_commands == []
+
+
+@pytest.mark.parametrize(
+    ("state", "workspace", "profile"),
+    [
+        (
+            {"workspace": "https://other.cloud.databricks.com", "profile": "DEFAULT"},
+            "https://other.cloud.databricks.com",
+            "DEFAULT",
+        ),
+        ({"workspace": None, "profile": None}, None, None),
+    ],
+)
+def test_legacy_probe_reports_saved_workspace_and_tolerates_null(
+    monkeypatch, tmp_path, capsys, state, workspace, profile
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".databrickscfg").write_text(
+        "[DEFAULT]\nhost = https://test.cloud.databricks.com\ntoken = dapi-secret-value-0123456789\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr("ucode.state.load_state", lambda: state)
+    argv = cloud_compat.legacy_probe_argv("https://test.cloud.databricks.com")
+    monkeypatch.setattr(sys, "argv", ["-c", *argv[3:]])
+    exec(compile(argv[2], "<legacy-probe>", "exec"), {})
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {
+        "credential_available": True,
+        "configured": False,
+        "workspace": workspace,
+        "profile": profile,
+    }
+
+
 def test_unreadable_probe_output_is_reported_as_version_skew(fake, monkeypatch):
     target = fake.target()
     endpoint = cloud.ssh_endpoint(target, "test-sbx")
@@ -1035,6 +1111,38 @@ def test_quiet_startup_hides_status_but_keeps_warnings(monkeypatch, capsys):
     assert "Launching" not in output.out
     assert "Review your MCP configuration." in output.out
     assert "Authentication failed" in output.err
+
+
+def test_quiet_startup_keeps_the_budget_recommendation(monkeypatch, capsys):
+    from ucode import cli
+
+    monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
+    recommendation = {
+        "current_spend": 450.0,
+        "effective_threshold": 500.0,
+        "agent": "claude",
+        "model": "databricks-claude-sonnet",
+    }
+    cli._print_budget_panel(recommendation, "claude")
+    out = capsys.readouterr().out
+    assert "90%" in out and "databricks-claude-sonnet" in out
+    assert "Launching" not in out
+
+
+def test_quiet_startup_is_not_inherited_by_the_agent(tmp_path):
+    """The agent's shell, and any ug run in it, must not inherit quiet startup."""
+    script = (
+        "import os, sys\n"
+        "from ucode import ui\n"
+        "assert ui.is_quiet_startup()\n"
+        "assert ui.QUIET_STARTUP_ENV not in os.environ\n"
+        "sys.exit(0)\n"
+    )
+    env = {**os.environ, ui.QUIET_STARTUP_ENV: "1"}
+    result = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_status_spinner_is_interactive_only(fake, monkeypatch):
