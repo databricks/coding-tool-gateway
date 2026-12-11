@@ -939,11 +939,9 @@ that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. Its revision
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` adds routed
 reasoning effort. Codex applies a supported level to its spawned agent. This preset
-hides subagent details, so it does not show the effort on a routing card. Claude's
-legacy hook records the routed level without applying it. The native mod passes a
-routed level to the spawn only when it already has an effort and the selected model matches
-the parent model; otherwise it leaves native effort unchanged. An effort explicitly set
-on the call wins over the router's.
+hides subagent details, so it does not show the effort on a routing card. Claude
+records the routed level in the decision log but does not apply it.
+An effort set on the call or the spawn still wins over the router's.
 Launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0 ug codex`
 or `ug claude`.
