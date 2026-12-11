@@ -1550,17 +1550,18 @@ def _attachment_context_id(attachment: dict) -> str | None:
     return None
 
 
-def record_session_root_model(payload: dict, model: str, *, agent: str) -> None:
+def record_session_root_model(payload: dict, model: str, *, agent: str) -> bool:
     """Record the session's current root model beside its controls."""
     if not _orchestrating(agent):
-        return
+        return True
     path = _session_file(payload, "root-model")
     if path is None or not model.strip():
-        return
+        return False
     try:
         _write_private_text(path, model.strip())
     except OSError:
-        return
+        return False
+    return True
 
 
 def main() -> None:
@@ -1573,8 +1574,10 @@ def main() -> None:
     except (OSError, UnicodeError, ValueError):
         return
     if args.record_root_model is not None:
-        if isinstance(payload, dict):
-            record_session_root_model(payload, args.record_root_model, agent=args.agent)
+        if not isinstance(payload, dict) or not record_session_root_model(
+            payload, args.record_root_model, agent=args.agent
+        ):
+            raise SystemExit(1)
         return
     try:
         output = hook_output(payload, agent=args.agent)

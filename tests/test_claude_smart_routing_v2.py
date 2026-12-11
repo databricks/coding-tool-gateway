@@ -1735,6 +1735,9 @@ class TestV2Launch:
                 settings_path = Path(argv[argv.index("--settings") + 1])
                 captured["settings_path"] = settings_path
                 captured["settings"] = json.loads(settings_path.read_text())
+                captured["launch_options"] = v2._claude_mod_launch_options(
+                    {**os.environ, **captured["settings"]["env"]}
+                )
                 captured["controls"] = json.loads(
                     Path(captured["settings"]["env"][v2.SESSION_ENV_VAR]).read_text()
                 )
@@ -1799,7 +1802,7 @@ class TestV2Launch:
         )
         assert plugin_config == {
             "options": {
-                **v2._claude_mod_launch_options({**os.environ, **settings["env"]}),
+                **captured["launch_options"],
                 **v2.CLAUDE_SAVINGS_OPTION_DEFAULTS,
                 "logsCommand": ["/bin/ug", "smart-router-logs"],
                 "routeCommand": route_argv,

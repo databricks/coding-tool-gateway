@@ -447,7 +447,9 @@ def _claude_mod_launch_options(
         "logsCommand": [],
         "orchestratorInstructions": (
             orchestrator.CLAUDE_AGENT_DESCRIPTION
-            if orchestrator.feature_enabled(source, agent=AGENT_CLAUDE)
+            if source.get(SESSION_ENV_VAR, "").strip()
+            and Path(source[SESSION_ENV_VAR]).is_file()
+            and orchestrator.feature_enabled(source, agent=AGENT_CLAUDE)
             else ""
         ),
         # The native mod cannot read the transcript, so it reads this record the hooks keep.

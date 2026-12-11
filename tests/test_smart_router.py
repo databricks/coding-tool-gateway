@@ -1503,3 +1503,21 @@ def test_failed_new_request_write_never_reuses_old_user_task(
     spawn = {**payload, "tool_input": {"subagent_type": "worker", "prompt": "implement"}}
 
     assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE) == spawn
+
+
+def test_failed_root_write_returns_nonzero(monkeypatch, tmp_path):
+    import io
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(
+        orchestrator, "_write_private_text", lambda *_args: (_ for _ in ()).throw(PermissionError())
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["orchestrator", "--agent", "claude", "--record-root-model", "model-b"]
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": "s1"})))
+
+    with pytest.raises(SystemExit) as exit_info:
+        orchestrator.main()
+    assert exit_info.value.code == 1
