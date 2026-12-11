@@ -609,7 +609,8 @@ jobs:
           - group: codex
             name: Agent launch tests · Codex
             keyword: TestCodexLaunch
-            package: '@openai/codex'
+            # Avoid selecting a release before its native platform packages are published.
+            package: '@openai/codex@0.171.0'
           - group: gemini
             name: Agent launch tests · Gemini
             keyword: TestGeminiLaunch or TestGeminiFreshInstall or TestGeminiAuthRecovery
