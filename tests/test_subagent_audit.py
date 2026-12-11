@@ -2,6 +2,7 @@
 
 import io
 import json
+import logging
 import os
 import shlex
 import subprocess
@@ -34,6 +35,30 @@ def test_model_alone_does_not_identify_a_child(tmp_path, model):
     assert "decision_id" not in record
     assert record.get("matches_router_decision") is None
     assert json.loads(audit.read_text())["agent_id"] == "unrelated"
+
+
+def test_audit_lock_timeout_is_debug_only(tmp_path, monkeypatch, caplog):
+    decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
+
+    def unavailable_lock(*_args, **_kwargs):
+        raise TimeoutError("private lock details")
+
+    # Exercise contention without depending on process scheduling or a real timeout.
+    monkeypatch.setattr(routing, "acquire_exclusive_file_lock", unavailable_lock)
+    caplog.set_level(logging.DEBUG, logger="ucode")
+    record = routing.record_subagent_start(
+        decisions, audit, {"session_id": "parent", "agent_id": "child", "model": "routed-model"}
+    )
+
+    assert record["agent_id"] == "child"
+    assert record.get("matches_router_decision") is None
+    assert not audit.exists()
+    assert any(
+        entry.levelno == logging.DEBUG and "TimeoutError" in entry.getMessage()
+        for entry in caplog.records
+    )
+    assert not any(entry.levelno >= logging.WARNING for entry in caplog.records)
+    assert "private lock details" not in caplog.text
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -226,21 +251,25 @@ def test_generated_result_hook_records_native_identity(tmp_path, monkeypatch, ag
 
 
 @pytest.mark.parametrize(
-    "controls,model,matched,notice",
+    "controls,model,matched,notice,tool_name",
     [
-        ({}, "routed-model", True, True),
-        ({}, "wrong-model", False, False),
-        ({}, None, None, False),
-        ({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0"}, "routed-model", True, False),
+        ({}, "routed-model", True, True, "Agent"),
+        ({}, "wrong-model", False, False, "Agent"),
+        ({}, None, None, False, "Agent"),
+        ({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0"}, "routed-model", True, False, "Agent"),
         (
             {"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
             "routed-model",
             None,
             False,
+            "Agent",
         ),
+        ({}, "routed-model", None, False, "Read"),
     ],
 )
-def test_installed_claude_result_hook_honors_controls(tmp_path, controls, model, matched, notice):
+def test_installed_claude_result_hook_honors_controls(
+    tmp_path, controls, model, matched, notice, tool_name
+):
     from ucode.constants import SMART_ROUTING_ENV_KEYS
     from ucode.smart_routing import claude_hooks
 
@@ -279,7 +308,7 @@ def test_installed_claude_result_hook_honors_controls(tmp_path, controls, model,
             {
                 "session_id": "parent",
                 "tool_use_id": "call",
-                "tool_name": "Agent",
+                "tool_name": tool_name,
                 "hook_event_name": "PostToolUse",
                 "tool_response": {"agentId": "child", "resolvedModel": model},
             }
@@ -292,7 +321,7 @@ def test_installed_claude_result_hook_honors_controls(tmp_path, controls, model,
     )
     assert result.returncode == 0, result.stderr
     audit = app / "claude-smart-routing-audit.jsonl"
-    if controls.get("ENABLE_SMART_ROUTING_V2") == "0":
+    if controls.get("ENABLE_SMART_ROUTING_V2") == "0" or tool_name == "Read":
         assert not audit.exists()
     else:
         record = json.loads(audit.read_text().splitlines()[-1])

@@ -498,6 +498,8 @@ actual execution or a remote metrics export.
 The [component coverage notes](../README.md) describe audit correlation and its
 limits when start IDs or models are missing. Those tests do not run live agents
 or guarantee that every native start can be correlated.
+Component checks also cover debug-only lock failures and the installed Claude
+result hook's enabled, disabled and unrelated-tool paths.
 Claude routing journeys require every recorded decision to identify a child.
 Native spawn results provide call and child IDs independently of model selection;
 any reported child-model mismatch fails the check. A client that omits both a

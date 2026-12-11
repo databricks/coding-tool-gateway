@@ -74,7 +74,7 @@ def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent):
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_subagent_audit_mismatch_is_silent(monkeypatch, caplog, agent):
-    caplog.set_level("DEBUG", logger="ucode.cli")
+    caplog.set_level("DEBUG", logger="ucode")
     audit = Mock(
         return_value={
             "matches_router_decision": False,

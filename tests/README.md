@@ -939,8 +939,10 @@ start event, supplies the comparison independently of the requested model. Tests
 cover wrong models, concurrent same-model children, both event orders, Codex's
 child session ID, failed spawns and abandoned decisions. The generated result
 hooks exercise the recorder. A subprocess check covers Claude's direct Python
-entrypoint, session controls and model-visibility settings without loading the CLI.
-Failure text and task content are not copied into the audit.
+entrypoint, session controls, unrelated tools and model-visibility settings without
+loading the CLI. A lock-timeout case requires a debug diagnostic without exception
+details or a false model verification. Failure text and task content are not copied
+into the audit.
 
 Starts without a known call ID remain unmatched until an identified result
 arrives. Neither model equality nor a sole pending decision establishes identity;

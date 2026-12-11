@@ -8,7 +8,6 @@ notice, and the artifact paths. :mod:`ucode.smart_routing.v2` builds the request
 from __future__ import annotations
 
 import json
-import logging
 import os
 import re
 import sys
@@ -269,20 +268,9 @@ def subagent_hook_output(
         if event == "record-subagent"
         else record_subagent_result(payload)
     )
-    if record is None:
-        return None
-    matched = record.get("matches_router_decision")
-    if matched is True and subagent_model_visible(environment):
-        return {
-            "systemMessage": f"Smart Routing verified. Subagent is using {record.get('model')}."
-        }
-    if matched is False:
-        logging.getLogger(__name__).debug(
-            "Smart Routing mismatch: router requested %s, but Claude Code started %s",
-            record.get("requested_model"),
-            record.get("model"),
-        )
-    return None
+    return routing.subagent_hook_output(
+        record, agent_name="Claude Code", show_model=subagent_model_visible(environment)
+    )
 
 
 def main(argv: list[str]) -> None:

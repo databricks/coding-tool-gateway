@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import shutil
 import subprocess
@@ -3799,6 +3798,7 @@ def codex_router_hook_cmd(
         record_subagent_start,
         route_pre_tool_use,
     )
+    from ucode.smart_routing.routing import subagent_hook_output
 
     try:
         payload = json.loads(sys.stdin.buffer.read() or b"{}")
@@ -3817,24 +3817,9 @@ def codex_router_hook_cmd(
             if event == "record-subagent"
             else record_subagent_result(payload)
         )
-        if record is None:
-            return
-        matched = record.get("matches_router_decision")
-        if matched is True and show_subagent_model:
-            sys.stdout.write(
-                json.dumps(
-                    {
-                        "systemMessage": "Smart Routing verified. "
-                        f"Subagent is using {record.get('model')}."
-                    }
-                )
-            )
-        elif matched is False:
-            logging.getLogger(__name__).debug(
-                "Smart Routing mismatch: router requested %s, but Codex started %s",
-                record.get("requested_model"),
-                record.get("model"),
-            )
+        output = subagent_hook_output(record, agent_name="Codex", show_model=show_subagent_model)
+        if output is not None:
+            sys.stdout.write(json.dumps(output))
         # Missing child identity or model evidence cannot verify routing.
         return
     if event != "route-subagent":

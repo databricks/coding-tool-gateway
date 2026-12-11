@@ -894,6 +894,26 @@ def record_subagent_result(
     return _record_subagent_event(decisions_path, audit_path, record)
 
 
+def subagent_hook_output(
+    record: dict[str, Any] | None, *, agent_name: str, show_model: bool
+) -> dict[str, str] | None:
+    if record is None:
+        return None
+    matched = record.get("matches_router_decision")
+    if matched is True and show_model:
+        return {
+            "systemMessage": f"Smart Routing verified. Subagent is using {record.get('model')}."
+        }
+    if matched is False:
+        logging.getLogger(__name__).debug(
+            "Smart Routing mismatch: router requested %s, but %s started %s",
+            record.get("requested_model"),
+            agent_name,
+            record.get("model"),
+        )
+    return None
+
+
 def _record_subagent_event(
     decisions_path: Path, audit_path: Path, record: dict[str, Any]
 ) -> dict[str, Any]:
@@ -909,9 +929,11 @@ def _record_subagent_event(
                 _append_jsonl(audit_path, record)
             finally:
                 release_file_lock(lock)
-    except OSError:
+    except OSError as exc:
         # Audit storage must not prevent the agent from running.
-        pass
+        logging.getLogger(__name__).debug(
+            "Subagent audit event was not saved: %s", type(exc).__name__
+        )
     return record
 
 

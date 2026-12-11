@@ -11,6 +11,7 @@ from ucode.smart_routing import hooks
 from ucode.workspace import workspace_id_args
 
 ROUTING_HOOK_COMMAND_MARKER = "codex-router-hook"
+SPAWN_TOOL_MATCHER = "Agent|.*spawn_agent$"
 
 
 def routing_models(state: dict) -> list[str]:
@@ -60,7 +61,7 @@ def subagent_audit_hooks(state: dict) -> dict[str, list[dict]]:
         ],
         "PostToolUse": [
             {
-                "matcher": "Agent|.*spawn_agent$",
+                "matcher": SPAWN_TOOL_MATCHER,
                 "hooks": [_routing_command_hook(result_argv)],
             }
         ],
@@ -87,7 +88,7 @@ def _pre_tool_use_hook_group(state: dict, *, available_models: list[str] | None 
         available_models=available_models,
     )
     return {
-        "matcher": "Agent|.*spawn_agent$",
+        "matcher": SPAWN_TOOL_MATCHER,
         "hooks": [_routing_command_hook(route_argv, status="Routing subagent model")],
     }
 
