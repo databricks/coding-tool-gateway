@@ -106,11 +106,11 @@ test('a denied spawn clears its brief before another attempt', async ($, on) => 
   };
   await $.agent.spawn(spawn);
   await $.agent.spawn(spawn);
-  expect(spawns[0].prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+  expect(spawns[0].prompt).toBe(originalInput.prompt);
   expect(spawns[1].prompt).toBe(originalInput.prompt);
 });
 
-test('a routed brief replaces the spawn prompt', async ($, on) => {
+test('a downstream restoration of the original prompt stays restored', async ($, on) => {
   mock.clock(on);
   const spawns: any[] = [];
   on('session.id', () => ({ value: 'session-1' }));
@@ -130,7 +130,9 @@ test('a routed brief replaces the spawn prompt', async ($, on) => {
     provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
     name: 'caller-address', permissionMode: 'default' as const, parentAgentId: 'main', cwd: '/workspace',
   });
-  expect(spawns[0].prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+  // The spawn carries the restored original prompt; the routed model still applies,
+  // but the brief the guard reviewed never overwrites the effective input again.
+  expect(spawns[0].prompt).toBe(originalInput.prompt);
   expect(spawns[0].model).toBe('system.ai.claude-sonnet-5');
 });
 test('a spawn without usable routed brief text keeps its own prompt', async ($, on) => {

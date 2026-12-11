@@ -1140,6 +1140,9 @@ export function register(on: On, options: PluginOptions): void {
               await syncAutoRouting($, options, auto, routingSync, 'picked');
               if (autoSave !== request) return;
               await recordSavingsModelSwitch($, auto);
+              // A static chooser save updates auto.variant without a native Set-model
+              // append, so the root is recorded here or it stays on the previous model.
+              if (options.orchestratorInstructions) await recordOrchestratorRoot($, auto);
               $.ui.invalidate('ui.render');
               await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => {
                 $.ui.toast('Auto saved. Press Esc to close the main model chooser.');
@@ -2229,10 +2232,12 @@ function flush($: EngineInterface): Promise<void> {
 }
 
 // Record the selected root through UG using the same session key the gates read.
-async function recordOrchestratorRoot($: EngineInterface): Promise<void> {
+async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker): Promise<void> {
   try {
-    const model = await $.session.model();
-    if (typeof model !== 'string' || !model) return;
+    // $.session.model() reports the synthetic picker alias under Auto; the serving
+    // main model is what root-dependent routing and pricing need on record.
+    const model = await savingsMainModel($, auto);
+    if (!model) return;
     const payload = JSON.stringify({ session_id: await $.session.id() });
     const python = (await $.env.get('UCODE_SMART_ROUTER_PYTHON')) || 'python3';
     await $.process.run(
@@ -2416,7 +2421,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     const result = await next(e);
     if (!e.agentId && setModel) {
       if (options.ENABLE_SMART_ROUTING_SAVINGS === '1') await recordSavingsModelSwitch($, auto);
-      if (options.orchestratorInstructions) await recordOrchestratorRoot($);
+      if (options.orchestratorInstructions) await recordOrchestratorRoot($, auto);
     }
     return result;
   });

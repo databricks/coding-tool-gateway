@@ -16,7 +16,6 @@ type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
   // The brief Smart Router composed for the child, when it replaces the parent's prompt.
   prompt?: string
-  originalPrompt?: string
   spawned?: { agentId: string; model?: string; background: boolean }
   exactLaunch?: true
 }
@@ -24,7 +23,6 @@ type RoutingRecord = {
 function discardBrief(record: RoutingRecord | undefined): void {
   if (!record) return
   delete record.prompt
-  delete record.originalPrompt
 }
 
 const MAX_EXPLANATION_BYTES = 64 * 1024
@@ -575,8 +573,7 @@ export const registerSubagentRouting = (
       return { deny: denied }
     }
     const brief = record?.prompt && (await reviewableSpawn($)) ? routedBrief(record.prompt, e.prompt) : undefined
-    if (brief && record) record.originalPrompt = e.prompt
-    else discardBrief(record)
+    if (!brief) discardBrief(record)
     let result
     try {
       result = await next(brief ? { ...e, prompt: brief } : e)
@@ -603,14 +600,12 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    // Never overwrite an edit made after the original input was reviewed.
-    const swapBrief = Boolean(route?.prompt) && (await reviewableSpawn($))
-      && route?.originalPrompt === e.prompt
-    const brief = swapBrief ? route?.prompt : undefined
     let result
     try {
-      result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}),
-        ...(brief ? { prompt: brief } : {}) } : e)
+      // The brief the guard reviewed already rides the effective call input, and a
+      // later hook's restoration of the original prompt must survive this boundary,
+      // so the spawn never substitutes the prompt after the permission decision.
+      result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}) } : e)
     } finally {
       discardBrief(route)
     }
