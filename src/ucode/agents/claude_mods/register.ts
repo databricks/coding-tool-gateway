@@ -1,5 +1,5 @@
 import type { EngineInterface, On, PluginOptions, PromptOrigin } from 'claude-code';
-import { WaitState, registerBackgroundWait } from './background-wait.ts';
+import { GRACE_MS, WaitState, registerBackgroundWait } from './background-wait.ts';
 import {
   endStatusBandTurn,
   holdStatusBand,
@@ -46,7 +46,6 @@ import { AUTO_CONFIRMATION, AUTO_MAIN_TITLE, autoTarget, formatAutoConfirmation,
 
 // Shared helpers stay here: 2.1.290 cannot validate EngineInterface parameters
 // across imports. Engine calls inside inline event handlers are supported.
-const GRACE_MS = 60_000;
 const MAX_INSPECTION_STEPS = 2;
 const NATIVE_DEFAULT_CEILING_MS = 600_000;
 
@@ -161,6 +160,9 @@ async function completeBackgroundWait($: EngineInterface, state: WaitState, agen
   const stoppedInspection = state.stoppingInspection;
   state.stoppingInspection = false;
   state.inspection = undefined;
+  // The inspection's own wall-clock deadline ends with its turn.
+  state.inspectionTimer?.cancel();
+  state.inspectionTimer = undefined;
   if (!state.active) return;
   if (aborted && !stoppedInspection) { state.reset(); return; }
   const epoch = state.epoch;

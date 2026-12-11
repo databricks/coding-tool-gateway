@@ -1,6 +1,8 @@
 import type { On } from 'claude-code';
 
 const TOOL_DELIVERY_MS = 10_000;
+// Mirrors the inspection budget bound in register.ts; both are the same 60 seconds.
+export const GRACE_MS = 60_000;
 
 type Child = { progress: number; tools: Map<string, number> };
 
@@ -23,6 +25,7 @@ export class WaitState {
   stoppingInspection = false;
   inspected = false;
   inspectionAt?: number;
+  inspectionTimer?: { cancel(): void };
 
   child(id: string, now: number): Child {
     let child = this.children.get(id);
@@ -47,6 +50,8 @@ export class WaitState {
   reset(): void {
     this.stopObserving();
     this.inspection = undefined;
+    this.inspectionTimer?.cancel();
+    this.inspectionTimer = undefined;
     this.inspectionText = undefined;
     this.inspectionAdmitted = false;
     this.stoppingInspection = false;
@@ -104,6 +109,27 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
           state.inspectionAdmitted = false;
           state.inspectionText = undefined;
           state.inspection.started = await $.clock.now();
+          state.inspectionTimer?.cancel();
+          // The wall-clock bound is independent of supervision: an observation
+          // failure stops the ticks but must not leave an in-flight inspection
+          // step without its deadline.
+          state.inspectionTimer = $.clock.every(GRACE_MS, async () => {
+            state.inspectionTimer?.cancel();
+            // Same ownership rule as stopInspection in register.ts: claim the
+            // abort before awaiting it; a failed attempt is consumed, not retried.
+            if (!state.inspection || state.stoppingInspection) return;
+            state.stoppingInspection = true;
+            try { await $.turn.abort({ turnId: state.inspection.turnId }); }
+            catch {
+              // A failed abort stops supervision, like the observation timer's
+              // failure path; the last finite native limit stays in place.
+              state.stopObserving();
+              $.ui.log('Background supervision stopped; the native wait limit still applies.');
+            }
+          });
+        } else {
+          state.inspectionTimer?.cancel();
+          state.inspectionTimer = undefined;
         }
       } catch { state.stopObserving(); }
     }

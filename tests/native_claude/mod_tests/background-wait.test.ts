@@ -13,6 +13,7 @@ function setup(on: On, settings: Record<string, string | undefined> = {}, versio
     agents: [child('slow')], prompts: [] as string[], aborted: [] as string[],
     modelSteps: 0, failList: false, failAbort: false, failEnv: false, failVersion: false,
     abort: undefined as (() => Promise<void>) | undefined,
+    stepBarrier: null as Promise<void> | null,
   };
   const clock = mock.clock(on);
   on('env.get', (_, e) => {
@@ -46,6 +47,7 @@ function setup(on: On, settings: Record<string, string | undefined> = {}, versio
   on('turn.step', async function* (_, e) {
     state.modelSteps++;
     yield { kind: 'text' as const, index: 0, text: 'progress' };
+    if (state.stepBarrier) await state.stepBarrier;
     return { turnId: e.turnId, index: e.index, answer: 'progress', toolUses: [] };
   });
   return { env, state, clock };
@@ -266,6 +268,26 @@ for (const phase of ['queued', 'active'] as const) {
     expect(state.modelSteps).toBe(before + 1);
   });
 }
+
+test('observation failure keeps an in-flight inspection step bounded', async ($, on) => {
+  const { state, clock } = setup(on);
+  await start($);
+  await clock.advance(5000);
+  await inspection($, state.prompts[0]);
+  let release: () => void = () => {};
+  state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
+  state.failList = true;
+  const pending = step($);
+  await clock.advance(61_000);
+  release();
+  await pending;
+  expect(state.aborted).toEqual(['inspection']);
+  expect(state.modelSteps).toBe(1);
+  await $.turn.complete({ answer: '', isAborted: true });
+  await $.turn.start({ turnId: 'normal', text: 'new work' });
+  await step($);
+  expect(state.modelSteps).toBe(2);
+});
 
 test('an intervening attachment preserves the authenticated inspection limit', async ($, on) => {
   const { state, clock } = setup(on);
