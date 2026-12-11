@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from decimal import Decimal
@@ -20,6 +21,31 @@ from ucode.skills import SMART_ROUTER_SKILL
 from ucode.smart_routing import orchestrator, pricing, session_env, v2
 
 runner = CliRunner()
+
+
+def test_remembered_prompt_is_private_and_removed_with_session(monkeypatch, tmp_path):
+    controls = tmp_path / "launch" / "env.json"
+    controls.parent.mkdir()
+    controls.write_text("{}")
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: controls)
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    payload = {"session_id": "s1", "prompt": "private request"}
+    task = orchestrator._session_file(payload, "task")
+    old_umask = os.umask(0)
+    try:
+        with v2._codex_session_files(controls, session_env.SessionFileWrites()):
+            orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
+            assert task.read_text(encoding="utf-8") == "private request"
+            if os.name != "nt":
+                assert stat.S_IMODE(task.stat().st_mode) == 0o600
+                task.chmod(0o666)
+                orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
+                assert stat.S_IMODE(task.stat().st_mode) == 0o600
+    finally:
+        os.umask(old_umask)
+
+    assert not task.exists()
+    assert not controls.parent.exists()
 
 
 def test_reviewer_decline_explains_missing_prices(monkeypatch):

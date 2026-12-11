@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
 from dataclasses import replace
@@ -30,6 +31,7 @@ from ucode.constants import (
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
 )
+from ucode.os_compatibility.file_io_cross_os import replace_file
 from ucode.smart_routing.claude_routing import is_spawn_agent_tool
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
@@ -905,10 +907,20 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
         return
     if not isinstance(prompt, str) or not prompt.strip():
         return
+    temporary = None
     try:
-        path.write_text(prompt, encoding="utf-8")
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False, encoding="utf-8"
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(prompt)
+        replace_file(str(temporary), path)
     except OSError:
         return
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
 
 
 # Claude Code delivers a background agent's completion as a UserPromptSubmit event: a complete
