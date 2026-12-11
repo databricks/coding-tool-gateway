@@ -829,9 +829,8 @@ launch to disable automatic collection. An Omni `--feedback-collected` handoff
 does not create a duplicate observation. Isaac selects the preceding task from
 the captured session, excluding routing commands.
 
-Collection requires `isaac feedback --automatic-observation` from the
-[companion Isaac change](https://3.gitspoke.cloud.databricks.com/databricks-eng-ghes/universe/pull/30030721).
-No released minimum version is available yet. Older Isaac versions still allow
+Before enabling the background handoff, install an Isaac version that supports
+`isaac feedback --automatic-observation`. Older Isaac versions still allow
 routing to turn off, but do not capture these observations. Capture is best
 effort: a client exit before handoff or a failed collector can leave no report.
 
