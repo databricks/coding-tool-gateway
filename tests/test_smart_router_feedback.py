@@ -1,6 +1,7 @@
 """Codex off collection with a controlled Isaac subprocess boundary."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -79,6 +80,13 @@ def test_cli_feedback_rule_by_agent_and_launch_mode(inline_feedback, monkeypatch
     else:
         monkeypatch.setenv("ISAAC_LAUNCH_MODE", mode)
     result = off(agent=agent)
+    if agent == "codex" and mode == "omni":
+        assert result.exit_code == 2, result.output
+        assert "Omnigent's model menu" in result.output
+        assert session_env.session_routing_enabled(controls)
+        run.assert_not_called()
+        popen.assert_not_called()
+        return
     assert result.exit_code == 0, result.output
     assert not session_env.session_routing_enabled(controls)
     run.assert_not_called()
@@ -100,18 +108,25 @@ def test_cli_feedback_rule_by_agent_and_launch_mode(inline_feedback, monkeypatch
         pytest.param(
             "omni", "0", None, False, "switch off Smart Routing", id="omni-feedback-rule-off"
         ),
-        pytest.param("direct", "1", None, True, "16 characters", id="direct-marker-ignored"),
+        pytest.param("direct", "1", None, True, None, id="direct-marker-ignored"),
         pytest.param("direct", "1", REASON, True, None, id="direct-reason"),
         pytest.param("direct", "0", None, False, None, id="direct-feedback-rule-off"),
     ],
 )
-def test_codex_cli_off_needs_no_marker_or_reason(
+def test_codex_cli_off_preserves_omni_menu_guard(
     inline_feedback, monkeypatch, mode, feedback_rule, reason, feedback_collected, expected_text
 ):
     controls, run, popen, calls = inline_feedback
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", mode)
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", feedback_rule)
     result = off(reason, feedback_collected=feedback_collected)
+    if expected_text is not None:
+        assert result.exit_code == 2, result.output
+        assert expected_text in result.output
+        assert session_env.session_routing_enabled(controls)
+        run.assert_not_called()
+        popen.assert_not_called()
+        return
     assert result.exit_code == 0, result.output
     assert not session_env.session_routing_enabled(controls)
     run.assert_not_called()
@@ -247,17 +262,17 @@ def test_unavailable_native_collection_does_not_block_routing_off(
     run.assert_not_called()
 
 
-def test_native_rejects_inspection_of_another_session(native_router, inline_feedback):
+def test_native_rejects_inspection_of_another_session(inline_feedback):
     controls, run, popen, calls = inline_feedback
     run.side_effect = None
     run.return_value = subprocess.CompletedProcess(
         [], 0, json.dumps({"session_id": str(uuid4())}), ""
     )
-    native_call(native_router, "off")
-    assert not session_env.session_routing_enabled(controls)
-    assert json.loads(calls[-1][1]["input"])["session_id"] == SESSION_ID
-    run.assert_not_called()
-    assert popen.call_count == 2
+    with pytest.raises(RuntimeError, match="Could not prepare feedback"):
+        feedback.prepare_codex_feedback(os.environ)
+    assert session_env.session_routing_enabled(controls)
+    run.assert_called_once()
+    popen.assert_not_called()
 
 
 @pytest.fixture
@@ -409,7 +424,8 @@ def test_native_starts_isaac_with_evidence_and_then_disables(native_router, inli
     event = json.loads(options["input"])
     assert event["session_id"] == SESSION_ID
     assert event["trigger"] == "smart_router_off"
-    assert event["run_id"] == OFF_TURN_ID
+    # The collector selects the prior task; the off command is not its target.
+    assert event["run_id"] is None
     assert "message" not in event
     assert options["env"][session_env.SESSION_ENV_VAR] == ""
     assert options["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"

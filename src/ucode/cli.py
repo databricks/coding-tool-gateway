@@ -4399,6 +4399,17 @@ def _toggle_current_smart_routing_session(
     if unchanged:
         print_success(_SMART_ROUTER_UNCHANGED_REPLY.format(state=state))
         return True
+    if (
+        agent == AGENT_CODEX
+        and not enabled
+        and not feedback_collected
+        and os.environ.get(ISAAC_LAUNCH_MODE_ENV_VAR) == ISAAC_OMNI_LAUNCH_MODE
+    ):
+        print_err(
+            "Smart Router is still on. To turn it off, open Omnigent's model menu in this "
+            "session's message composer and switch off Smart Routing."
+        )
+        raise typer.Exit(2)
     confirm = None
     if not enabled and not (
         feedback_collected and os.environ.get(ISAAC_LAUNCH_MODE_ENV_VAR) == ISAAC_OMNI_LAUNCH_MODE

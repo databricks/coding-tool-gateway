@@ -1957,8 +1957,10 @@ same native session/run and routing snapshot.
 `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` exemption does not suppress
 automatic observations. Isaac applies the sampling audience and capture limits.
 An Omni `--feedback-collected` marker skips an additional automatic report when
-its existing UI already submitted manual feedback. Other native off commands do
-not require that marker. Changing Omni's UI is a separate change.
+its existing UI already submitted manual feedback. The Codex CLI still requires
+that marker in Omni to keep its model menu synchronized; plain off leaves routing
+on and directs the user to the menu. Other native off commands do not require it.
+Changing Omni's UI is a separate change.
 
 Caller-owned same-name tools and unrelated calls/replies continue to pass through.
 Codex permits off only for a correlated native turn that explicitly selected the
@@ -1985,6 +1987,10 @@ require prepare and commit to use the inspected prior task even after a new prom
 An empty or failed inspection retains a null target without blocking collection;
 an already observed prompt bypasses inspection.
 `native_claude/test_mod.py` runs the module in the pinned native Claude binary.
+Claude 2.1.290 validation also guards against passing the engine object across
+module imports. Codex and CLI handoffs leave task lookup to Isaac rather than
+using the off-command turn as the task. Manual target inspection rejects a
+different native session.
 These checks make no model calls; the receiving-side fixture suite lives with
 Isaac's feedback pipeline.
 

@@ -462,7 +462,7 @@ class CodexSmartRouter:
                     "message": "Feedback delivery could not start.",
                 }
         confirm = (
-            feedback.queue_routing_off_observation("codex", env, run_id=params.get("turnId"))
+            feedback.queue_routing_off_observation("codex", env)
             if not requested and not manual_model_selection
             else None
         )

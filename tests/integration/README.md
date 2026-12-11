@@ -896,6 +896,9 @@ Claude module tests. These check root identity, correlated command authorization
 pre-switch context, one feedback ID across prepare/commit, failed switches,
 permissions and collection failures without a form or upload wait. Manual
 model-selection feedback retains its existing form and delivery handling.
+The Omni Codex CLI retains its menu-state guard, including when feedback is
+disabled; a marked menu action and a repeated off still succeed. These are
+component checks, not an Omni UI synchronization test.
 The reasonless-off cases in `../test_smart_router.py` use a synthetic Claude
 session and mocked collector lookup/process creation; they do not run Isaac.
 Native off confirms collection from successful controls, not reply wording;

@@ -165,6 +165,8 @@ def queue_routing_off_observation(
             "occurred_at": datetime.now(UTC).isoformat(),
             "run_id": run_id,
         }
+        # Isaac selects the prior task from the captured transcript, excluding
+        # routing commands. An off command's turn ID is not that task's ID.
         executable = _isaac()
         options = (
             {"creationflags": subprocess.CREATE_NO_WINDOW}

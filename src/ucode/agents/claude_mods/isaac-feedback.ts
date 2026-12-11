@@ -217,7 +217,7 @@ async function openRoutingOff(
     : 'Could not open the feedback form. Smart Router is still on; retry /smart-router off.';
 }
 
-export async function prepareRoutingOffObservation(
+async function prepareRoutingOffObservation(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string,
   command: SmartRouterCommand | undefined,
 ): Promise<{ confirm: () => void } | undefined> {
@@ -335,6 +335,21 @@ export function registerIsaacFeedback(
       // An unavailable form must not submit feedback or leave a delayed question.
     }
     return { text: 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
+  });
+
+  on('command.run', { command: 'smart-router' }, async ($, e, next) => {
+    const command = parseSmartRouterCommand(e.args);
+    if (command?.action !== 'off') return next(e);
+    const observation = await prepareRoutingOffObservation($, state, isaacExecutable, command);
+    try {
+      if (!state.disableRouting) throw new Error('Smart Router controls are unavailable.');
+      await state.disableRouting([]);
+      // Confirm the control write, independently of later hooks' presentation.
+      observation?.confirm();
+    } catch {
+      return { text: 'Could not update Smart Router. Check the environment permissions; retry or restart through UG.' };
+    }
+    return { text: SMART_ROUTER_OFF_REPLY };
   });
 
   on('ui.render', { component: 'Pane' }, ($, e, next) => {

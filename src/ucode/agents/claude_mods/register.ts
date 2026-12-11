@@ -28,7 +28,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, prepareRoutingOffObservation, registerIsaacFeedback } from './isaac-feedback.ts';
+import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
@@ -1394,17 +1394,13 @@ export function register(on: On, options: PluginOptions): void {
   registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string);
   // External integrations match the "smart-router" command name exactly.
   on('command.run', {command: 'smart-router'}, async ($, e) => {
-    const command = parseSmartRouterCommand(e.args);
-    const action = command?.action;
+    const action = parseSmartRouterCommand(e.args)?.action;
     const validateCommand = options.validateCommand as string[] | undefined;
     let enabled = action === 'on';
-    const observation = await prepareRoutingOffObservation($, feedback, options.isaacExecutable as string, command);
     try {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       enabled &&= !verdict?.disabled;
       await setRouting($, options, enabled, 'manual');
-      // Successful controls authorize collection; presentation is not a receipt.
-      observation?.confirm();
       showStatusBand();
       if (verdict?.disabled) {
         if (verdict.failed) warnValidationFailed();
