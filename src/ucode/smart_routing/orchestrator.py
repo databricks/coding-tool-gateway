@@ -16,11 +16,12 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from ucode import claude_answer_delivery, skills
+from ucode import claude_answer_delivery, claude_transcript, skills
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
 )
 from ucode.smart_routing.config import resolve_environment
@@ -57,6 +58,12 @@ DISABLED_CONTEXT = (
     "requests subagents; use native tools and the current Smart Router setting for those requests. "
     "Collect results from children already running."
 )
+CONTEXT_ID_PREFIX = "[ug-orchestrator-context "
+REMINDER_ID_PREFIX = "[ug-orchestrator-reminder "
+CLAUDE_REMINDER = "Smart Router Orchestrator is still on; follow the workflow delivered earlier."
+# Large enough that one long turn of tool output does not push the previous prompt out of the tail.
+TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
+_CONTEXT_ID_PATTERN = re.compile(re.escape(CONTEXT_ID_PREFIX) + r"([0-9a-f]{12})\]")
 
 
 # A user, project or plugin skill directs the session, so the orchestrator workflow would
@@ -171,7 +178,12 @@ def sync_hooks(doc: dict, *, agent: str) -> None:
             hook["command_windows"] = subprocess.list2cmdline(argv)
         groups = {
             "UserPromptSubmit": [{"hooks": [hook]}],
-            "SessionStart": [{"matcher": "compact", "hooks": [hook]}],
+            "SessionStart": [
+                {
+                    "matcher": "compact|resume" if agent == AGENT_CLAUDE else "compact",
+                    "hooks": [hook],
+                }
+            ],
         }
     sync_managed_hooks(doc, HOOK_MODULE, groups)
 
@@ -226,6 +238,19 @@ def _codex_owner_contract(workflow: str) -> str:
     )
 
 
+# Claude Code replaces a hook's additionalContext over this many characters with a file
+# pointer and a 2,000-character preview, so the model never sees the rest.
+CLAUDE_ADDITIONAL_CONTEXT_LIMIT = 10_000
+
+
+def _without_frontmatter(text: str) -> str:
+    """The skill body without its YAML frontmatter, which carries nothing the model acts on."""
+    if not text.startswith("---\n"):
+        return text
+    end = text.find("\n---\n", 4)
+    return text if end == -1 else text[end + 5 :].lstrip("\n")
+
+
 def active_context(agent: str, *, role_plugin: str | None = None, note: str = "") -> str | None:
     from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
 
@@ -238,6 +263,8 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
         # An unreadable skill or corrupt owner-contract markers never activate a
         # half-trusted workflow.
         return None
+    if agent == AGENT_CLAUDE:
+        workflow = _without_frontmatter(workflow)
     if role_plugin:
         workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
     guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
@@ -543,24 +570,78 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     return installed
 
 
+def _claude_resume_note(payload: Mapping[str, Any]) -> str:
+    """Old transcript branches cannot acknowledge a new resume epoch, even after a blocked prompt."""
+    try:
+        path = session_env_path().with_suffix(".orchestrator-resume.json")
+    except RuntimeError:
+        return ""
+    if payload.get("hook_event_name") == "SessionStart" and payload.get("source") == "resume":
+        try:
+            atomic_write_json(path, os.urandom(6).hex(), create_parent=False)
+        except (OSError, RuntimeError):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                with suppress(OSError):
+                    path.write_bytes(b"")
+        return ""
+    native_epoch = os.environ.get(CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR)
+    if native_epoch:
+        # Either generation can invalidate an old delivery if the other cannot be updated.
+        try:
+            disk_epoch = path.read_bytes()
+        except OSError:
+            disk_epoch = b""
+        epoch = native_epoch.encode("utf-8") + b"\0" + disk_epoch
+        return f"Resume epoch: {hashlib.sha256(epoch).hexdigest()[:12]}.\n"
+    try:
+        # An epoch that cannot be invalidated must not acknowledge a resumed delivery.
+        with path.open("r+b") as handle:
+            epoch = handle.read()
+    except FileNotFoundError:
+        token = os.urandom(6).hex()
+        with suppress(OSError, RuntimeError):
+            atomic_write_json(path, token, create_parent=False)
+        epoch = json.dumps(token).encode("utf-8")
+    except OSError:
+        epoch = b""
+    if not epoch:
+        # Unpublished or unreadable state keeps every prompt conservative until resume recovers.
+        epoch = os.urandom(6)
+    return f"Resume epoch: {hashlib.sha256(epoch).hexdigest()[:12]}.\n"
+
+
 def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
     event = payload.get("hook_event_name")
     if event != "UserPromptSubmit" and not (
-        event == "SessionStart" and payload.get("source") == "compact"
+        event == "SessionStart"
+        and (
+            payload.get("source") == "compact"
+            or (agent == AGENT_CLAUDE and payload.get("source") == "resume")
+        )
     ):
         return None
+    note = _claude_resume_note(payload) if agent == AGENT_CLAUDE else ""
+    if event == "SessionStart" and payload.get("source") == "resume":
+        # Claude can discard SessionStart context on rewind; deliver it with the next prompt.
+        return None
     context = DISABLED_CONTEXT
+    # Only the active workflow gets a reminder; the off and installed-skill texts are sent once.
+    remind = False
     if enabled(agent=agent):
         context = active_context(agent)
         if context is None:
             return None
+        remind = True
         if agent == AGENT_CLAUDE and (
             installed_skill_active(payload)
             or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
         ):
             context = INSTALLED_SKILL_CONTEXT
+            remind = False
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.
             marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
@@ -570,7 +651,69 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                 else claude_answer_delivery.UNAVAILABLE_CONTEXT
             )
             context = f"{delivery}\n\n{context}"
+    if agent == AGENT_CLAUDE:
+        return claude_hook_output(payload, f"{note}{context}", remind=remind)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
+
+
+def claude_hook_output(payload: dict, context: str, *, remind: bool = False) -> dict | None:
+    """Claude hook output for ``context``; a reminder or None when the model already has it.
+
+    Each copy stays in the conversation until compaction, so a prompt repeats the context only
+    when the transcript shows this exact context was not delivered since the last compaction.
+    With ``remind``, the prompt gets a one-line reminder instead, which keeps nudging the root
+    to delegate. The id line survives the 2K preview Claude keeps of hook output over its
+    10,000-character cap; the reminder's marker never counts as a delivery.
+    """
+    event = payload.get("hook_event_name")
+    context_id = hashlib.sha256(context.encode("utf-8")).hexdigest()[:12]
+    if event == "UserPromptSubmit" and context_id == _delivered_context_id(
+        payload.get("transcript_path")
+    ):
+        if not remind:
+            return None
+        context = f"{REMINDER_ID_PREFIX}{context_id}] {CLAUDE_REMINDER}"
+    else:
+        context = f"{CONTEXT_ID_PREFIX}{context_id}]\n{context}"
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
+
+
+def _delivered_context_id(transcript_path: object) -> str | None:
+    """Id of the newest delivered context on the active branch since the last compaction."""
+    replied = False
+    for entry in claude_transcript.active_branch(transcript_path, TRANSCRIPT_TAIL_BYTES):
+        kind = entry.get("type")
+        if kind == "assistant" and not entry.get("isSidechain"):
+            replied = True
+        elif kind == "system" and entry.get("subtype") == "compact_boundary":
+            return None
+        elif kind == "attachment" and isinstance(attachment := entry.get("attachment"), dict):
+            context_id = _attachment_context_id(attachment)
+            # Claude discards a blocked prompt's context, so a prompt's copy counts only once
+            # a reply follows it. A SessionStart copy stays in the conversation either way.
+            if context_id is not None and (
+                replied or attachment.get("hookEvent") == "SessionStart"
+            ):
+                return context_id
+    return None
+
+
+def strip_context_id(context: str) -> str:
+    """``context`` without the delivery id and per-launch epoch metadata."""
+    match = _CONTEXT_ID_PATTERN.match(context)
+    if match is None:
+        return context
+    return re.sub(r"\AResume epoch: [0-9a-f]{12}\.\n", "", context[match.end() + 1 :], count=1)
+
+
+def _attachment_context_id(attachment: dict) -> str | None:
+    if attachment.get("type") != "hook_additional_context":
+        return None
+    content = attachment.get("content")
+    for text in content if isinstance(content, list) else []:
+        if isinstance(text, str) and (match := _CONTEXT_ID_PATTERN.search(text)):
+            return match.group(1)
+    return None
 
 
 def main() -> None:

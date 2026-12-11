@@ -1074,8 +1074,10 @@ The mod's own tests (`native_claude/mod_tests`) cover the same rules for both to
 without a live agent. They also cover the hint row's ` · N subagents running` suffix:
 only native `running` statuses count, one uses singular wording, background work survives
 parent-turn completion and routing toggles, existing tails are preserved, and zero hides
-the count. A mounted row updates on the one-second timer without another prompt or a
-redraw when the count is unchanged. This count has no live TUI coverage.
+the count. Each entry shows the helper's name, its launched model unless the display flag
+is `0`, and rounded elapsed time; entries past the budget fold into `+N more`.
+A mounted row updates on the one-second timer without another prompt or a
+redraw when the rendered text is unchanged. This count has no live TUI coverage.
 They also check the Agent `tool.describe` hook: a host `Usage notes` section is kept, and
 a host description with a missing or empty section still gets the fixed SendMessage
 continuation note, with the `fork` exception only when the host offers fork subagents.
@@ -1674,10 +1676,10 @@ PAT and non-401 errors retain their behavior.
 These checks do not establish live login or launch-time savings.
 
 `TestConfigureSharedStateOverlapsProbeAndListing` in `test_cli.py` uses a loopback HTTP
-server and the real pooled client for three paths: a skip-discovery Claude launch overlaps
-its web-search listing with the probe and returns the selected model; ordinary discovery
-overlaps the calls and reuses both process caches on a second configure; and a skip-discovery
-Codex-only launch sends only the probe.
+server and the real pooled client for three paths: a skip-discovery Claude launch with
+server-side search off overlaps its web-search listing with the probe and returns the selected
+model; ordinary discovery overlaps the calls and reuses both process caches on a second configure;
+and a skip-discovery Codex-only launch sends only the probe.
 `test_skip_model_discovery_overlaps_web_search_listing_with_probe` also asserts the bearer
 token, JSON Accept header, and a single listing GET on the wire. A fake of `_http_get_json`
 holds the listing open while a failed probe abandons a skip-discovery launch. A separate
@@ -1696,15 +1698,25 @@ by the same ug version, profile and auth mode that skips model discovery sends n
 Claude and Codex. Full discovery, explicit configure, a missing, malformed, expired or
 future-dated record, a changed ug version, profile or auth mode, changed custom OAuth settings
 (reordered scopes excepted), a workspace switch on another host or workspace ID, and a missing
-saved web-search model still probe. PAT and external-bearer launches always probe live and never
-write the record. Empty, inconclusive and not-enabled (HTTP 404) probes clear the same workspace's record
-on disk. Full Claude model discovery saves UG's selected web-search model, refreshing a stale value.
-Empty listings, listings without GPT models, and failed listings preserve it. Loopback component
-tests verify the saved model enables a subsequent warm launch without workspace discovery requests.
-`TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
-and asserts the second sends no model-services request. `TestExplicitConfigureGatewayVerification`
+saved web-search model when that lookup is needed still probe. PAT and external-bearer launches
+always probe live and never write the record. Empty, inconclusive and not-enabled (HTTP 404) probes
+clear the same workspace's record on disk. `TestWarmClaudeLaunchGatewayVerification` runs
+`ug claude` through the CLI and asserts a server-side-search launch with managed defaults and no
+saved search model probes once without listing; after clearing process caches, the next launch
+reuses saved verification and sends no request. A relayed launch retains the search-model lookup
+and saves the selected model to state. Model-services requests use loopback HTTP; agent
+configuration and launch are faked at the CLI boundary. These cases do not exercise policy changes
+during startup or fallback discovery after restart. Unchanged native-deny selection is covered by
+`TestServerSideWebSearchOptIn` in `test_agent_claude.py`, including
+`test_unchangeable_deny_keeps_gpt_search_and_warns` and
+`test_project_settings_deny_keeps_gpt_search_and_warns` for normal and routed launches.
+Full Claude model discovery saves UG's selected web-search model, refreshing a stale value. Empty
+listings, listings without GPT models, and failed listings preserve it. Loopback component tests
+verify the saved model enables a subsequent warm launch without workspace discovery requests.
+`TestExplicitConfigureGatewayVerification`
 asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
-fetches, agent configuration and the agent launch are faked at the CLI boundary. These are component checks and do not establish live launch-time savings.
+fetches, and most agent configuration and launch behavior are faked at the CLI boundary. These are
+component checks and do not establish live launch-time savings.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,

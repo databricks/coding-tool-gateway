@@ -130,6 +130,53 @@ def test_claude_context_carries_the_workflow_without_the_codex_appendix(monkeypa
     assert FORWARDING_INSTRUCTION not in context
 
 
+@pytest.mark.parametrize("answer_delivery", [False, True])
+@pytest.mark.parametrize("event", ["prompt", "compact", "resume"])
+def test_claude_context_fits_claude_codes_additional_context_limit(
+    monkeypatch, tmp_path, answer_delivery, event, record_property
+):
+    # Over the limit, Claude Code shows the model only a file pointer and a 2K preview.
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V1)
+    marker = (
+        orchestrator.session_env_path().parent / orchestrator.claude_answer_delivery.CAPABILITY_FILE
+    )
+    if answer_delivery:
+        marker.touch()
+    # Measure the complete delivered output, including its id, at a long install path.
+    deep = tmp_path / ("d" * 120) / "skills" / "smart-router-orchestrator"
+    # CI may restore a venv containing main's old bundled skill; measure this checkout.
+    shipped = Path(__file__).parents[1] / "skills" / skills.SMART_ROUTER_ORCHESTRATOR_SKILL
+    deep.mkdir(parents=True)
+    (deep / "SKILL.claude.md").write_text(
+        (shipped / "SKILL.claude.md").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: deep)
+    payload = (
+        _prompt_payload()
+        if event == "prompt"
+        else {"hook_event_name": "SessionStart", "source": event, "session_id": "s1"}
+    )
+    output = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
+    if event == "resume":
+        assert output is None
+        output = orchestrator.hook_output(_prompt_payload(), agent=AGENT_CLAUDE)
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    record_property("context_characters", len(context))
+    record_property("skill_directory_characters", len(str(deep)))
+    assert context.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert "## Integrate and verify" in context
+    assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    assert orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT - len(context) >= 200
+
+
+def test_claude_context_omits_the_skill_frontmatter(monkeypatch):
+    context = _context(monkeypatch, agent=AGENT_CLAUDE, version=config.SUBAGENT_ORCH_V1)
+
+    assert "argument-hint:" not in context
+    assert "# Smart Router Orchestrator" in context
+
+
 def test_bound_owner_contract_extracts_the_hash_bound_marked_form():
     contract = bound_owner_contract({"body": MARKER_SKILL, "sha256": _digest(MARKER_SKILL)})
 

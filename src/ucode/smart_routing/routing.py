@@ -196,7 +196,7 @@ def _nonempty_string(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _plaintext_string(value: Any) -> str | None:
+def plaintext_string(value: Any) -> str | None:
     text = _nonempty_string(value)
     if text is None or _FERNET_TOKEN_RE.fullmatch(text):
         return None
@@ -734,7 +734,7 @@ def spawn_assignment(tool_input: dict[str, Any]) -> str | None:
         (
             value
             for field in ("prompt", "description", "message")
-            if (value := _plaintext_string(tool_input.get(field))) is not None and value.strip()
+            if (value := plaintext_string(tool_input.get(field))) is not None and value.strip()
         ),
         None,
     )
