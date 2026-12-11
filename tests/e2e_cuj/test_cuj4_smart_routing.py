@@ -1165,13 +1165,21 @@ class TestCujSmartRouting(BaseCujTest):
             with Terminal(session, f"named-model-{requested_model}-{agent}", [agent]) as tui:
                 tui.boot(timeout=150)
                 tui.submit(prompt)
-                tui.wait_until(
-                    named_child_served,
-                    f"the {requested_model} child's inference on the kept model",
-                    timeout=300,
-                )
                 if agent == CLAUDE:
+                    tui.wait_for(
+                        lambda text: (
+                            named_child_served() and "waiting for it to report back" not in text
+                        ),
+                        f"the {requested_model} child to report back",
+                        timeout=300,
+                    )
                     tui.wait_for_background_tasks()
+                else:
+                    tui.wait_until(
+                        named_child_served,
+                        f"the {requested_model} child's inference on the kept model",
+                        timeout=300,
+                    )
                 tui.exit_normally()
 
             # A spawn that names a model is kept, so no routing request is made for it.
@@ -1208,12 +1216,42 @@ class TestCujSmartRouting(BaseCujTest):
                 requests = recorder.requests_after(checkpoint)
                 return [request for request in requests if request.path == ROUTING_PATH]
 
+            def child_inference_served():
+                routes = spawn_route()
+                if not routes:
+                    return False
+                requests = recorder.requests_after(checkpoint)
+                try:
+                    inference = task_inference_request(
+                        requests,
+                        agent,
+                        routes[0].payload["task"]["prompt"],
+                        after=routes[0].sequence,
+                    )
+                    served_inference_request(recorder, requests, inference, agent)
+                except (AssertionError, LookupError):
+                    return False
+                return True
+
             with Terminal(session, f"unnamed-policy-{agent}", [agent]) as tui:
                 tui.boot(timeout=150)
                 tui.submit(prompt)
                 tui.wait_until(spawn_route, "the unnamed subagent's routing decision", timeout=300)
                 if agent == CLAUDE:
+                    tui.wait_for(
+                        lambda text: (
+                            child_inference_served() and "waiting for it to report back" not in text
+                        ),
+                        "the routed child to report back",
+                        timeout=300,
+                    )
                     tui.wait_for_background_tasks()
+                else:
+                    tui.wait_until(
+                        child_inference_served,
+                        "the routed child's inference",
+                        timeout=300,
+                    )
                 tui.exit_normally()
 
             routes = spawn_route()
