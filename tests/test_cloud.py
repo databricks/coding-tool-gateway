@@ -5,6 +5,7 @@ argv handling. Assertions check what the user or the Sandbox would observe, not 
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -12,6 +13,8 @@ import shlex
 import signal
 import subprocess
 import sys
+from importlib import metadata
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -19,7 +22,7 @@ import pytest
 from rich.panel import Panel
 from typer.testing import CliRunner
 
-from ucode import cloud, cloud_compat, cloud_probe, cloud_remote, ui
+from ucode import cloud, cloud_compat, cloud_probe, cloud_remote, cloud_version, ui
 from ucode import managed_config as managed_config_mod
 from ucode.constants import UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.managed_files import OS
@@ -119,6 +122,16 @@ class FakeCloud:
         self.session_wait_raises: BaseException | None = None
         self.session_terminated = False
         self.state: dict = {}
+        # The ug that `ug cloud` installs under ~/.local/bin, the install marker beside it, and
+        # what reached the Sandbox. The image's own ug is `probe` (or the legacy image).
+        self.managed: dict | None = None
+        self.marker: dict | None = None
+        self.remote_commands: list[str] = []
+        self.install_commands: list[str] = []
+        self.uploads: dict[str, bytes] = {}
+        self.install_error: str | None = None
+        self.installed_version: str | None = None  # Overrides what a successful install reports.
+        self.upload_corrupts = False
         # The workspace's listing for this machine's identity; None means no managed config.
         self.local_listing: list[dict] = []
 
@@ -138,6 +151,8 @@ class FakeCloud:
             "fetch_managed_coding_agent_configs",
             lambda *_a, **_kw: (list(self.local_listing), None),
         )
+        # The existing scenarios model the image's own ug; the managed-ug scenarios opt in.
+        monkeypatch.setenv(cloud_version.ENV_VAR, "image")
         monkeypatch.setattr(cloud, "SESSION_DIR", tmp_path / "sessions")
         monkeypatch.setattr(cloud, "load_state", lambda: self.state)
         monkeypatch.setattr(cloud.shutil, "which", lambda name: SSH if name == "ssh" else None)
@@ -181,6 +196,16 @@ class FakeCloud:
             return self._cli(args)
         assert args[0] == SSH, args
         command = args[-1]
+        self.remote_commands.append(command)
+        if "UG_VERSION=" in command:
+            return self._managed_state()
+        if "sha256sum -c" in command:
+            return self._upload(command, kwargs.get("stdin"))
+        if "uv tool install" in command:
+            return self._install(command)
+        if "ug-origin.json" in command and "printf" in command:
+            self.marker = json.loads(shlex.split(shlex.split(command)[2])[-3])
+            return _ok()
         if "cloud-probe" in command or "python3" in command and "credential_available" in command:
             return self._probe(command)
         if "ug configure" in command or "'configure'" in command or " configure " in command:
@@ -201,10 +226,57 @@ class FakeCloud:
             return _ok(returncode=self.child_returncode)
         return _ok()
 
+    def _managed_state(self):
+        if self.managed is None:
+            return _ok("UG_VERSION=\n")
+        marker = json.dumps(self.marker) if self.marker is not None else ""
+        return _ok(f"UG_VERSION={self.managed['version']}\n{marker}\n")
+
+    def _upload(self, command, stdin):
+        script = shlex.split(command)[2]
+        name = re.search(r'/ug-cloud"/(\S+\.whl)\.part', script)[1]
+        expected = re.search(r"printf '%s  %s\\n' ([0-9a-f]{64}) ", script)[1]
+        data = stdin.read() + (b"x" if self.upload_corrupts else b"")
+        if hashlib.sha256(data).hexdigest() != expected:
+            return _ok(returncode=1, stderr="sha256sum: WARNING: 1 computed checksum did NOT match")
+        self.uploads[name] = data
+        return _ok()
+
+    def _install(self, command):
+        script = shlex.split(command)[2]
+        self.install_commands.append(script)
+        self.marker = None  # The script removes the old marker before installing.
+        if self.install_error:
+            return _ok(returncode=1, stderr=self.install_error)
+        target = shlex.split(script.split("--reinstall-package unity-gateway ", 1)[1])[0]
+        if target.endswith(".whl"):
+            version = re.search(r"unity_gateway-(.+?)-py3", target)[1]
+        else:
+            ref = target.rsplit("@", 1)[1]
+            if re.fullmatch(r"v\d+\.\d+\.\d+", ref):
+                version = ref.removeprefix("v")
+            elif re.fullmatch(r"[0-9a-f]{40}", ref):
+                version = f"0.2.1+999.g{ref[:8]}"
+            else:
+                version = "0.2.1+999.gabcdef12"  # A branch or tag resolves to some commit.
+        version = self.installed_version or version
+        self.managed = {"version": version}
+        return _ok(f"{version}\n")
+
     def _probe(self, command):
         self.probe_commands.append(command)
         if self.on_probe:
             self.on_probe()
+        if self.managed is not None and 'export PATH="$HOME/.local/bin:$PATH"' in command:
+            # The managed ug is first on PATH, and it speaks the current probe protocol.
+            payload = dict(
+                self.probe,
+                protocol=2,
+                version=self.managed["version"],
+                executable="/home/sandbox-agent/.local/bin/ug",
+            )
+            payload["credential_available"] = not self.credentials_missing
+            return _ok(json.dumps(payload))
         if self.legacy_image and "cloud-probe" in command:
             return _ok(returncode=2, stderr="Error: No such command 'cloud-probe'.\n")
         if self.legacy_image:
@@ -1488,6 +1560,8 @@ def test_legacy_probe_reports_saved_workspace_and_tolerates_null(
     monkeypatch.setattr(sys, "argv", ["-c", *argv[3:]])
     exec(compile(argv[2], "<legacy-probe>", "exec"), {})
     payload = json.loads(capsys.readouterr().out)
+    # The version lets the launcher name the image's ug; it is the installed distribution's.
+    assert payload.pop("version") == metadata.version("unity-gateway")
     assert payload == {
         "credential_available": True,
         "configured": False,
@@ -2145,3 +2219,539 @@ def test_expired_sandbox_credential_warns_when_this_machine_applies_none(fake):
     assert result.exit_code == 0, result.output
     assert fake.child_commands
     assert "credential expired" in plain(result.output)
+
+
+# ug in the Sandbox: `--ug-version` chooses which ug the Sandbox runs, and the default installs
+# this machine's own build so the Sandbox can report and verify its coding agent config.
+
+OFFICIAL = "https://github.com/databricks/unity-gateway"
+HEAD = "4375018652331f5aa902b13bd8351c683afe4420"
+MANAGED_UG = "/home/sandbox-agent/.local/bin/ug"
+
+
+class FakeLocalUg:
+    """This machine's side of `--ug-version local`: installed metadata, git and `uv build`.
+
+    Installed metadata, git and uv are external to ug, so they are faked at that boundary: the
+    distribution lookup and the subprocess runner. Defaults describe a clean, pushed, editable
+    checkout.
+    """
+
+    def __init__(self, monkeypatch, tmp_path):
+        self.checkout = tmp_path / "checkout"
+        self.checkout.mkdir()
+        self.version = "0.2.1+577.g43750186"
+        self.direct_url: dict | None = {
+            "url": f"file://{self.checkout}",
+            "dir_info": {"editable": True},
+        }
+        self.head = HEAD
+        self.is_git = True
+        self.dirty = ""
+        self.remotes = {"origin": f"{OFFICIAL}.git"}
+        self.pushed_to = {"origin"}
+        self.build_returncode = 0
+        self.wheel_name = "unity_gateway-0.2.1+577.g43750186-py3-none-any.whl"
+        self.wheel_bytes = b"PK-fake-wheel-contents"
+        self.built_into: list[Path] = []
+        self.git_calls: list[list[str]] = []
+        self.build_calls: list[list[str]] = []
+
+        original = cloud_version.metadata.distribution
+        local = self
+
+        class Dist:
+            version = local.version
+
+            @staticmethod
+            def read_text(name):
+                if name == "direct_url.json" and local.direct_url is not None:
+                    return json.dumps(local.direct_url)
+                return None
+
+        def distribution(name):
+            if name == "unity-gateway":
+                return Dist()
+            if name == "ucode":
+                raise cloud_version.metadata.PackageNotFoundError(name)
+            return original(name)
+
+        monkeypatch.setattr(cloud_version.metadata, "distribution", distribution)
+        monkeypatch.setattr(cloud_version, "_source_checkout", lambda: None)
+        monkeypatch.setattr(cloud_version, "run", self.run)
+
+    def run(self, argv, **kwargs):
+        if argv[0] == "git":
+            args = argv[3:]  # git -C <path> ...
+            self.git_calls.append(args)
+            if not self.is_git:
+                return _ok(returncode=128, stderr="fatal: not a git repository")
+            if args[0] == "rev-parse":
+                return _ok(f"{self.head}\n")
+            if args[0] == "status":
+                return _ok(self.dirty)
+            if args[:2] == ["config", "--get-regexp"]:
+                return _ok("".join(f"remote.{n}.url {u}\n" for n, u in self.remotes.items()))
+            if args[:2] == ["branch", "-r"]:
+                remote = args[-1].removesuffix("/*")
+                return _ok(f"  {remote}/main\n" if remote in self.pushed_to else "")
+            raise AssertionError(f"unexpected git call: {argv}")
+        assert argv[:3] == ["uv", "build", "--wheel"], argv
+        self.build_calls.append(argv)
+        out_dir = Path(argv[argv.index("--out-dir") + 1])
+        self.built_into.append(out_dir)
+        if self.build_returncode:
+            return _ok(returncode=self.build_returncode, stderr="error: build backend failed")
+        (out_dir / self.wheel_name).write_bytes(self.wheel_bytes)
+        return _ok()
+
+
+@pytest.fixture
+def local_ug(fake, monkeypatch, tmp_path):
+    """The default `--ug-version local`, with this machine described by FakeLocalUg."""
+    monkeypatch.delenv(cloud_version.ENV_VAR)
+    return FakeLocalUg(monkeypatch, tmp_path)
+
+
+def headless(*args):
+    return invoke("--profile", "test", *args, "claude", "-p", "hi")
+
+
+def ug_line(result):
+    """The one `Sandbox ug ...` line the launcher prints."""
+    lines = [line for line in result.stderr.splitlines() if line.startswith("Sandbox ug ")]
+    assert len(lines) == 1, result.stderr
+    return lines[0]
+
+
+@pytest.mark.parametrize(
+    ("raw", "kind", "ref"),
+    [
+        (None, "local", None),
+        ("", "local", None),
+        ("local", "local", None),
+        ("image", "image", None),
+        ("0.2.1", "release", "v0.2.1"),
+        ("v0.2.1", "release", "v0.2.1"),
+        ("git:main", "git", "main"),
+        ("git:rohit.a/cloud-agents-cac", "git", "rohit.a/cloud-agents-cac"),
+        ("git:0.1.0+d227798", "git", "0.1.0+d227798"),
+        (f"git:{HEAD}", "git", HEAD),
+    ],
+)
+def test_ug_version_spec_values(raw, kind, ref):
+    spec = cloud_version.parse_spec(raw)
+    assert (spec.kind, spec.ref) == (kind, ref)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "git:",
+        "git:main; rm -rf /",
+        "git:$(id)",
+        "git:`id`",
+        "git:main'",
+        'git:main"',
+        "git:a b",
+        "git:a\nb",
+        "git:-rf",
+        "git:--upload-pack=x",
+        "git:a..b",
+        "git:/abs",
+        "git:main@evil",
+        "git:main#frag",
+        "git:ma|in",
+        "git:a&b",
+        "0.2",
+        "0.2.1; id",
+        "latest",
+        "pypi:unity-gateway",
+        "unity-gateway==0.0.0b0",
+    ],
+)
+def test_unsafe_or_unknown_ug_version_is_rejected(raw, fake):
+    with pytest.raises(cloud_version.VersionSpecError):
+        cloud_version.parse_spec(raw)
+    result = invoke("--profile", "test", "--ug-version", raw, "claude", "-p", "hi")
+    assert result.exit_code == 2, result.output
+    assert fake.created_names == [] and fake.remote_commands == []
+
+
+def test_unsafe_ug_version_in_the_environment_is_rejected_for_a_launch_only(fake, monkeypatch):
+    monkeypatch.setenv(cloud_version.ENV_VAR, "git:x;y")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 2 and fake.created_names == []
+    # A typo in the environment must not block commands that never install ug.
+    assert invoke("--profile", "test", "delete", "existing", "--yes").exit_code == 0
+    assert fake.exec_argv[:3] == ["databricks", "sandbox", "delete"]
+
+
+def test_ug_version_option_is_documented_in_help():
+    result = invoke("--help")
+    assert "--ug-version" in result.output
+    assert cloud_version.ENV_VAR in result.output
+
+
+def test_default_ug_version_is_local_and_installs_the_official_commit(
+    fake, local_ug, headless_launch
+):
+    """Scenario: ug was installed from the official repo (`ug upgrade`); no option is given.
+    Expected: the Sandbox installs that exact commit from GitHub, never a wheel and never PyPI."""
+    local_ug.direct_url = {
+        "url": OFFICIAL,
+        "vcs_info": {"vcs": "git", "commit_id": HEAD, "requested_revision": "main"},
+    }
+    result = headless()
+    assert result.exit_code == 0, result.output
+    (script,) = fake.install_commands
+    assert f"'unity-gateway @ git+{OFFICIAL}@{HEAD}'" in script
+    assert "pypi" not in script.lower() and "--index" not in script
+    assert local_ug.build_calls == [] and fake.uploads == {}
+    assert fake.marker["source"] == "git" and fake.marker["rev"] == HEAD
+    assert ug_line(result) == f"Sandbox ug 0.2.1+999.g{HEAD[:8]} (installed to match your local ug)"
+
+
+@pytest.fixture
+def headless_launch(monkeypatch):
+    interactive(monkeypatch, False)
+
+
+def test_clean_pushed_checkout_installs_its_commit_from_github(fake, local_ug, headless_launch):
+    result = headless()
+    assert result.exit_code == 0, result.output
+    (script,) = fake.install_commands
+    assert f"'unity-gateway @ git+{OFFICIAL}@{HEAD}'" in script
+    assert local_ug.build_calls == [] and fake.uploads == {}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda local: setattr(local, "dirty", " M src/ucode/cloud.py\n"),
+        lambda local: setattr(local, "dirty", "?? src/ucode/new_module.py\n"),
+        lambda local: setattr(local, "pushed_to", set()),
+        lambda local: setattr(local, "remotes", {"origin": "https://github.com/someone/fork.git"}),
+    ],
+    ids=["modified", "untracked-source", "unpushed", "origin-is-a-fork"],
+)
+def test_dirty_or_unpushed_checkout_installs_a_wheel_built_locally(
+    fake, local_ug, headless_launch, change
+):
+    """Scenario: the local checkout has changes GitHub does not have.
+    Expected: its wheel is built, streamed to the Sandbox under its real name, installed from
+    there, and the local build directory is gone afterwards."""
+    change(local_ug)
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert fake.uploads == {local_ug.wheel_name: local_ug.wheel_bytes}
+    (script,) = fake.install_commands
+    assert f'"$HOME/.cache/ug-cloud"/{local_ug.wheel_name}' in script
+    assert "git+" not in script
+    assert fake.marker == {
+        "version": "0.2.1+577.g43750186",
+        "source": "wheel",
+        "sha256": hashlib.sha256(local_ug.wheel_bytes).hexdigest(),
+    }
+    assert ug_line(result) == "Sandbox ug 0.2.1+577.g43750186 (installed to match your local ug)"
+    (build_dir,) = local_ug.built_into
+    assert not build_dir.exists()
+
+
+def test_failed_local_build_stops_before_any_sandbox(fake, local_ug, headless_launch):
+    local_ug.dirty = " M src/ucode/cloud.py\n"
+    local_ug.build_returncode = 1
+    result = headless()
+    assert result.exit_code == 1
+    assert "Could not build this machine's ug" in plain(result.stderr)
+    assert fake.created_names == [] and fake.remote_commands == []
+    assert not local_ug.built_into[0].exists()
+
+
+def test_wheel_install_of_a_file_that_still_exists_uses_that_file(
+    fake, local_ug, headless_launch, tmp_path
+):
+    wheel = tmp_path / local_ug.wheel_name
+    wheel.write_bytes(b"PK-installed-wheel")
+    local_ug.direct_url = {"url": f"file://{wheel}", "archive_info": {"hash": "sha256=x"}}
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert fake.uploads == {wheel.name: b"PK-installed-wheel"}
+    assert local_ug.build_calls == []
+
+
+@pytest.mark.parametrize(
+    "direct_url",
+    [
+        None,
+        {"url": "file:///gone/unity_gateway-0.2.1-py3-none-any.whl", "archive_info": {}},
+        {"url": "file:///gone/checkout", "dir_info": {"editable": True}},
+        {"url": "https://github.com/someone/fork", "vcs_info": {"vcs": "git", "commit_id": HEAD}},
+    ],
+    ids=["no-source-recorded", "deleted-wheel", "deleted-checkout", "foreign-git-source"],
+)
+def test_unidentifiable_local_ug_fails_with_guidance_before_any_sandbox(
+    fake, local_ug, headless_launch, direct_url
+):
+    """Scenario: nothing says which ug build this machine runs (for example a wheel installed from
+    a temp file that is gone). Expected: refuse, say how to fix it, and create nothing."""
+    local_ug.direct_url = direct_url
+    result = headless()
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "ug upgrade" in message and "--ug-version 0.2.1" in message
+    assert "git:<ref>" in message and "--ug-version image" in message
+    assert fake.created_names == [] and fake.remote_commands == []
+
+
+def test_non_editable_install_from_a_moved_on_checkout_is_not_guessed(
+    fake, local_ug, headless_launch
+):
+    local_ug.direct_url = {"url": f"file://{local_ug.checkout}", "dir_info": {}}
+    local_ug.head = "f" * 40
+    result = headless()
+    assert result.exit_code == 1
+    assert "built from commit 43750186" in plain(result.stderr)
+    assert fake.created_names == []
+
+
+@pytest.mark.parametrize(
+    ("spec", "needle", "line"),
+    [
+        ("0.2.1", "git+https://github.com/databricks/unity-gateway@v0.2.1", "installed 0.2.1"),
+        ("git:main", "git+https://github.com/databricks/unity-gateway@main", "installed git:main"),
+        (
+            "git:rohit.a/x+y",
+            "git+https://github.com/databricks/unity-gateway@rohit.a/x+y",
+            "installed git:rohit.a/x+y",
+        ),
+    ],
+)
+def test_explicit_release_or_git_ref_installs_it_without_inspecting_local_ug(
+    fake, headless_launch, spec, needle, line
+):
+    result = headless("--ug-version", spec)
+    assert result.exit_code == 0, result.output
+    (script,) = fake.install_commands
+    assert needle in script
+    assert ug_line(result).endswith(f"({line})")
+
+
+def test_option_beats_environment_and_environment_beats_default(fake, monkeypatch, headless_launch):
+    monkeypatch.setenv(cloud_version.ENV_VAR, "0.2.1")
+    assert headless("--ug-version", "image").exit_code == 0
+    assert fake.install_commands == []
+    assert headless().exit_code == 0
+    assert "@v0.2.1" in fake.install_commands[0]
+    assert headless("--ug-version", "git:main").exit_code == 0
+    assert "@main" in fake.install_commands[1]
+
+
+def test_matching_managed_ug_is_reused_without_installing(fake, headless_launch):
+    """Scenario: a reused Sandbox already has this release installed by an earlier launch.
+    Expected: one version check, no install, and the line says it already matched."""
+    first = headless("--id", "existing", "--ug-version", "0.2.1")
+    assert ug_line(first).endswith("(installed 0.2.1)")
+    second = headless("--id", "existing", "--ug-version", "0.2.1")
+    assert second.exit_code == 0, second.output
+    assert len(fake.install_commands) == 1
+    assert ug_line(second) == "Sandbox ug 0.2.1 (already matched)"
+
+
+def test_different_release_or_unmarked_ug_is_reinstalled(fake, headless_launch):
+    headless("--id", "existing", "--ug-version", "0.2.1")
+    headless("--id", "existing", "--ug-version", "0.2.0")
+    assert len(fake.install_commands) == 2
+    # A managed ug nobody recorded cannot be trusted to be the requested build.
+    fake.marker = None
+    headless("--id", "existing", "--ug-version", "0.2.0")
+    assert len(fake.install_commands) == 3
+
+
+def test_marker_for_another_commit_does_not_count_as_a_match(fake, local_ug, headless_launch):
+    headless("--id", "existing")
+    local_ug.head = "a" * 40
+    result = headless("--id", "existing")
+    assert len(fake.install_commands) == 2
+    assert f"@{'a' * 40}" in fake.install_commands[1]
+    assert ug_line(result).endswith("(installed to match your local ug)")
+
+
+def test_branch_refs_are_always_reinstalled_because_they_move(fake, headless_launch):
+    headless("--id", "existing", "--ug-version", "git:main")
+    headless("--id", "existing", "--ug-version", "git:main")
+    assert len(fake.install_commands) == 2
+
+
+def test_local_wheel_is_reused_only_for_identical_contents(fake, local_ug, headless_launch):
+    local_ug.dirty = " M src/ucode/cloud.py\n"
+    headless("--id", "existing")
+    result = headless("--id", "existing")
+    assert len(fake.install_commands) == 1
+    assert ug_line(result) == "Sandbox ug 0.2.1+577.g43750186 (already matched)"
+    local_ug.wheel_bytes = b"PK-different-contents"
+    headless("--id", "existing")
+    assert len(fake.install_commands) == 2
+
+
+def test_ug_that_reports_another_version_after_install_fails_closed(fake, headless_launch):
+    """Scenario: the install succeeds but the Sandbox's ug reports a different version.
+    Expected: no agent starts, no marker is left behind, and the Sandbox this run created is gone."""
+    fake.installed_version = "0.1.0+d227798"
+    result = headless("--ug-version", "0.2.1")
+    assert result.exit_code == 1
+    assert "reports version 0.1.0+d227798" in plain(result.stderr)
+    assert fake.child_commands == [] and fake.marker is None
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_install_failure_deletes_a_sandbox_this_run_created_and_names_github(fake, headless_launch):
+    fake.install_error = (
+        "error: Failed to fetch: https://github.com/databricks/unity-gateway\n"
+        "  Could not resolve host: github.com"
+    )
+    result = headless("--ug-version", "git:main")
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "Could not install ug (git main)" in message
+    assert "could not reach github.com" in message and "--ug-version image" in message
+    assert fake.deleted == ["test-sbx"] and fake.child_commands == []
+
+
+def test_install_failure_keeps_a_sandbox_selected_with_id(fake, headless_launch):
+    fake.install_error = "error: no matching distribution"
+    result = headless("--id", "existing", "--ug-version", "0.2.1")
+    assert result.exit_code == 1
+    assert fake.deleted == [] and "Sandbox retained: existing" in result.stderr
+    assert "could not reach github.com" not in plain(result.stderr)
+
+
+def test_install_that_times_out_names_its_source(fake, headless_launch, monkeypatch):
+    original = fake.run
+
+    def run(args, **kwargs):
+        if args[0] == SSH and "uv tool install" in args[-1]:
+            raise subprocess.TimeoutExpired(args, 300)
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(cloud, "run", run)
+    result = headless("--ug-version", "0.2.1")
+    assert result.exit_code == 1
+    assert (
+        "(release 0.2.1)" in plain(result.stderr) and "timed out after 300 seconds" in result.stderr
+    )
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_wheel_corrupted_in_transit_is_not_installed(fake, local_ug, headless_launch):
+    local_ug.dirty = " M src/ucode/cloud.py\n"
+    fake.upload_corrupts = True
+    result = headless()
+    assert result.exit_code == 1
+    assert fake.install_commands == [] and fake.managed is None
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_every_remote_ug_command_uses_the_managed_ug(fake, headless_launch):
+    """Scenario: the Sandbox is unconfigured, so the launch probes, configures, re-probes and
+    launches. Expected: each of those resolves ug to ~/.local/bin, never to the image's copy."""
+    fake.probe = dict(MODERN_PAYLOAD, configured=False, workspace=None, profile=None)
+    fake.probe_after_configure = dict(MODERN_PAYLOAD)
+    result = headless("--ug-version", "0.2.1")
+    assert result.exit_code == 0, result.output
+    prefix = 'export PATH="$HOME/.local/bin:$PATH"; '
+    assert len(fake.probe_commands) == 2 and len(fake.configure_commands) == 1
+    for command in [*fake.probe_commands, *fake.configure_commands, *fake.child_commands]:
+        assert prefix in shlex.split(command)[2]
+    assert MANAGED_UG in remote_argv(fake.child_commands[0])
+
+
+def test_launch_through_an_image_ug_that_shadows_the_managed_one_is_refused(
+    fake, headless_launch, monkeypatch
+):
+    monkeypatch.setattr(
+        fake,
+        "_probe",
+        lambda command: _ok(
+            json.dumps(dict(fake.probe, executable="/usr/local/bin/ug", protocol=2))
+        ),
+    )
+    result = headless("--ug-version", "0.2.1")
+    assert result.exit_code == 1
+    assert "still resolves ug to the image's copy" in plain(result.stderr)
+    assert fake.child_commands == [] and fake.deleted == ["test-sbx"]
+
+
+def test_image_keeps_the_image_ug_and_current_behaviour(fake, headless_launch):
+    result = headless("--ug-version", "image")
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands == [] and fake.uploads == {}
+    assert ug_line(result) == "Sandbox ug 0.2.1 (from image)"
+    command = fake.child_commands[0]
+    assert ".local/bin" not in command and "/usr/local/bin/ug" in command
+    assert all(".local/bin" not in c for c in fake.probe_commands)
+
+
+def test_image_with_a_legacy_ug_refuses_a_local_config_and_points_at_local(fake, headless_launch):
+    """Scenario: the user's report. A legacy image ug cannot report config; this machine has one.
+    Expected: the same refusal as before, now naming the option that fixes it."""
+    fake.legacy_image = True
+    fake.local_listing = [coding_agent_config()]
+    result = headless("--ug-version", "image")
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "this Sandbox image's ug cannot report its config" in message
+    assert "--ug-version local" in message
+    assert fake.child_commands == [] and fake.install_commands == []
+    assert ug_line(result).startswith("Sandbox ug ") and ug_line(result).endswith("(from image)")
+
+
+def test_default_local_makes_a_legacy_image_launch_and_match_the_config(
+    fake, local_ug, headless_launch
+):
+    """Scenario: the legacy image of the user's report, this machine applying a workspace config.
+    Expected: ug installs this machine's build, the Sandbox then reports and matches the config
+    receipt, and the agent launches through the installed ug."""
+    raw = coding_agent_config()
+    fake.local_listing = [raw]
+    fake.legacy_image = True
+    fake.probe = dict(MODERN_PAYLOAD, cac=receipt_for(raw))
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert "predates ug cloud-probe" not in result.output
+    assert "matches local" in plain(result.stderr)
+    assert ug_line(result).endswith("(installed to match your local ug)")
+    assert MANAGED_UG in remote_argv(fake.child_commands[0])
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_the_ug_line_goes_to_stderr_and_headless_stdout_stays_clean(
+    fake, local_ug, monkeypatch, capsys
+):
+    """Drives launch() directly so stdout and stderr are separate streams."""
+    interactive(monkeypatch, False)
+    cloud.launch(
+        SimpleNamespace(obj=(None, "test", None, "/tmp/project"), args=["-p", "hi"]), "claude"
+    )
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "Sandbox ug " in err and "(installed to match your local ug)" in err
+    assert fake.install_commands
+
+
+def test_resume_keeps_the_ug_version_choice(fake, monkeypatch):
+    interactive(monkeypatch)
+    _save_claude_pointer(fake)
+    result = invoke(
+        "--profile",
+        "test",
+        "--directory",
+        "/tmp/project",
+        "--ug-version",
+        "0.2.1",
+        "resume",
+        "claude",
+    )
+    assert result.exit_code == 0, result.output
+    assert "@v0.2.1" in fake.install_commands[0]
+    assert ug_line(result) == "Sandbox ug 0.2.1 (installed 0.2.1)"
