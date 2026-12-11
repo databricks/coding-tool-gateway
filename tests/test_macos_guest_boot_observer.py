@@ -6,7 +6,9 @@ import time
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
-GuestBootObserver = runpy.run_path(str(SCRIPTS / "guest_boot.py"))["GuestBootObserver"]
+GUEST_BOOT = runpy.run_path(str(SCRIPTS / "guest_boot.py"))
+GuestBootObserver = GUEST_BOOT["GuestBootObserver"]
+TIMELINE_LIMIT = GUEST_BOOT["TIMELINE_LIMIT"]
 
 
 def test_guest_boot_observer_retains_only_new_milestones_after_log_removal(tmp_path):
@@ -61,6 +63,64 @@ def test_guest_boot_observer_handles_split_markers_and_log_rotation(tmp_path):
     log.write_bytes(b"[KERNEL] Kernel panic\n".ljust(previous_size + 1, b" "))
     observer.observe()
     assert set(observer.events) == {"kernel_output", "init_started", "kernel_panic"}
+    assert not json.loads(output.read_text()).get("lostUnreadData")
+
+
+def test_guest_boot_timeline_retains_repeated_milestones_without_private_text(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "inference-file")
+    log.write_bytes(b"[coworkd] starting coworkd private-token\nNET: Registered PF_VSOCK ")
+    observer.observe()
+    with log.open("ab") as stream:
+        stream.write(b"protocol family private-prompt\n[coworkd] starting coworkd\n")
+    observer.observe()
+    observer.observe()
+    log.unlink()
+    observer.observe()
+
+    text = output.read_text()
+    result = json.loads(text)
+    assert [event["event"] for event in result["timeline"]] == [
+        "coworkd_started",
+        "vsock_registered",
+        "coworkd_started",
+    ]
+    assert all(event["observedAt"] for event in result["timeline"])
+    assert result["status"] == "removed"
+    assert "private" not in text
+
+
+def test_guest_boot_timeline_handles_marker_split_by_kernel_prefix(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "inference-file")
+    log.write_bytes(b"NET: Registered PF_VSOCK protocol famil[KER")
+    observer.observe()
+    with log.open("ab") as stream:
+        stream.write(b"NEL]y\n")
+    observer.observe()
+    assert [event["event"] for event in json.loads(output.read_text())["timeline"]] == [
+        "vsock_registered"
+    ]
+
+
+def test_guest_boot_timeline_is_bounded(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "inference-file")
+    marker = b"[coworkd] starting coworkd\n"
+    log.write_bytes(marker * TIMELINE_LIMIT)
+    observer.observe()
+    result = json.loads(output.read_text())
+    assert len(result["timeline"]) == TIMELINE_LIMIT
+    assert not result.get("timelineTruncated")
+    with log.open("ab") as stream:
+        stream.write(marker)
+    observer.observe()
+    result = json.loads(output.read_text())
+    assert len(result["timeline"]) == TIMELINE_LIMIT
+    assert result["timelineTruncated"] is True
 
 
 def test_guest_boot_observer_drains_output_larger_than_one_read(tmp_path):
@@ -84,6 +144,28 @@ def test_guest_boot_observer_reports_and_catches_up_bounded_backlog(tmp_path):
     observer.observe()
     assert json.loads(output.read_text())["behind"] is False
     assert "kernel_panic" in observer.events
+
+
+def test_guest_boot_observer_reports_unread_data_lost_on_log_replacement(tmp_path):
+    for mode in ("rotation", "truncation"):
+        root = tmp_path / mode
+        root.mkdir()
+        log = root / "coworkd.log"
+        output = root / "guest-boot.json"
+        observer = GuestBootObserver(log, output, "routing-off")
+        log.write_bytes(b"x" * (3 * 1024 * 1024))
+        observer.observe()
+        assert json.loads(output.read_text())["behind"] is True
+        if mode == "rotation":
+            log.rename(root / "coworkd.log.old")
+        log.write_bytes(b"[KERNEL] Kernel panic\n")
+        observer.observe()
+        result = json.loads(output.read_text())
+        assert result["lostUnreadData"] is True
+        assert result["behind"] is False
+        assert "kernel_panic" in result["events"]
+        observer.observe()
+        assert json.loads(output.read_text())["lostUnreadData"] is True
 
 
 def test_guest_boot_observer_recovers_a_failed_checkpoint_without_reading_stale_data(tmp_path):
@@ -176,7 +258,7 @@ log, output = map(Path, sys.argv[2:])
 observer = GuestBootObserver(log, output, "routing-off")
 def fail(capability):
     assert capability == "routing-off"
-    log.write_bytes(b"[KERNEL] Kernel panic\\n")
+    log.write_bytes(b"[KERNEL] Kernel panic private-token\\n[coworkd] starting coworkd\\n")
     raise RuntimeError("original probe failure")
 try:
     run_observed("routing-off", observer, fail)
@@ -194,4 +276,8 @@ else:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "kernel_panic" in json.loads(output.read_text())["events"]
+    text = output.read_text()
+    evidence = json.loads(text)
+    assert "kernel_panic" in evidence["events"]
+    assert [event["event"] for event in evidence["timeline"]] == ["kernel_panic", "coworkd_started"]
+    assert "private-token" not in text

@@ -131,6 +131,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_PROMPT_CACHING_1H",
         "ENABLE_SMART_ROUTER_AUTO_MODE",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR",
+        "ENABLE_SMART_ROUTING_EFFORT",
         "ENABLE_SMART_ROUTING_SAVINGS",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY",
         "ENABLE_SMART_ROUTING_V2",
@@ -142,10 +143,12 @@ def _isolate_product_selectors(monkeypatch, request):
         "OTEL_BLRP_SCHEDULE_DELAY",
         "OTEL_METRIC_EXPORT_INTERVAL",
         "OTEL_RESOURCE_ATTRIBUTES",
+        "ROUTER_POLICIES_VERSION",
         "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING",
         "SMART_ROUTER_CONFIG_VERSION",
         "SMART_ROUTER_NAME",
         "UCODE_AGENT_LABELS_DIR",
+        "UCODE_CLAUDE_ORCHESTRATOR_EPOCH",
         "UCODE_CLAUDE_PTY_DEBUG",
         "UCODE_CLAUDE_V2_SOCKET",
         "UCODE_CLAUDE_WEB_SEARCH_PROVIDER",
@@ -159,6 +162,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UCODE_SMART_ROUTER_PYTHON",
         "UCODE_WEB_SEARCH_MODEL",
         "UG_AUTO_UPGRADE_AGENT",
+        "UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS",
         "UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL",
         "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH",
         "UG_CODEX_CALLER_OWNS_APP_SERVER",
@@ -205,6 +209,8 @@ def _isolate_override_resolve(monkeypatch):
         lambda *args, **kwargs: (None, "HTTP 404 Not Found"),
     )
     monkeypatch.setattr(managed_config_mod, "_requested_target", None)
+    monkeypatch.setattr(managed_config_mod, "_requested_force_agent_config", False)
+    monkeypatch.delenv("UG_FORCE_AGENT_CONFIG", raising=False)
 
 
 @pytest.fixture(autouse=True)

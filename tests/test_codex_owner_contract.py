@@ -130,6 +130,69 @@ def test_claude_context_carries_the_workflow_without_the_codex_appendix(monkeypa
     assert FORWARDING_INSTRUCTION not in context
 
 
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_active_context_names_its_source_and_defers_to_caller_instructions(agent):
+    context = orchestrator.active_context(agent)
+    assert context is not None
+
+    # The notice names its source, its precedence rule, and its own agent's instruction
+    # surfaces — never the other agent's.
+    notice = context.split("Skill directory:", 1)[0]
+    assert "Unity Gateway" in notice
+    assert "take precedence" in notice
+    documents = "CLAUDE.md" if agent == AGENT_CLAUDE else "AGENTS.md"
+    other = "AGENTS.md" if agent == AGENT_CLAUDE else "CLAUDE.md"
+    assert documents in notice
+    assert other not in notice
+
+
+@pytest.mark.parametrize("answer_delivery", [False, True])
+@pytest.mark.parametrize("event", ["prompt", "compact", "resume"])
+def test_claude_context_fits_claude_codes_additional_context_limit(
+    monkeypatch, tmp_path, answer_delivery, event, record_property
+):
+    # Over the limit, Claude Code shows the model only a file pointer and a 2K preview.
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V1)
+    marker = (
+        orchestrator.session_env_path().parent / orchestrator.claude_answer_delivery.CAPABILITY_FILE
+    )
+    if answer_delivery:
+        marker.touch()
+    # Measure the complete delivered output, including its id, at a long install path.
+    deep = tmp_path / ("d" * 120) / "skills" / "smart-router-orchestrator"
+    # CI may restore a venv containing main's old bundled skill; measure this checkout.
+    shipped = Path(__file__).parents[1] / "skills" / skills.SMART_ROUTER_ORCHESTRATOR_SKILL
+    deep.mkdir(parents=True)
+    (deep / "SKILL.claude.md").write_text(
+        (shipped / "SKILL.claude.md").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: deep)
+    payload = (
+        _prompt_payload()
+        if event == "prompt"
+        else {"hook_event_name": "SessionStart", "source": event, "session_id": "s1"}
+    )
+    output = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
+    if event == "resume":
+        assert output is None
+        output = orchestrator.hook_output(_prompt_payload(), agent=AGENT_CLAUDE)
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    record_property("context_characters", len(context))
+    record_property("skill_directory_characters", len(str(deep)))
+    assert context.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert "## Integrate and verify" in context
+    assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    assert orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT - len(context) >= 200
+
+
+def test_claude_context_omits_the_skill_frontmatter(monkeypatch):
+    context = _context(monkeypatch, agent=AGENT_CLAUDE, version=config.SUBAGENT_ORCH_V1)
+
+    assert "argument-hint:" not in context
+    assert "# Smart Router Orchestrator" in context
+
+
 def test_bound_owner_contract_extracts_the_hash_bound_marked_form():
     contract = bound_owner_contract({"body": MARKER_SKILL, "sha256": _digest(MARKER_SKILL)})
 
@@ -178,3 +241,9 @@ def test_shipped_codex_skill_closes_only_running_children():
     normalized = " ".join(SHIPPED_SKILL.split())
     assert "Close only a child that is still running and must be stopped" in normalized
     assert "a child whose result has returned needs no close call" in normalized
+
+
+def test_codex_orchestrator_leaves_the_spawn_model_to_routing():
+    # A spawn that names a model is not routed, so the guidance must tell the leader to omit it.
+    normalized = " ".join(SHIPPED_SKILL.split())
+    assert "omit `model` on initial native `spawn_agent` calls" in normalized

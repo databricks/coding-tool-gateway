@@ -827,22 +827,22 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("launch_env", "expected_version"),
         [
-            ({}, smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL),
+            ({}, smart_routing_config.DEFAULT_ENABLED_VERSION),
             (
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
             ),
             (
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
             ),
             (
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
             ),
             (
                 {"SMART_ROUTER_CONFIG_VERSION": "unknown_version"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
             ),
             *(
                 ({"SMART_ROUTER_CONFIG_VERSION": version}, version)
@@ -1169,31 +1169,31 @@ class TestSubcommandRouting:
             (
                 [],
                 {},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (
@@ -1221,7 +1221,7 @@ class TestSubcommandRouting:
             (
                 ["--enable-smart-routing"],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (["--disable-smart-routing"], {}, None, set()),
@@ -3601,6 +3601,41 @@ class TestMcpSubcommands:
         assert result.exit_code == 0, result.output
         mock_add.assert_called_once_with(location=None, services={"system.ai.github"}, agents=None)
         mock_sync.assert_called_once_with()
+
+    @pytest.mark.parametrize(
+        ("operation", "message"),
+        [
+            ("remove", "Timed out removing MCP server 'exa'"),
+            ("add", "Timed out adding MCP server 'exa'"),
+        ],
+    )
+    def test_mcp_add_reports_agent_cli_timeout_without_traceback(
+        self, monkeypatch, operation, message
+    ):
+        from ucode.agents import claude as claude_agent
+
+        secret = "timeout-secret-sentinel"
+
+        def hang(args, **kwargs):
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        def register(**_):
+            if operation == "remove":
+                claude_agent.remove_claude_mcp_server("exa", "local")
+            else:
+                claude_agent.add_claude_mcp_server(
+                    "exa", {"command": "x", "env": {"API_KEY": secret}}
+                )
+
+        monkeypatch.setattr(claude_agent.subprocess, "run", hang)
+        monkeypatch.setattr(cli_mod, "add_mcp_command", register)
+        result = runner.invoke(app, ["mcp", "add", "--names", "system.ai.exa"])
+
+        assert result.exit_code == 1, result.output
+        assert message in " ".join(result.output.split())
+        assert not isinstance(result.exception, subprocess.TimeoutExpired)
+        assert "Traceback" not in result.output
+        assert secret not in result.output
 
     def test_mcp_remove_syncs_claude_cowork(self):
         with (
@@ -7533,6 +7568,164 @@ class TestConfigureAgentsSelection:
         assert installed == ["claude", "codex"]
         assert configured == ["claude", "codex"]
 
+    @pytest.mark.parametrize(
+        ("agent_args", "expected", "unavailable", "failing_tool"),
+        [
+            (["--agents", "codex,claude"], ["codex", "claude"], None, "codex"),
+            (["--agents", "claude,pi"], ["claude"], "Pi", None),
+            (["--agents", "pi"], [], "Pi", None),
+        ],
+        ids=["subset", "disabled", "no-overlap"],
+    )
+    def test_managed_config_respects_agent_selection(
+        self, monkeypatch, agent_args, expected, unavailable, failing_tool
+    ):
+        self._assert_managed_config_selection(
+            monkeypatch, agent_args, expected, unavailable, failing_tool=failing_tool
+        )
+
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    def test_managed_selection_without_enabled_agents_across_scopes(self, monkeypatch, scope):
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        self._assert_managed_config_selection(
+            monkeypatch,
+            ["--agents", "codex", *([scope] if scope else [])],
+            [],
+            "Codex",
+            enabled_agents=("claude", "copilot"),
+            refused="`ug configure --user` can't be used" if scope == "--user" else None,
+        )
+
+    def test_managed_global_filter_excludes_skipped_per_user_agents_from_summary(self, monkeypatch):
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        self._assert_managed_config_selection(
+            monkeypatch,
+            ["--global"],
+            ["claude", "codex"],
+            None,
+            enabled_agents=("claude", "codex", "copilot"),
+        )
+
+    @pytest.mark.parametrize(
+        "source_args",
+        [["--model-location", "main.models"], ["--provider", "main.default.anthropic"]],
+        ids=["model-location", "provider"],
+    )
+    def test_managed_selection_still_rejects_model_source_on_no_overlap(
+        self, monkeypatch, source_args
+    ):
+        self._assert_managed_config_selection(
+            monkeypatch,
+            ["--agents", "codex", *source_args],
+            [],
+            None,
+            enabled_agents=("claude",),
+            refused="the managed config controls the model source",
+        )
+
+    def _assert_managed_config_selection(
+        self,
+        monkeypatch,
+        agent_args,
+        expected,
+        unavailable,
+        *,
+        failing_tool=None,
+        enabled_agents=("claude", "codex", "copilot"),
+        refused=None,
+    ):
+        state = {**MINIMAL_STATE, "available_tools": []}
+        enabled = {name: {} for name in enabled_agents}
+        managed = {
+            "enabled_agents": enabled,
+            "mcp_servers": {"names": ["main.default.server"]},
+            "skills": {"names": ["main.default.skill"]},
+        }
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: state)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (managed, False))
+        monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda *a: True)
+        monkeypatch.setattr(cli_mod, "resolve_state", lambda _m, s, _t: dict(s))
+        monkeypatch.setattr(cli_mod, "records_for_scope", lambda *_a: [])
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "_sync_claude_cowork_plugin", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "ucode.agents.desktop.setup.configure_claude_desktop", lambda *a, **k: None
+        )
+        install = MagicMock(return_value=True)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", install)
+        expand = MagicMock(side_effect=lambda m, _s, _t: (m, {}))
+        monkeypatch.setattr(cli_mod, "_expand_managed_model_sources", expand)
+        configure = MagicMock(
+            side_effect=lambda s, tools, **_k: {
+                **s,
+                "available_tools": [*(s.get("available_tools") or []), *tools],
+                "last_configured_tools": [tool for tool in tools if tool != failing_tool],
+            }
+        )
+        monkeypatch.setattr(cli_mod, "configure_selected_tools", configure)
+        reconcile_mcp = MagicMock(return_value=[])
+        monkeypatch.setattr(cli_mod, "reconcile_managed_mcp_servers", reconcile_mcp)
+        reconcile_skills = MagicMock(return_value=([], []))
+        monkeypatch.setattr(cli_mod, "reconcile_managed_skills", reconcile_skills)
+        monkeypatch.setattr(
+            cli_mod, "prompt_for_tools", lambda *_a: pytest.fail("managed config must not prompt")
+        )
+
+        result = runner.invoke(
+            app, ["configure", "--workspace", "https://example.databricks.com", *agent_args]
+        )
+
+        output = " ".join(_strip_ansi(result.output).split())
+        if refused:
+            assert result.exit_code == 1, output
+            assert refused in output
+            reconcile_mcp.assert_not_called()
+            reconcile_skills.assert_not_called()
+            install.assert_not_called()
+            return
+        assert result.exit_code == 0, output
+        assert [call.args[0] for call in install.call_args_list] == list(expected)
+        assert [call.args[2] for call in expand.call_args_list] == list(expected)
+        assert [tool for call in configure.call_args_list for tool in call.args[1]] == list(
+            expected
+        )
+        assert set(managed["enabled_agents"]) == set(enabled_agents)
+        if unavailable:
+            assert (
+                "Skipping agent(s) not enabled by the workspace's published "
+                f"configuration: {unavailable}." in output
+            )
+        else:
+            assert "Skipping agent(s)" not in output
+        mcp_agents = set(enabled) & set(cli_mod.MCP_CLIENTS)
+        reconcile_mcp.assert_called_once_with(managed, mcp_agents)
+        if "--global" in agent_args:
+            reconcile_skills.assert_not_called()
+            assert "Skipped your workspace's skills" in output
+        else:
+            reconcile_skills.assert_called_once_with(managed)
+        if not expected:
+            assert "No coding agents selected — nothing to configure." in output
+            assert "Coding Agents:" not in output
+            return
+        assert "Coding Agents:" in output
+        for name in expected:
+            assert cli_mod._agent_label(name) in output
+        for name in set(enabled) - set(expected):
+            assert cli_mod._agent_label(name) not in output
+        if failing_tool:
+            configured_labels = ", ".join(
+                cli_mod._agent_label(name) for name in expected if name != failing_tool
+            )
+            assert f"Coding Agents: {configured_labels}" in output
+            assert f"Failed to configure: {cli_mod._agent_label(failing_tool)}" in output
+        else:
+            assert "Failed to configure:" not in output
+
     def test_managed_summary_separates_configured_and_failed_agents(self, capsys, monkeypatch):
         # An enabled agent that failed to configure is listed under "Failed to configure",
         # not as a configured coding agent.
@@ -10166,7 +10359,7 @@ def gateways():
 
 
 class TestConfigureSharedStateCachedGatewayVerification:
-    """A warm launch trusts a recent successful probe; every other path still probes."""
+    """Warm launches trust saved probes unless required discovery was skipped."""
 
     @pytest.fixture(autouse=True)
     def _databricks_auth(self, monkeypatch):
@@ -10239,7 +10432,12 @@ class TestConfigureSharedStateCachedGatewayVerification:
     def test_warm_codex_launch_makes_no_gateway_request(self, gateways):
         """Codex has no web-search listing, so its cold launch sends only the probe."""
         gateway = gateways()
-        real_save_state(self._saved(workspace=gateway.url, web_search_model=None))
+        real_save_state(
+            self._saved(
+                workspace=gateway.url,
+                web_search_model=None,
+            )
+        )
         kwargs = {
             "tools": ("codex",),
             "skip_model_discovery": True,
@@ -10258,11 +10456,17 @@ class TestConfigureSharedStateCachedGatewayVerification:
         gateway = gateways()
         real_save_state(self._saved(workspace=gateway.url, verified=self._record()))
 
-        state = self._configure(gateway.url, allow_cached_gateway_verification=True)
+        state = self._configure(
+            gateway.url,
+            allow_cached_gateway_verification=True,
+            claude_server_side_web_search=True,
+            require_web_search_model=False,
+        )
 
         assert len(gateway.requests) == 2
         assert len(gateway.probes()) == 1
         assert state["claude_models"] == {"opus": "system.ai.claude-opus-4-8"}
+        assert state["web_search_model"] == "system.ai.gpt-5"
         assert state["gateway_verified"]["profile"] == "DEFAULT"
 
     @pytest.mark.parametrize(
@@ -10382,6 +10586,57 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert len(gateway.requests) == 2
         assert state["web_search_model"] == "system.ai.gpt-5"
 
+    @pytest.mark.parametrize("initial_model", [None, "system.ai.gpt-5-mini"])
+    def test_full_discovery_saves_search_model_for_warm_launch(self, gateways, initial_model):
+        gateway = gateways()
+        gateway.queued["listing"] = [
+            (
+                200,
+                {
+                    "model_services": [
+                        {"name": "model-services/system.ai.claude-opus-4-8"},
+                        {"name": "model-services/system.ai.gpt-6-luna"},
+                    ]
+                },
+            )
+        ]
+        real_save_state(self._saved(workspace=gateway.url, web_search_model=initial_model))
+
+        configured = self._configure(gateway.url, allow_cached_gateway_verification=True)
+        assert configured["web_search_model"] == "system.ai.gpt-6-luna"
+        gateway.requests.clear()
+        warm = self._configure(
+            gateway.url, skip_model_discovery=True, allow_cached_gateway_verification=True
+        )
+        assert gateway.requests == []
+        assert warm["web_search_model"] == "system.ai.gpt-6-luna"
+
+    @pytest.mark.parametrize("listing", ["empty", "no-gpt", "failure"])
+    def test_full_discovery_without_search_model_preserves_saved(
+        self, gateways, monkeypatch, listing
+    ):
+        gateway = gateways()
+        models = (
+            [] if listing == "empty" else [{"name": "model-services/system.ai.claude-opus-4-8"}]
+        )
+        gateway.queued["listing"] = (
+            [(500, "unavailable")] * 4
+            if listing == "failure"
+            else [(200, {"model_services": models})]
+        )
+        real_get_json = db_mod._http_get_json
+
+        def get_json(url, token, **kwargs):
+            if "serving-endpoints:foundation-models" in url:
+                return {"endpoints": []}, None
+            return real_get_json(url, token, **kwargs)
+
+        monkeypatch.setattr(db_mod, "_http_get_json", get_json)
+        real_save_state(self._saved(workspace=gateway.url, web_search_model="system.ai.gpt-5-mini"))
+        state = self._configure(gateway.url, allow_cached_gateway_verification=True)
+        assert state["web_search_model"] == "system.ai.gpt-5-mini"
+        assert state_mod.load_state()["web_search_model"] == "system.ai.gpt-5-mini"
+
     @pytest.mark.parametrize(
         "probe_pages",
         [[(200, {})], [(200, {"next_page_token": "more"}), (500, "second page unavailable")]],
@@ -10440,33 +10695,105 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
 
 class TestWarmClaudeLaunchGatewayVerification:
-    """Two warm `ug claude` launches: the first probes and records, the second sends no request."""
+    """Warm Claude launches reuse saved gateway verification when search discovery is skipped."""
 
-    def test_second_claude_launch_makes_no_gateway_request(self, gateways, monkeypatch):
-        gateway = gateways()
+    @staticmethod
+    def _setup_launch(gateway, monkeypatch, **state):
         real_save_state(
             {
                 "workspace": gateway.url,
                 "profile": "DEFAULT",
                 "available_tools": ["claude"],
                 "claude_models": {"opus": "system.ai.claude-opus-4-8"},
-                "web_search_model": "system.ai.gpt-5",
+                **state,
             }
         )
         monkeypatch.setattr(cli_mod, "save_state", real_save_state)
-        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None, **kw: None)
-        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
-        monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *a, **k: None)
-        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *a, **k: (None, False))
-        monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *a, **k: None)
-        monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda tool: cli_mod.load_state())
-        monkeypatch.setattr(cli_mod, "configure_tool", lambda tool, state, *a, **k: state)
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "token")
+        monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (None, False))
+        monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda _tool: cli_mod.load_state())
         monkeypatch.setattr(
             cli_mod,
             "resolve_launch_model",
-            lambda tool, state, *a, **k: (state, "system.ai.claude-opus-4-8"),
+            lambda _tool, state, *_a, **_k: (state, "system.ai.claude-opus-4-8"),
         )
+        monkeypatch.setattr(cli_mod, "configure_tool", lambda _tool, state, *_a, **_k: state)
         monkeypatch.setattr(cli_mod, "launch_agent", MagicMock())
+
+    def test_server_side_search_caches_verification_without_saved_model(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+        self._setup_launch(gateway, monkeypatch, claude_server_side_web_search=True)
+        policy = tmp_path / "settings.json"
+        policy.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
+        managed = {
+            "enabled_agents": {
+                "claude": {"model_config": {"default_model": "system.ai.claude-opus-4-8"}}
+            }
+        }
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (managed, False))
+        monkeypatch.setattr(cli_mod, "get_provider_service", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
+
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        first = runner.invoke(app, ["claude"])
+        first_state = state_mod.load_state()
+
+        assert first.exit_code == 0, first.output
+        assert len(gateway.requests) == 1
+        probe = gateway.requests[0]
+        assert probe["path"] == _ModelServicesGateway.PATH
+        assert "parent" not in probe["query"]
+        assert "gateway_verified" in first_state
+        assert "web_search_model" not in first_state
+
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        gateway.requests.clear()
+        second = runner.invoke(app, ["claude"])
+        second_state = state_mod.load_state()
+
+        assert second.exit_code == 0, second.output
+        assert gateway.requests == []
+        assert second_state["gateway_verified"] == first_state["gateway_verified"]
+        assert "web_search_model" not in second_state
+
+    def test_relayed_launch_keeps_search_model_discovery(self, gateways, monkeypatch, tmp_path):
+        gateway = gateways()
+        self._setup_launch(gateway, monkeypatch, claude_server_side_web_search=True)
+        policy = tmp_path / "settings.json"
+        policy.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
+        monkeypatch.setattr(
+            cli_mod, "get_provider_service", lambda *_a, **_k: "main.default.provider"
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "resolve_provider_models",
+            lambda *_a, **_k: ({"sonnet": "system.ai.claude-opus-4-8"}, None, True),
+        )
+        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
+
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert len(gateway.probes()) == 1
+        assert len(gateway.requests) == 2
+        assert state_mod.load_state()["web_search_model"] == "system.ai.gpt-5"
+
+    def test_second_claude_launch_makes_no_gateway_request(self, gateways, monkeypatch):
+        gateway = gateways()
+        self._setup_launch(gateway, monkeypatch, web_search_model="system.ai.gpt-5")
 
         first = runner.invoke(app, ["claude"])
         assert first.exit_code == 0, first.output
@@ -10967,7 +11294,7 @@ class TestDeniedMachineWorkspaceSwitch:
         monkeypatch.setattr(
             mc_mod,
             "fetch_managed_coding_agent_configs",
-            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+            lambda *_a, **_kw: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
         )
 
         configure = MagicMock()
@@ -11000,7 +11327,7 @@ class TestDeniedMachineWorkspaceSwitch:
         monkeypatch.setattr(
             mc_mod,
             "fetch_managed_coding_agent_configs",
-            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+            lambda *_a, **_kw: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
         )
         monkeypatch.setattr(pub_mod, "sign_in", lambda *_a: "tok")
         monkeypatch.setattr(
@@ -11035,7 +11362,7 @@ class TestDeniedMachineWorkspaceSwitch:
         monkeypatch.setattr(
             mc_mod,
             "fetch_managed_coding_agent_configs",
-            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+            lambda *_a, **_kw: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
         )
         configure = MagicMock()
         monkeypatch.setattr(cli_mod, "configure_single_tool", configure)
@@ -12741,10 +13068,15 @@ class TestLaunchWithManagedFilePicker:
         ):
             yield
 
-    def test_launch_uses_the_picker_owners_models(self, monkeypatch):
+    @pytest.mark.parametrize("os_mode", ["default", "skip-os-settings", "user-scope"])
+    def test_launch_uses_the_picker_owners_models(self, monkeypatch, os_mode):
         monkeypatch.delenv("ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY", raising=False)
         discovered = {"opus": "system.ai.claude-opus-5-5", "fable": "system.ai.claude-fable-5-1"}
         with self._managed_file_picker(monkeypatch), _launch_policy_patches(None) as calls:
+            if os_mode == "skip-os-settings":
+                monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+            elif os_mode == "user-scope":
+                cli_mod.save_config_scope("user")
             calls["state"]["claude_models"] = dict(discovered)
             result = runner.invoke(app, ["claude"])
 
@@ -12759,6 +13091,58 @@ class TestLaunchWithManagedFilePicker:
         from ucode import state as state_mod
 
         assert state_mod._without_managed_overlay(launch_state)["claude_models"] == discovered
+
+    def test_warm_launch_with_skip_os_settings_makes_no_discovery_or_probe_requests(
+        self, tmp_path, monkeypatch
+    ):
+        from ucode.agents import claude
+
+        managed_path = tmp_path / "managed-settings.json"
+        managed_text = json.dumps(
+            {
+                "modelPicker": {"options": [{"model": "system.ai.claude-opus-5-5"}]},
+                "env": {
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-5-5[1m]",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "system.ai.claude-haiku-4-5",
+                },
+            }
+        )
+        managed_path.write_text(managed_text)
+        monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed_path)
+        install_profile_token_cli(monkeypatch, tmp_path, "DEFAULT")
+
+        with loopback_json_server(monkeypatch, {}) as (workspace, requests):
+            real_save_state(
+                {
+                    "workspace": workspace,
+                    "profile": "DEFAULT",
+                    "available_tools": ["claude"],
+                    "web_search_model": "system.ai.gpt-5",
+                    "gateway_verified": {
+                        "at": time.time() - 60,
+                        "profile": "DEFAULT",
+                        "auth": "cli",
+                        "custom_oauth": None,
+                        "version": cli_mod.ug_version(),
+                    },
+                }
+            )
+            managed_config_mod._save_user_cache(workspace, {}, outcome="none")
+            with (
+                patch("ucode.cli.ensure_bootstrap_dependencies"),
+                patch("ucode.agents.claude.add_claude_mcp_server"),
+                patch("ucode.agents.claude.remove_claude_mcp_server", return_value=False),
+                patch("ucode.cli.launch_agent"),
+            ):
+                result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert requests == []
+        assert managed_path.read_text() == managed_text
+        written_env = json.loads(claude.CLAUDE_SETTINGS_PATH.read_text())["env"]
+        assert written_env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "system.ai.claude-opus-5-5[1m]"
+        assert written_env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "system.ai.claude-haiku-4-5"
 
     @pytest.mark.parametrize(
         "args",
@@ -13546,3 +13930,138 @@ def test_claude_hook_routes_when_the_orchestrator_is_off():
     assert result.exit_code == 0, result.output
     assert result.output == ""
     token.assert_called_once()
+
+
+class TestForceAgentConfigCli:
+    def test_status_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_status():
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with patch("ucode.cli.status", side_effect=fake_status):
+            result = runner.invoke(app, ["status", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+
+    def test_claude_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[tuple[bool, str | None]] = []
+
+        def fake_launch(*args, **kwargs):
+            seen.append(
+                (mc_mod.force_agent_config_enabled(), os.environ.get("UG_FORCE_AGENT_CONFIG"))
+            )
+
+        with patch("ucode.cli._launch_tool", side_effect=fake_launch):
+            result = runner.invoke(app, ["claude", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [(True, "1")]
+        assert mc_mod.force_agent_config_enabled() is False
+        assert "UG_FORCE_AGENT_CONFIG" not in os.environ
+
+    def test_codex_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_launch(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with patch("ucode.cli._launch_tool", side_effect=fake_launch):
+            result = runner.invoke(app, ["codex", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+
+    def test_configure_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_configure(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with (
+            patch("ucode.cli.configure_workspace_command", side_effect=fake_configure),
+            patch("ucode.cli.save_requested_mdm_os"),
+            patch("ucode.cli.save_config_scope"),
+        ):
+            result = runner.invoke(app, ["configure", "--user", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+
+    @pytest.mark.parametrize("scope", [[], ["--global"], ["--user"]])
+    def test_configure_scopes_see_force_agent_config(self, scope):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def record(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with (
+            patch("ucode.cli.configure_workspace_command", side_effect=record),
+            patch("ucode.cli._configure_global_from_agent_config", side_effect=record),
+            patch("ucode.cli.save_requested_mdm_os"),
+            patch("ucode.cli.save_config_scope"),
+        ):
+            result = runner.invoke(app, ["configure", *scope, "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen and all(seen)
+        assert mc_mod.force_agent_config_enabled() is False
+
+    def test_configure_flag_applies_before_a_subcommand(self):
+        import ucode.managed_config as mc_mod
+        from ucode.cli import configure_app
+
+        seen: list[bool] = []
+
+        @configure_app.command("force-probe")
+        def force_probe():
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        try:
+            result = runner.invoke(app, ["configure", "--force-agent-config", "force-probe"])
+        finally:
+            configure_app.registered_commands.pop()
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+        assert "UG_FORCE_AGENT_CONFIG" not in os.environ
+
+    def test_flag_and_env_are_restored_when_launch_fails(self):
+        import ucode.managed_config as mc_mod
+
+        with patch("ucode.cli._launch_tool", side_effect=RuntimeError("boom")):
+            result = runner.invoke(app, ["claude", "--force-agent-config"])
+
+        assert result.exit_code != 0
+        assert mc_mod.force_agent_config_enabled() is False
+        assert "UG_FORCE_AGENT_CONFIG" not in os.environ
+
+    def test_bare_ug_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_default(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with patch("ucode.cli._launch_managed_default", side_effect=fake_default):
+            result = runner.invoke(app, ["--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False

@@ -3244,9 +3244,13 @@ def _managed_config_user_agent() -> str:
 @metrics.timed(
     metrics.CODING_AGENT_CONFIG_FETCH_DURATION_MS, reason_result=True, continued_with_fallback=True
 )
-def fetch_managed_coding_agent_configs(workspace: str, token: str) -> tuple[list[dict], str | None]:
+def fetch_managed_coding_agent_configs(
+    workspace: str, token: str, *, include_opt_in: bool = False
+) -> tuple[list[dict], str | None]:
     """List the workspace's managed CodingAgentConfig(s) via the Unity Gateway."""
     url = f"{workspace_origin(workspace)}{_CODING_AGENT_CONFIGS_API_PATH}"
+    if include_opt_in:
+        url = f"{url}?include_opt_in=true"
     payload, reason = _http_get_json(
         url, token, timeout=30, headers={"User-Agent": _managed_config_user_agent()}
     )
@@ -3271,6 +3275,7 @@ def resolve_managed_coding_agent_config(
     *,
     principal: str | None = None,
     groups: Sequence[str] | None = None,
+    include_opt_in: bool = False,
 ) -> tuple[dict | None, str | None]:
     """Resolve the CodingAgentConfig with overrides applied for a principal, groups, or the caller.
 
@@ -3281,10 +3286,15 @@ def resolve_managed_coding_agent_config(
     url = f"{workspace_origin(workspace)}{_CODING_AGENT_CONFIGS_API_PATH}:resolveCodingAgentConfig"
     target = (principal or "").strip()
     cleaned_groups = [g.strip() for g in groups or [] if g and g.strip()]
+    query_params: list[tuple[str, str]] = []
     if target:
-        url = f"{url}?{urlencode({'principal': target})}"
+        query_params.append(("principal", target))
     elif cleaned_groups:
-        url = f"{url}?{urlencode([('groups', g) for g in cleaned_groups])}"
+        query_params.extend(("groups", g) for g in cleaned_groups)
+    if include_opt_in:
+        query_params.append(("include_opt_in", "true"))
+    if query_params:
+        url = f"{url}?{urlencode(query_params)}"
     payload, reason = _http_get_json(
         url, token, timeout=30, headers={"User-Agent": _managed_config_user_agent()}
     )
@@ -3364,7 +3374,7 @@ _SYSTEM_AI_MODEL_PREFIX = "system.ai."
 
 
 def fetch_endpoint_rates(
-    workspace: str, token: str, model_services: list[str]
+    workspace: str, token: str, model_services: list[str], timeout: float = 30
 ) -> tuple[list[dict], str | None]:
     """Batch-fetch per-token rates for ``system.ai`` model services.
 
@@ -3377,7 +3387,7 @@ def fetch_endpoint_rates(
         return [], "no system.ai model services to price"
     query = urlencode([("databricks_hosted_model_services", name) for name in names])
     url = f"{workspace_origin(workspace)}{_ENDPOINT_RATES_API_PATH}?{query}"
-    payload, reason = _http_get_json(url, token, timeout=30)
+    payload, reason = _http_get_json(url, token, timeout=timeout)
     if reason is not None:
         return [], reason
     if not isinstance(payload, dict):
@@ -3502,15 +3512,12 @@ _MCP_SERVICE_NAME_PREFIX = "mcp-services/"
 
 def _mcp_service_full_name(service: dict, required_prefix: str | None) -> str | None:
     """Extract the full UC name from one mcp-service entry, or None if it
-    doesn't live under ``required_prefix`` or isn't ACTIVE."""
+    doesn't live under ``required_prefix``."""
     name = service.get("name")
     if not isinstance(name, str):
         return None
     name = name.strip().removeprefix(_MCP_SERVICE_NAME_PREFIX)
     if required_prefix is not None and not name.startswith(required_prefix):
-        return None
-    status = ((service.get("config") or {}).get("connection") or {}).get("status")
-    if status is not None and status != "ACTIVE":
         return None
     return name
 
@@ -3686,6 +3693,38 @@ def mcp_service_needs_connection_login(workspace: str, token: str, full_name: st
         return False
     kind = ((details.get("config") or {}).get("source_connection") or {}).get("securable_kind")
     return kind in OAUTH_U2M_CONNECTION_KINDS
+
+
+# PROVISIONING and UPDATING are transient, so only these states mean tool calls will fail.
+_BROKEN_MCP_CONNECTION_STATES = frozenset({"FAILED", "DEGRADED", "DELETING"})
+
+
+class McpConnectionCheck(NamedTuple):
+    """``problem`` describes a deleted or broken source connection; ``lookup_error`` is set when
+    the status couldn't be read. Both are ``None`` for a usable connection or none at all."""
+
+    problem: str | None
+    lookup_error: str | None
+
+
+def mcp_service_connection_problem(
+    workspace: str, token: str, full_name: str
+) -> McpConnectionCheck:
+    """Check an mcp-service's source connection via a per-service GET (the ``BASIC`` listing
+    omits it). A service without one (e.g. ``system.ai.web_search``) has no problem."""
+    details, reason = get_mcp_service(workspace, token, full_name)
+    if not isinstance(details, dict):
+        return McpConnectionCheck(None, reason or "unexpected MCP service response")
+    config = details.get("config")
+    source = config.get("source_connection") if isinstance(config, dict) else None
+    if not isinstance(source, dict):
+        return McpConnectionCheck(None, None)
+    if source.get("is_deleted"):
+        return McpConnectionCheck("its connection was deleted", None)
+    status = source.get("status")
+    if status in _BROKEN_MCP_CONNECTION_STATES:
+        return McpConnectionCheck(f"its connection is in state {status}", None)
+    return McpConnectionCheck(None, None)
 
 
 def build_skills_mcp_url(workspace: str, locations: list[str]) -> str:

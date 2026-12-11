@@ -221,10 +221,10 @@ def select_web_search_model(models: list[str]) -> str | None:
 
 
 def _resolve_web_search_model(state: dict) -> str | None:
-    """Use an explicit search override before selecting from discovered models."""
-    override = state.get("web_search_model")
-    if isinstance(override, str) and override.strip():
-        return override.strip()
+    """Use UG's saved search model before selecting from discovered models."""
+    saved_model = state.get("web_search_model")
+    if isinstance(saved_model, str) and saved_model.strip():
+        return saved_model.strip()
     codex_models = state.get("codex_models") or []
     if isinstance(codex_models, list):
         return select_web_search_model(codex_models)
@@ -412,11 +412,11 @@ def get_family_defaults(
     if managed_config or state.get("claude_static_models") or provider or parent_schema:
         return None
     path = _managed_settings_path()
-    if path is None or managed_settings_skipped():
+    if path is None:
         return None
     try:
         settings = read_native_settings(path)
-    except RuntimeError:
+    except (RuntimeError, ValueError):
         return None
     env = settings.get("env")
     if "modelPicker" not in settings or not isinstance(env, dict):
@@ -1088,6 +1088,11 @@ def add_claude_mcp_server(
             text=True,
             timeout=30,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out adding MCP server '{name}' via claude CLI. "
+            "Check that `claude` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add MCP server '{name}' via claude CLI: "
@@ -1134,6 +1139,11 @@ def add_claude_http_mcp_server(
             text=True,
             timeout=30,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out adding HTTP MCP server '{name}' via claude CLI. "
+            "Check that `claude` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add HTTP MCP server '{name}' via claude CLI: "
@@ -1156,6 +1166,11 @@ def remove_claude_mcp_server(name: str, scope: str) -> bool:
             timeout=30,
         )
         return True
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out removing MCP server '{name}' from {scope} scope via claude CLI. "
+            "Check that `claude` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
         output = f"{exc.stderr or ''}\n{exc.stdout or ''}"
         if _is_missing_mcp_server_output(output):
@@ -3048,7 +3063,7 @@ def native_settings_paths() -> tuple[Path, ...]:
     )
 
 
-def _use_server_side_web_search(state: dict) -> bool:
+def use_server_side_web_search(state: dict, *, warn: bool = True) -> bool:
     """Whether this launch swaps ug's search MCP for Claude's native WebSearch.
 
     A deny in a scope the launch can't override (managed, user, or project settings) would leave
@@ -3058,12 +3073,13 @@ def _use_server_side_web_search(state: dict) -> bool:
         return False
     for blocker in native_settings_paths():
         if _denies_web_search_or_unreadable(blocker):
-            print_warning(
-                f"Server-side web search is enabled, but {blocker} denies WebSearch (or can't be "
-                "read to confirm it does not) and a launch cannot override it, so this launch "
-                'keeps ug\'s web_search MCP. Remove "WebSearch" from its permissions.deny to use '
-                "server-side search (the managed file needs admin or sudo)."
-            )
+            if warn:
+                print_warning(
+                    f"Server-side web search is enabled, but {blocker} denies WebSearch (or can't be "
+                    "read to confirm it does not) and a launch cannot override it, so this launch "
+                    'keeps ug\'s web_search MCP. Remove "WebSearch" from its permissions.deny to use '
+                    "server-side search (the managed file needs admin or sudo)."
+                )
             return False
     return True
 
@@ -3572,7 +3588,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
         )
         return
-    server_side_search = _use_server_side_web_search(state)
+    server_side_search = use_server_side_web_search(state)
     launch_default_model = state.get("_claude_launch_default_model")
     if isinstance(launch_default_model, str) and launch_default_model:
         os.environ["ANTHROPIC_DEFAULT_MODEL"] = launch_default_model
