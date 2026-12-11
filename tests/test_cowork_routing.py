@@ -713,6 +713,40 @@ def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch)
     )
 
 
+@pytest.mark.parametrize("auth_helper", ["get_databricks_token", "ensure_pat_bearer"])
+def test_failed_on_authentication_leaves_routing_off(
+    configured, tmp_path, monkeypatch, auth_helper
+):
+    configured["use_pat"] = auth_helper == "ensure_pat_bearer"
+    path = tmp_path / "routing.json"
+    path.write_text(json.dumps(configured))
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    assert (
+        cowork_routing.run_hook({**control, "action": "off"}, path, WORKSPACE)["enabled"] is False
+    )
+    # Authentication is external; keep the hook and persisted controls real.
+    monkeypatch.setattr(cowork_routing, "ensure_pat_bearer", lambda *args: None)
+
+    def unavailable(*args):
+        raise RuntimeError("credentials unavailable")
+
+    with monkeypatch.context() as failed:
+        failed.setattr(cowork_routing, auth_helper, unavailable)
+        assert cowork_routing.run_hook({**control, "action": "on"}, path, WORKSPACE) == {}
+        status = cowork_routing.run_hook(control, path, WORKSPACE)
+        assert status["enabled"] is False
+        assert json.loads(Path(status["controls_path"]).read_text()) == {
+            cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"
+        }
+        failed.setattr(
+            cowork_routing,
+            auth_helper,
+            lambda *args: pytest.fail("Failed on must leave child routing disabled"),
+        )
+        assert cowork_routing.run_hook(spawn(), path, WORKSPACE) == {}
+    assert cowork_routing.run_hook({**control, "action": "on"}, path, WORKSPACE)["enabled"] is True
+
+
 def test_explicit_off_wins_during_on_validation(configured, monkeypatch):
     control = {"hook_event_name": "NativeControl", "session_id": "session"}
 

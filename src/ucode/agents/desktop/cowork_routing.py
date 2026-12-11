@@ -231,9 +231,14 @@ def _control_output(config: dict, payload: dict, controls_config: dict) -> dict:
             if validation is not None:
                 validation.unlink(missing_ok=True)
             config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1"})
-        if config["use_pat"]:
-            ensure_pat_bearer(config["profile"])
-        token = get_databricks_token(config["workspace"], config["profile"])
+        try:
+            if config["use_pat"]:
+                ensure_pat_bearer(config["profile"])
+            token = get_databricks_token(config["workspace"], config["profile"])
+        except Exception:
+            with session_controls_lock():
+                config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
+            raise
         if not _validated(config, payload, token, controls_config):
             with session_controls_lock():
                 config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
