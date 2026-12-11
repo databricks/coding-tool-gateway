@@ -162,6 +162,60 @@ def test_a_new_port_moves_the_url_and_keeps_the_secret(managed, monkeypatch):
     assert managed.services[-1] == ("ensure", "copilot-app-relay", True)
 
 
+def test_a_failed_port_move_puts_the_relay_back_where_the_url_points(managed, monkeypatch):
+    assert inference.configure(STATE, MPS) is None
+    first = copilot_app_relay.load_config()
+    monkeypatch.setenv(copilot_app_relay.PORT_ENV, "50123")
+
+    def denied(target, text):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(managed_files, "_privileged_replace", denied)
+
+    assert inference.configure(STATE, MPS) is not None
+
+    assert copilot_app_relay.load_config() == first
+    assert first is not None and managed.doc()[inference.URL_KEY] == first.inference_url
+    assert managed.services[-1] == ("ensure", "copilot-app-relay", True)
+    # The URL ug wrote for the old port is still ug's, so a later configure isn't refused.
+    monkeypatch.setattr(managed_files, "_privileged_replace", lambda t, text: t.write_text(text))
+    assert inference.configure(STATE, MPS) is None
+    assert managed.doc()[inference.URL_KEY].startswith("http://127.0.0.1:50123/")
+
+
+def test_a_saved_port_survives_a_configure_without_the_setting(managed, monkeypatch):
+    monkeypatch.setenv(copilot_app_relay.PORT_ENV, "50123")
+    assert inference.configure(STATE, MPS) is None
+    monkeypatch.delenv(copilot_app_relay.PORT_ENV)
+
+    assert inference.configure(STATE, MPS) is None
+
+    assert managed.doc()[inference.URL_KEY].startswith("http://127.0.0.1:50123/")
+
+
+def test_the_relay_gets_the_configuring_state_and_shell_settings(managed, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:8080")
+    state = {**STATE, "use_pat": True, "copilot_http_headers": {"X-Team": "data"}}
+
+    assert inference.configure(state, MPS) is None
+
+    config = copilot_app_relay.load_config()
+    assert config is not None
+    assert config.state == {"use_pat": True, "copilot_http_headers": {"X-Team": "data"}}
+    assert config.env["HTTPS_PROXY"] == "http://proxy.example.com:8080"
+    assert "PATH" not in config.env
+
+
+def test_status_warns_about_a_relay_from_an_earlier_ug(managed, monkeypatch):
+    assert inference.configure(STATE, MPS) is None
+    monkeypatch.setattr(copilot_app_relay, "probe", lambda config, **_: "stale")
+
+    status = inference.status(MPS)
+
+    assert status.active
+    assert any("earlier ug" in warning for warning in status.warnings)
+
+
 @pytest.mark.parametrize("scope", ["bare", "global", "user"])
 def test_configure_scopes(managed, monkeypatch, scope):
     if scope == "global":

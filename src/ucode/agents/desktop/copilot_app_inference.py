@@ -19,6 +19,7 @@ from pathlib import Path
 
 from ucode import copilot_app_relay, login_service
 from ucode.config_io import is_dry_run
+from ucode.constants import LOOPBACK_HOST
 from ucode.managed_files import (
     ManagedFileWriteUnavailable,
     copilot_managed_settings_path,
@@ -88,7 +89,12 @@ def managed_url() -> str | None:
 
 
 def _ours(url: object, config: copilot_app_relay.RelayConfig | None) -> bool:
-    return config is not None and url == config.inference_url
+    """Whether ``url`` is one ug wrote for ``config``'s relay, on any port."""
+    if config is None or not isinstance(url, str):
+        return False
+    prefix = f"http://{LOOPBACK_HOST}:"
+    port, _, secret = url.removeprefix(prefix).partition("/")
+    return url.startswith(prefix) and port.isdigit() and secret == config.secret
 
 
 def relay_argv(workspace: str) -> list[str]:
@@ -115,15 +121,15 @@ def configure(state: dict, provider: str) -> str | None:
             "it needs GitHub Copilot's machine-wide managed settings, which this run doesn't "
             "write (`--user`, UG_SKIP_OS_SETTINGS or a published configuration)"
         )
+    previous = copilot_app_relay.load_config()
     try:
         managed = _managed()
-        port = copilot_app_relay.configured_port()
+        port = copilot_app_relay.configured_port(previous)
     except RuntimeError as exc:
         return str(exc)
     if managed is None:
         return "this platform has no GitHub Copilot managed settings"
     path, doc = managed
-    previous = copilot_app_relay.load_config()
     current = doc.get(URL_KEY)
     if current is not None and not _ours(current, previous):
         return f"{path} already sets {URL_KEY} to another gateway, and ug leaves it"
@@ -132,8 +138,9 @@ def configure(state: dict, provider: str) -> str | None:
             f"{path} sets {AUTH_PROVIDER_KEY}, which would replace the GitHub token the relay "
             "needs, and ug leaves it"
         )
+    env = {name: value for name, value in login_service.service_env().items() if name != "PATH"}
     config = copilot_app_relay.new_config(
-        state["workspace"], state.get("profile"), provider, port, previous
+        state["workspace"], state.get("profile"), provider, port, previous, env, state
     )
     holder = copilot_app_relay.probe(config)
     if holder == "other":
@@ -151,6 +158,7 @@ def configure(state: dict, provider: str) -> str | None:
     except (OSError, RuntimeError, ValueError) as exc:
         return f"ug couldn't start {_SERVICE_DESCRIPTION}: {exc}"
     if (up := copilot_app_relay.wait_until_up(config)) != "ours":
+        _restore(previous, config, current)
         return (
             f"{_SERVICE_DESCRIPTION} didn't answer on 127.0.0.1:{port}"
             + (" (another program holds the port)" if up == "other" else "")
@@ -169,12 +177,33 @@ def configure(state: dict, provider: str) -> str | None:
             quiet=True,
         )
     except (ManagedFileWriteUnavailable, RuntimeError) as exc:
+        _restore(previous, config, current)
         print_note(
             f'To finish, an administrator sets "{URL_KEY}": "{config.inference_url}" in {path} '
             "(or delivers it through device management)."
         )
         return f"ug couldn't update {path}: {exc}"
     return None
+
+
+def _restore(
+    previous: copilot_app_relay.RelayConfig | None,
+    config: copilot_app_relay.RelayConfig,
+    current: object,
+) -> None:
+    """Put the relay back on the port the managed URL still names, after a port move failed."""
+    if previous is None or previous.port == config.port or current != previous.inference_url:
+        return
+    try:
+        copilot_app_relay.save_config(previous)
+        login_service.ensure(
+            copilot_app_relay.SERVICE,
+            login_service.ug_argv(relay_argv(previous.workspace)),
+            restart=True,
+        )
+    except (OSError, RuntimeError, ValueError):
+        return
+    copilot_app_relay.wait_until_up(previous)
 
 
 def remove() -> str:
@@ -207,6 +236,12 @@ def remove() -> str:
     copilot_app_relay.config_path().unlink(missing_ok=True)
     copilot_app_relay.status_path().unlink(missing_ok=True)
     return "removed"
+
+
+def set_up_for(provider: str) -> bool:
+    """Whether ug's relay is configured for ``provider``."""
+    config = copilot_app_relay.load_config()
+    return config is not None and config.provider_service == provider
 
 
 def set_up() -> bool:
@@ -242,6 +277,8 @@ def status(provider: str) -> InferenceStatus:
             )
             + f". {rerun}"
         )
+    elif holder == "stale":
+        warnings.append(f"{_SERVICE_DESCRIPTION} runs an earlier ug. {rerun}")
     elif holder == "other":
         warnings.append(
             f"Another program holds 127.0.0.1:{config.port}, the port of {_SERVICE_DESCRIPTION}. "
@@ -253,5 +290,7 @@ def status(provider: str) -> InferenceStatus:
     else:
         notes.append("Last relayed turn: none yet")
     return InferenceStatus(
-        url == config.inference_url and holder == "ours", tuple(warnings), tuple(notes)
+        url == config.inference_url and holder in ("ours", "stale"),
+        tuple(warnings),
+        tuple(notes),
     )

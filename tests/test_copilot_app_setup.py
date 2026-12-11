@@ -345,6 +345,25 @@ class TestSeatRelayProvider:
         assert "installed ug's plugin, but the app can't use it yet" in out
         assert "aren't routed through copilot-seats: it needs sudo." in out
 
+    def test_the_inference_url_stays_once_set_up_when_the_runtime_is_unknown(self, monkeypatch):
+        configured = []
+        monkeypatch.setattr(copilot_app_inference, "set_up_for", lambda provider: True)
+        monkeypatch.setattr(
+            copilot_app_inference,
+            "configure",
+            lambda state, provider: configured.append(provider),
+        )
+        monkeypatch.setattr(
+            copilot_app_inference,
+            "remove",
+            lambda: pytest.fail("an unknown runtime version must not drop the managed URL"),
+        )
+
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        assert configured == ["copilot-seats"]
+        assert plugin.seat_relay_provider() is None
+
     def test_an_older_app_keeps_the_plugins_redirect(self, monkeypatch):
         monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.118-0")
         monkeypatch.setattr(

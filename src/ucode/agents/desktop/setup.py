@@ -17,7 +17,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterable
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ucode.agents.copilot import (
@@ -772,24 +772,24 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
     desired = copilot_app.desired_providers(
         state["workspace"], catalog, provider_service=None if relayed else provider
     )
-    runtime = copilot_app_plugin.runtime_state()
-    # The managed copilotInferenceUrl replaces the plugin's redirect, which these runtimes refuse.
-    inference = relayed and _copilot_app_refuses_redirect(runtime)
-    inference_problem = None
-    if inference:
-        assert provider is not None
-        inference_problem = copilot_app_inference.configure(state, provider)
-    else:
-        _remove_copilot_app_inference()
     try:
         plugin_config = copilot_app_plugin_config(
-            state,
-            desired,
-            seat_relay=provider if relayed and (not inference or inference_problem) else None,
+            state, desired, seat_relay=provider if relayed else None
         )
     except RuntimeError as exc:
         print_warning(f"Skipped the GitHub Copilot app: {exc}")
         return
+    runtime = copilot_app_plugin.runtime_state()
+    # The managed copilotInferenceUrl replaces the plugin's redirect, which these runtimes refuse.
+    inference = relayed and _copilot_app_uses_inference_url(runtime, provider)
+    inference_problem = None
+    if inference:
+        assert provider is not None
+        inference_problem = copilot_app_inference.configure(state, provider)
+        if inference_problem is None:
+            plugin_config = replace(plugin_config, seat_relay=None)
+    else:
+        _remove_copilot_app_inference()
     try:
         copilot_app_plugin.install(plugin_config)
     except copilot_app_plugin.SettingsError as exc:
@@ -797,11 +797,13 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
             f"Skipped the GitHub Copilot app: {exc}, and ug doesn't rewrite a settings file it "
             "can't read. Fix it, then run `ug configure --agents copilot` again."
         )
-        return
+        if not inference:
+            return
     # ug's file writers raise RuntimeError for a failed write.
     except (OSError, RuntimeError) as exc:
         print_warning(f"Could not install ug's plugin in the GitHub Copilot app: {exc}")
-        return
+        if not inference:
+            return
     from ucode.databricks import databricks_cli_path
     from ucode.state import record_databricks_cli
 
@@ -865,6 +867,17 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
             f"To start new chats on {name}, pick it in the GitHub Copilot app; Settings -> "
             "Sessions -> Default model makes it stick."
         )
+
+
+def _copilot_app_uses_inference_url(
+    runtime: copilot_app_plugin.RuntimeState | None, provider: str | None
+) -> bool:
+    """Whether the app's GitHub Copilot models go through ``provider`` by the managed
+    ``copilotInferenceUrl``. Once set up, it stays: with no redirect to refuse, the runtime's record
+    no longer says it refuses one."""
+    return _copilot_app_refuses_redirect(runtime) or bool(
+        provider and copilot_app_inference.set_up_for(provider)
+    )
 
 
 def _copilot_app_refuses_redirect(runtime: copilot_app_plugin.RuntimeState | None) -> bool:
@@ -1098,7 +1111,7 @@ def copilot_app_status(
     version = copilot_app_version()
     try:
         if provider and _uses_seat_relay(state, provider):
-            if _copilot_app_refuses_redirect(runtime):
+            if _copilot_app_uses_inference_url(runtime, provider):
                 inference = copilot_app_inference.status(provider)
                 registration = (
                     f"through {provider} (copilotInferenceUrl)"

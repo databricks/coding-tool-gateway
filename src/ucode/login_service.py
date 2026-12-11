@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import plistlib
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from subprocess import CalledProcessError, list2cmdline
@@ -19,6 +20,23 @@ from ucode.managed_files import OS, current_os
 from ucode.os_compatibility import subprocess_cross_os
 
 MARKER = "# Managed by unity-gateway; do not edit."
+
+
+# Settings a service started by the OS doesn't inherit from the configuring shell.
+SERVICE_ENV = (
+    "DATABRICKS_CONFIG_FILE",
+    "DATABRICKS_AUTH_STORAGE",
+    CUSTOM_OAUTH_CLI_ENV_VAR,
+    *(
+        name
+        for proxy in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY")
+        for name in (proxy, proxy.lower())
+    ),
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "UG_TLS_TRUST_STORE",
+)
 
 
 @dataclass(frozen=True)
@@ -59,14 +77,9 @@ def ug_argv(subcommand: list[str]) -> list[str]:
 
 
 def service_env() -> dict[str, str]:
-    """The configuring shell's settings that the service's Databricks token needs after login."""
+    """The configuring shell's settings that the service needs after login."""
     env = {}
-    for name in (
-        "PATH",
-        "DATABRICKS_CONFIG_FILE",
-        "DATABRICKS_AUTH_STORAGE",
-        CUSTOM_OAUTH_CLI_ENV_VAR,
-    ):
+    for name in ("PATH", *SERVICE_ENV):
         value = os.environ.get(name)
         if name == "DATABRICKS_CONFIG_FILE" and value:
             value = str(Path(value).expanduser().absolute())
@@ -92,6 +105,12 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-16" if current_os() is OS.WINDOWS else "utf-8")
 
 
+def _write_private(path: Path, text: str) -> None:
+    write_text_file(path, text)
+    # A proxy setting in the environment may carry credentials.
+    path.chmod(0o600)
+
+
 def installed(service: LoginService) -> bool:
     path = service_path(service)
     try:
@@ -113,6 +132,10 @@ def _systemd_quote(value: str, *, exec_start: bool = False) -> str:
 def _unit_text(argv: list[str], env: dict[str, str]) -> str:
     lines = [
         MARKER,
+        "[Unit]",
+        # Keep restarting however often it fails; the app's built-in turns need it.
+        "StartLimitIntervalSec=0",
+        "",
         "[Service]",
         # systemd expands `$` in ExecStart arguments but never in the executable path.
         "ExecStart="
@@ -170,6 +193,13 @@ def _task_text(argv: list[str]) -> str:
 """
 
 
+def _wait_unloaded(target: str, timeout: float = 5.0) -> None:
+    # bootout returns before launchd has torn the agent down, and a bootstrap before then fails.
+    deadline = time.monotonic() + timeout
+    while _run(["launchctl", "print", target], check=False) and time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
 def ensure(service: LoginService, argv: list[str], *, restart: bool = False) -> None:
     """Install ``service`` to run ``argv`` at login and make sure it runs now. A changed definition
     or ``restart`` restarts a running one; otherwise a running one is left alone."""
@@ -183,12 +213,13 @@ def ensure(service: LoginService, argv: list[str], *, restart: bool = False) -> 
         text = _plist_text(service, argv, env)
         changed = not path.is_file() or _read(path) != text
         if changed:
-            write_text_file(path, text)
+            _write_private(path, text)
         target = f"gui/{os.getuid()}/{service.label}"
         loaded = _run(["launchctl", "print", target], check=False)
         if loaded and (changed or restart):
             # A loaded agent keeps its old definition; only a reload reads the new plist.
             _run(["launchctl", "bootout", target])
+            _wait_unloaded(target)
             loaded = False
         if not loaded:
             _run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)])
@@ -213,7 +244,7 @@ def ensure(service: LoginService, argv: list[str], *, restart: bool = False) -> 
         _run(["systemctl", "--user", "enable", service.unit])
         _run(["systemctl", "--user", "restart" if restart else "start", service.unit])
         return
-    write_text_file(path, text)
+    _write_private(path, text)
     _run(["systemctl", "--user", "daemon-reload"])
     _run(["systemctl", "--user", "enable", service.unit])
     _run(["systemctl", "--user", "restart", service.unit])

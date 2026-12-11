@@ -152,16 +152,6 @@ def test_needs_the_path_secret(gateway, tmp_path):
     assert gateway.requests == []
 
 
-def test_a_refusal_answers_every_inference_call(gateway, tmp_path):
-    config = _config(gateway)
-    with _relay(config, tmp_path, refusal="ug is now configured for another workspace.") as client:
-        response = _post(client, "/responses")
-        assert copilot_app_relay.probe(config) == "ours"
-    assert response.status_code == 400
-    assert response.json()["error"]["message"] == "ug is now configured for another workspace."
-    assert gateway.requests == []
-
-
 def test_a_failed_first_token_gives_the_sign_in_hint(gateway, tmp_path):
     def no_login(force: bool) -> str:
         raise RuntimeError("login expired")
@@ -187,6 +177,14 @@ def test_probe_tells_this_relay_from_another_program(gateway, tmp_path):
             **{**config.__dict__, "probe_key": "someone-elses-key"}
         )
         assert copilot_app_relay.probe(impostor) == "other"
+
+
+def test_probe_tells_a_relay_from_an_earlier_ug(gateway, tmp_path, monkeypatch):
+    config = _config(gateway)
+    versions = iter(["0.9.0", "1.0.0"])
+    with _relay(config, tmp_path):
+        monkeypatch.setattr(copilot_app_relay, "_ug_version", lambda: next(versions))
+        assert copilot_app_relay.probe(config) == "stale"
 
 
 def test_a_taken_port_fails_to_start(gateway, tmp_path):
@@ -243,17 +241,28 @@ class TestServe:
         monkeypatch.setattr("ucode.databricks.apply_pat_environment", lambda state: None)
         return calls
 
-    def _save(self, workspace="https://a.cloud.databricks.com", profile="dev"):
-        config = copilot_app_relay.new_config(workspace, profile, MPS, _free_port())
-        copilot_app_relay.save_config(config)
-        return config
-
-    def test_serves_this_users_connections_for_the_saved_workspace(self, started, monkeypatch):
+    def test_serves_this_users_connections_with_the_saved_state(self, started, monkeypatch):
         from ucode.os_compatibility.loopback_peer_cross_os import same_user
 
-        config = self._save()
+        config = copilot_app_relay.new_config(
+            "https://a.cloud.databricks.com",
+            "dev",
+            MPS,
+            _free_port(),
+            env={"DATABRICKS_AUTH_STORAGE": "plaintext"},
+            state={"use_pat": True, "copilot_http_headers": {"X-Team": "data"}, "agents": ["x"]},
+        )
+        copilot_app_relay.save_config(config)
+        monkeypatch.setenv("DATABRICKS_AUTH_STORAGE", "keyring")
+        monkeypatch.delenv("DATABRICKS_AUTH_STORAGE")
+        # ug configured for another workspace since: the relay keeps serving the app's setup.
         monkeypatch.setattr(
-            "ucode.state.load_state", lambda: {"workspace": config.workspace, "profile": "dev"}
+            "ucode.state.load_state", lambda: {"workspace": "https://b.cloud.databricks.com"}
+        )
+        tokens_for = []
+        monkeypatch.setattr(
+            "ucode.agents.copilot._token_provider",
+            lambda state: tokens_for.append(dict(state)) or (lambda force: "t"),
         )
         pinned = []
         monkeypatch.setattr("ucode.workspace.pin", lambda host, wsid: pinned.append((host, wsid)))
@@ -262,20 +271,14 @@ class TestServe:
 
         [call] = started
         assert call["config"] == config
-        assert call["refusal"] is None
         assert call["caller_allowed"] is same_user
+        assert call["headers"]["X-Team"] == "data"
         assert pinned == [(config.workspace, "123")]
-
-    def test_refuses_once_ug_is_configured_for_another_workspace(self, started, monkeypatch):
-        self._save()
-        monkeypatch.setattr(
-            "ucode.state.load_state",
-            lambda: {"workspace": "https://b.cloud.databricks.com", "profile": "dev"},
-        )
-
-        copilot_app_relay.serve()
-
-        assert "configured for another workspace" in started[0]["refusal"]
+        [state] = tokens_for
+        assert state["workspace"] == "https://a.cloud.databricks.com"
+        assert (state["profile"], state["use_pat"]) == ("dev", True)
+        assert "agents" not in config.state
+        assert os.environ["DATABRICKS_AUTH_STORAGE"] == "plaintext"
 
     def test_needs_a_config(self, started):
         with pytest.raises(RuntimeError, match="ug configure --agents copilot"):

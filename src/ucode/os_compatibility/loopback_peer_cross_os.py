@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -22,7 +23,7 @@ def same_user(peer_port: int, server_port: int) -> bool:
         if sys.platform == "darwin":
             return _macos_same_user(peer_port, server_port)
         return _linux_same_user(peer_port, server_port)
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
 
@@ -34,7 +35,8 @@ def _linux_same_user(
     for table in tables:
         for line in table.read_text(encoding="ascii").splitlines()[1:]:
             fields = line.split()
-            if len(fields) > 7 and fields[1] == local and fields[2] == remote:
+            # Only an established socket: a closed one in TIME_WAIT belongs to no process.
+            if len(fields) > 7 and fields[1:4] == [local, remote, "01"]:
                 return int(fields[7]) == os.getuid()
     return False
 

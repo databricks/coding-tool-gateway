@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import plistlib
 from subprocess import CalledProcessError
 from unittest.mock import Mock
@@ -23,12 +24,9 @@ def _env(tmp_path, monkeypatch):
     monkeypatch.setattr(login_service.Path, "home", lambda: tmp_path)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("PATH", "/usr/bin")
-    for name in (
-        "DATABRICKS_CONFIG_FILE",
-        "DATABRICKS_AUTH_STORAGE",
-        "ENABLE_CUSTOM_OAUTH_FROM_CLI",
-    ):
-        monkeypatch.delenv(name, raising=False)
+    for name in login_service.SERVICE_ENV:
+        monkeypatch.setenv(name, "unset")
+        monkeypatch.delenv(name)
 
 
 def _os(monkeypatch, value):
@@ -48,6 +46,9 @@ def test_systemd_unit_lifecycle(tmp_path, monkeypatch):
     login_service.ensure(SERVICE, ARGV)
     text = path.read_text()
     assert text.startswith(login_service.MARKER)
+    assert "StartLimitIntervalSec=0" in text
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
     assert 'ExecStart="/opt/ug/bin/ug" "copilot-app-relay"' in text
     assert "Restart=always" in text
     assert 'Environment="PATH=/usr/bin"' in text
@@ -110,6 +111,7 @@ def test_launch_agent_lifecycle(tmp_path, monkeypatch):
         ["print", target],
         ["print", target],
         ["bootout", target],
+        ["print", target],
         ["bootstrap", "gui/501", str(path)],
         ["bootout", target],
     ]
@@ -156,6 +158,16 @@ def test_scheduled_task_lifecycle(tmp_path, monkeypatch):
         *["/Query", "/End", "/Run"],
         *["/End", "/Delete"],
     ]
+
+
+def test_carries_proxy_and_tls_settings(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:8080")
+    monkeypatch.setenv("no_proxy", ".example.com")
+    monkeypatch.setenv("SSL_CERT_FILE", "/etc/corp/ca.pem")
+    env = login_service.service_env()
+    assert env["HTTPS_PROXY"] == "http://proxy.example.com:8080"
+    assert env["no_proxy"] == ".example.com"
+    assert env["SSL_CERT_FILE"] == "/etc/corp/ca.pem"
 
 
 def test_never_replaces_or_removes_a_service_file_ug_did_not_write(tmp_path, monkeypatch):
