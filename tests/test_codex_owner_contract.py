@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -241,3 +243,51 @@ def test_shipped_codex_skill_closes_only_running_children():
     normalized = " ".join(SHIPPED_SKILL.split())
     assert "Close only a child that is still running and must be stopped" in normalized
     assert "a child whose result has returned needs no close call" in normalized
+
+
+def test_reviewer_decline_explains_missing_prices(monkeypatch):
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {}))
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "reviewer"}}
+
+    reason = orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE)
+
+    assert reason is not None
+    assert "prices are unavailable" in reason
+    assert "not cheaper" not in reason
+
+
+def test_explorer_filter_log_records_empty_menu_and_root_fallback(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {"rate": 1}))
+    monkeypatch.setattr(
+        orchestrator, "_blended", lambda _prices, model: Decimal(10 if model == "root" else 100)
+    )
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "explorer"}}
+
+    assert orchestrator.explorer_route_models(payload, ["costly"], agent=AGENT_CLAUDE) == []
+    record = json.loads((tmp_path / orchestrator.EXPLORER_FILTER_LOG).read_text())
+    assert record["offered"] == []
+    assert record["fallback_root_model"] is True
+
+
+def test_session_marker_replaces_complete_json_atomically(monkeypatch, tmp_path):
+    from ucode import config_io
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    payload = {"session_id": "s1"}
+    marker = orchestrator._delegation_marker(payload)
+    marker.write_text('{"existing": true}', encoding="utf-8")
+    snapshots = []
+    replace = config_io.replace_file
+
+    def observe_replace(source, target):
+        snapshots.append(json.loads(marker.read_text(encoding="utf-8")))
+        replace(source, target)
+
+    monkeypatch.setattr(config_io, "replace_file", observe_replace)
+    orchestrator._mark_session(payload, "delegate")
+
+    assert snapshots == [{"existing": True}]
+    assert json.loads(marker.read_text(encoding="utf-8")) == {"existing": True, "delegate": True}
