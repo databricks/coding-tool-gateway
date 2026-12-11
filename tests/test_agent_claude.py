@@ -24,6 +24,7 @@ from tests.conftest import (
 from ucode import databricks as db_mod
 from ucode import gateway_proxy, managed_files
 from ucode.agents import LaunchOptions, claude
+from ucode.agents.args import has_explicit_model_arg
 from ucode.databricks import RelayLookup
 from ucode.smart_routing import claude_routing, v2
 from ucode.state import (
@@ -4025,9 +4026,12 @@ class TestClaudeLaunch:
         )
         argv = next(call[1] for call in calls if call[0] == "popen")
         # The relay forwards to the gateway, so the relayed launch carries the marker like
-        # any other: the model it launches with, empty when it pins none.
+        # any other: the model it launches with, empty when it pins none or the caller
+        # forwarded one, since that model wins on the argv and the mod falls back to it.
         assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == (
-            options.user_pinned_model or options.launch_model or ""
+            ""
+            if has_explicit_model_arg(tool_args)
+            else (options.user_pinned_model or options.launch_model or "")
         )
         model_flags = [arg for arg in argv if arg == "--model"]
         assert len(model_flags) == (1 if model_args or "--model" in tool_args else 0)
@@ -4189,6 +4193,25 @@ class TestClaudeLaunch:
 
         assert calls[0][3:] == ["--model", "system.ai.claude-haiku-4-5", "--debug"]
         assert os.environ["ANTHROPIC_MODEL"] == "system.ai.claude-haiku-4-5"
+
+    def test_forwarded_model_empties_the_launch_marker(self, monkeypatch):
+        """A caller's `--model` wins on the argv, so the marker is emptied and the recipe
+        mod falls back to the model the session actually starts on."""
+        calls: list[list[str]] = []
+        monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+        monkeypatch.delenv(claude.CLAUDE_LAUNCH_MODEL_ENV_VAR, raising=False)
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
+        monkeypatch.setattr(claude, "exec_or_spawn", lambda argv: calls.append(argv))
+
+        claude.launch(
+            {"workspace": WS},
+            ["--model", "caller-model", "--debug"],
+            options=LaunchOptions(launch_model="system.ai.claude-haiku-4-5"),
+        )
+
+        assert os.environ[claude.CLAUDE_LAUNCH_MODEL_ENV_VAR] == ""
+        # ug's own model flag is dropped; the forwarded one reaches Claude.
+        assert calls[0][3:] == ["--model", "caller-model", "--debug"]
 
     def test_launch_only_model_reaches_smart_routing_model_flag(self, monkeypatch):
         """With smart routing, the budget pick still rides `--model` unless routing picks its own."""

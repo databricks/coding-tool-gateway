@@ -99,6 +99,45 @@ async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Prom
   }
 }
 
+// Resolves the launch gate and, when reporting is on, the launch model: the marker, else
+// the session's stored snapshot, else one capture-once session read. session.start runs
+// this before the first apply; a module loaded after session.start (Cowork can) resolves
+// it lazily from apply instead, so the field is neither dropped nor captured twice.
+async function resolveLaunchModel($: EngineInterface, launch: LaunchModel): Promise<void> {
+  // The gate is a launch property with no mid-session writer, unlike the routing flags.
+  launch.gate = !envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
+  if (!launch.gate) return;
+  try {
+    // Keyed by session id so reloads preserve the first capture; '' records no model.
+    const id = await $.session.id();
+    const snapshots = launchSnapshots(await $.store.get(LAUNCH_MODEL_KEY));
+    const saved = snapshots.find(snapshot => snapshot.id === id);
+    // The marker names this launch's model, so it also updates a resume that kept
+    // the id; without one (a reload) the snapshot keeps the first capture.
+    const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
+    if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
+      launch.read = true;
+      launch.value = reported;
+    } else if (saved) {
+      launch.read = true;
+      launch.value = saved.model || undefined;
+    } else {
+      await captureLaunchModel($, launch);
+    }
+    // An unchanged newest entry skips the non-atomic read-modify-write entirely.
+    const model = launch.value ?? '';
+    if (snapshots[0]?.id !== id || snapshots[0].model !== model) {
+      await $.store.set(LAUNCH_MODEL_KEY, JSON.stringify(
+        [{id, model}, ...snapshots.filter(snapshot => snapshot.id !== id)]
+          .slice(0, LAUNCH_MODEL_KEEP),
+      ));
+    }
+  } catch {
+    // A store that cannot answer still starts the session: capture plainly.
+    await captureLaunchModel($, launch);
+  }
+}
+
 async function routingFlags($: EngineInterface): Promise<Record<string, unknown> | null> {
   // Claude's capability scanner requires literal environment-variable names.
   const environment: Record<string, unknown> = {
@@ -148,6 +187,7 @@ async function apply(
   // session is not ug's, and its body is left alone. The marker is inherited by a plain
   // claude subprocess of a ug session, which counts as part of that session.
   if (flags === null && typeof launchModel !== 'string') return;
+  if (launch.gate === undefined) await resolveLaunchModel($, launch);
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
   let body: Record<string, unknown>;
   try {
@@ -225,43 +265,11 @@ export function register(on: On): void {
       runningVersion = undefined;
     }
     await applyEntrypoint($, interactive, runningVersion);
-    // The gate is a launch property with no mid-session writer, unlike the routing flags.
-    launch.gate = !envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
     // Every start is a launch of its own (a resume or `/clear` re-enters here), so the
     // previous capture never leaks; a reload keeps the id and restores the snapshot below.
     launch.read = false;
     launch.value = undefined;
-    if (launch.gate) {
-      try {
-        // Keyed by session id so reloads preserve the first capture; '' records no model.
-        const id = await $.session.id();
-        const snapshots = launchSnapshots(await $.store.get(LAUNCH_MODEL_KEY));
-        const saved = snapshots.find(snapshot => snapshot.id === id);
-        // The marker names this launch's model, so it also updates a resume that kept
-        // the id; without one (a reload) the snapshot keeps the first capture.
-        const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
-        if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
-          launch.read = true;
-          launch.value = reported;
-        } else if (saved) {
-          launch.read = true;
-          launch.value = saved.model || undefined;
-        } else {
-          await captureLaunchModel($, launch);
-        }
-        // An unchanged newest entry skips the non-atomic read-modify-write entirely.
-        const model = launch.value ?? '';
-        if (snapshots[0]?.id !== id || snapshots[0].model !== model) {
-          await $.store.set(LAUNCH_MODEL_KEY, JSON.stringify(
-            [{id, model}, ...snapshots.filter(snapshot => snapshot.id !== id)]
-              .slice(0, LAUNCH_MODEL_KEEP),
-          ));
-        }
-      } catch {
-        // A store that cannot answer still starts the session: capture plainly.
-        await captureLaunchModel($, launch);
-      }
-    }
+    await resolveLaunchModel($, launch);
     await apply($, launch);
     return next(e);
   });

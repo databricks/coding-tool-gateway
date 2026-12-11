@@ -3587,7 +3587,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         relayed_start_model = options.user_pinned_model or options.launch_model
         if relayed_start_model:
             relayed_start_model = maybe_add_gpt_1m_suffix(relayed_start_model)
-        os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = relayed_start_model or ""
+        # A forwarded `--model` wins on the argv, so an empty marker makes the mod fall
+        # back to the model the session actually starts on.
+        os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = (
+            "" if has_explicit_model_arg(tool_args) else (relayed_start_model or "")
+        )
         _launch_relayed(
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
         )
@@ -3735,7 +3739,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         os.environ.update(fallback_env)
     # Empty means the launch pins no model; a plain claude subprocess inherits it and a
     # nested `ug claude` sets its own, so the mod can always tell whose session it reads.
-    os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = start_model or ""
+    # A forwarded `--model` (e.g. `ug claude -- --model X`) drops ug's own `--model`, so
+    # an empty marker makes the mod fall back to the model the session starts on.
+    os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = (
+        "" if has_explicit_model_arg(tool_args) else (start_model or "")
+    )
     if relayed:
         _launch_relayed(
             state,

@@ -216,6 +216,38 @@ test('an opted-out launch drops an inherited default_model', async ($, on) => {
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
 });
 
+// Cowork can load the module after session.start has fired, so the first apply resolves
+// the gate and the capture itself instead of reading them from the start handler.
+test('a module loaded after session.start still reports the launch model', async ($, on) => {
+  const env = setup(on, {
+    ...routed, UG_CLAUDE_LAUNCH_MODEL: 'system.ai.claude-opus-5-5', CLAUDE_CODE_EXTRA_BODY: body,
+  });
+  on('session.model', () => ({ value: 'system.ai.claude-haiku-4-5' }));
+  const { event, chunk, result } = turn(on);
+  await step($.turn.step(event), chunk, result);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
+  // The lazy read is capture-once, like the start handler's: a later switch is ignored.
+  env.UG_CLAUDE_LAUNCH_MODEL = 'system.ai.claude-haiku-4-5';
+  env.CLAUDE_CODE_EXTRA_BODY = body;
+  await step($.turn.step(event), chunk, result);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
+});
+
+test('a late-loaded module that opted out drops an inherited default_model', async ($, on) => {
+  const env = setup(on, {
+    ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '0',
+    CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
+  });
+  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
+  const { event, chunk, result } = turn(on);
+  await step($.turn.step(event), chunk, result);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+});
+
 // Each test runs a fresh module, so the reloaded-plugin test below seeds the store itself
 // with the snapshot a previous module captured; only the store survives a reload.
 const SNAPSHOTS = JSON.stringify([{id: 'reload-session', model: 'system.ai.claude-opus-5-5'}]);
