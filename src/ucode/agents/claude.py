@@ -3671,7 +3671,8 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 binary=binary,
                 user_settings_path=CLAUDE_USER_SETTINGS_PATH,
                 launch_model=pinned_model,
-                default_model=session_model,
+                default_model=session_model
+                or managed_resolve.managed_default_model(managed, "claude"),
                 compose_settings=functools.partial(
                     _compose_v2_settings, server_side_web_search=server_side_search
                 ),
