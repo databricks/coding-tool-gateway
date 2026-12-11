@@ -1136,7 +1136,11 @@ def launch_claude(
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
     from ucode.agents.args import has_explicit_model_arg
-    from ucode.agents.claude import GATEWAY_MODEL_DISCOVERY_ENV_VAR, relayed_launch_args
+    from ucode.agents.claude import (
+        CLAUDE_LAUNCH_MODEL_ENV_VAR,
+        GATEWAY_MODEL_DISCOVERY_ENV_VAR,
+        relayed_launch_args,
+    )
     from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, AUTO_MODEL, picker_config
 
     if os.name != "nt":
@@ -1456,7 +1460,7 @@ def launch_claude(
                 report_model = "" if auto_config.get("preferSaved") else auto_config["mainModel"]
             if auto_picker and is_auto_model(report_model):
                 report_model = "" if auto_config.get("preferSaved") else auto_config["mainModel"]
-            os.environ["UG_CLAUDE_LAUNCH_MODEL"] = report_model
+            os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = report_model
             model_args = launch_model_args(remaining, start_model)
             argv = [
                 binary,

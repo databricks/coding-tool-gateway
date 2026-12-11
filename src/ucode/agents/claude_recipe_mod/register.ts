@@ -126,8 +126,9 @@ async function apply(
   if (flags !== null && isRoutingEnabled(flags)) {
     const configured = await $.env.get('SMART_ROUTER_NAME');
     recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
-  } else if (recordDisabledRecipe) {
-    // Explicit task controls record off even when a settings reload dropped the recipe field.
+  } else if (flags !== null && recordDisabledRecipe) {
+    // Explicit task controls record off even when a settings reload dropped the recipe field;
+    // a session carrying only the marker never routed, so nothing is recorded for it.
     recipe = DISABLED_RECIPE;
   } else if (flags !== null && RECIPE_FIELD in body) {
     recipe = DISABLED_RECIPE;

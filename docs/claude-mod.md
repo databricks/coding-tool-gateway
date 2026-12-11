@@ -326,20 +326,24 @@ The gateway must support body-recipe parsing.
 
 Every ug launch — a nested `ug claude` included — gets its session's launch model merged
 into the body as `default_model`, routed or not, so the gateway can compare spend with the
-model the session would have used; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out, and
-a launch the mod manages that opted out drops the field, inherited or not. The mod reads the
-model once, at session start; Auto sessions report their main model, which the launch
-resolves from the alias Claude selects. A static-Auto launch that pins no model starts on
-the saved main model, which only the routing mod holds, so it omits the field rather than
-guess, and a session carrying neither ug's routing flags nor its marker is left untouched.
-The marker lives in ug's own environment: a plain `claude` started under a ug session — a
-script, a hook, a `claude -p` one-liner — inherits it, counts as part of that session, and
-reports the parent's launch model, while a nested `ug claude` sets its own. A resume keeps
-the session id but is a launch of its own: when its launch pins a model, ug's marker names
-it and the resume reports that model, even when it differs from the session's first; a
-resume that pins no model keeps the stored snapshot of the session's first launch, and a
-settings reload is not a launch either — the reload guarantee covers the 8 most recent
-sessions.
+model the session would have used. The mod reads the model once, at session start:
+
+- `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out; a launch the mod manages that opted
+  out drops the field, inherited or not.
+- Auto sessions report their main model, which the launch resolves from the alias Claude
+  selects. A static-Auto launch that pins no model starts on the saved main model, which
+  only the routing mod holds, so it omits the field rather than guess — as does an empty or
+  failed model report.
+- A session carrying neither ug's routing flags nor its marker is left untouched. The
+  marker lives in ug's own environment: a plain `claude` started under a ug session — a
+  script, a hook, a `claude -p` one-liner — inherits it, counts as part of that session,
+  and reports the parent's launch model, while a nested `ug claude` sets its own.
+- A resume keeps the session id but is a launch of its own: when its launch pins a model,
+  ug's marker names it and the resume reports that model, even when it differs from the
+  session's first. A resume that pins no model, like a settings reload, keeps the stored
+  snapshot of the session's first launch; the reload guarantee covers the 8 most recent
+  sessions.
+
 The managed mod files changed, so run `ug configure` once after upgrading.
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and

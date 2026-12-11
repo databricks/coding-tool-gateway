@@ -485,3 +485,23 @@ test('unavailable snapshot storage still starts and reports the model', async ($
     caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
   });
 });
+
+test('a Cowork session carrying only the marker gains no recipe', async ($, on) => {
+  // A Cowork turn records off explicitly, but this launch never routed — the marker alone
+  // says ug launched it — so a body without a recipe stays recipe-less; only the model
+  // report is ug's to write.
+  const {env} = setup(on, {
+    UG_CLAUDE_LAUNCH_MODEL: 'system.ai.claude-opus-5-5',
+    UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json',
+    CLAUDE_CODE_EXTRA_BODY: body,
+  });
+  on('turn.step', async function* () {
+    return {turnId: 'parent', index: 0, answer: 'Done', toolUses: [], stopReason: 'end_turn', usage: null};
+  });
+  await $.session.start(start);
+  const stream = $.turn.step({turnId: 'parent', index: 0, model: 'parent', messageCount: 1});
+  await stream.next();
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
+});
