@@ -116,11 +116,29 @@ function apiBase(host) {
 
 // The GitHub CLI's token for exactly ``account``: never gh's active account when it is another
 // one, and checked against GitHub, since GH_TOKEN or a stale entry can stand in for the stored one.
+// gh matches `--user` case-sensitively, and GitHub logins aren't: gh's own spelling of the app's
+// login, from its account list (no tokens), or null.
+async function ghLogin(account, gh, env, run) {
+  try {
+    const listed = JSON.parse(await run([gh, "auth", "status", "--hostname", account.host, "--json", "hosts"], env));
+    const logins = (listed?.hosts?.[account.host] ?? []).map((entry) => entry?.login).filter((login) => typeof login === "string");
+    return logins.find((login) => login.toLowerCase() === account.login.toLowerCase()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function githubToken(account, { gh = "gh", env = process.env, run = runGh, fetchImpl = fetch, userAgent, checked = () => false } = {}) {
   const signIn = `gh auth login --hostname ${account.host}`;
+  const ask = (login) => run([gh, "auth", "token", "--hostname", account.host, "--user", login], env);
   let token;
   try {
-    token = await run([gh, "auth", "token", "--hostname", account.host, "--user", account.login], env);
+    token = await ask(account.login).catch(async (error) => {
+      if (error.code === "ENOENT") throw error;
+      const spelled = await ghLogin(account, gh, env, run);
+      if (!spelled || spelled === account.login) throw error;
+      return ask(spelled);
+    });
   } catch (error) {
     if (error.code === "ENOENT") {
       throw new SeatError(

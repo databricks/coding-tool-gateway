@@ -758,7 +758,7 @@ def _copilot_app_gh_problem(
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    if done.returncode == 0:
+    if done.returncode == 0 or _gh_has_login(gh, host, login):
         return None
     if "unknown flag" in (done.stderr or ""):
         return (
@@ -769,6 +769,25 @@ def _copilot_app_gh_problem(
         f"The GitHub CLI isn't signed in as {login}, the GitHub account the GitHub Copilot app "
         f"uses, so the app gets no GitHub Copilot models through {provider}. Run `gh auth login "
         f"--hostname {host}` as {login}."
+    )
+
+
+def _gh_has_login(gh: str, host: str, login: str) -> bool:
+    """Whether gh has an account for ``login`` spelled another way: gh matches ``--user``
+    case-sensitively, and GitHub logins aren't. Its account list carries no tokens."""
+    try:
+        done = subprocess_cross_os.run(
+            [gh, "auth", "status", "--hostname", host, "--json", "hosts"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        accounts = json.loads(done.stdout).get("hosts", {}).get(host, [])
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return False
+    return any(
+        isinstance(entry, dict) and str(entry.get("login", "")).casefold() == login.casefold()
+        for entry in accounts
     )
 
 
@@ -870,9 +889,10 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
             "signs them in with the GitHub CLI's token for the GitHub account the app uses."
         )
         print_note(
-            "In the GitHub Copilot app: open it (or start a new chat). It restarts once by itself "
-            "to load the models; then open the model picker -> Model > and choose one marked "
-            "(Copilot via Databricks). Run `ug status` with the app open to check they arrived."
+            "In the GitHub Copilot app: open it, or quit and reopen it if it's open (a new chat "
+            "doesn't load ug's plugin). It restarts once by itself to load the models; then open "
+            "the model picker -> Model > and choose one marked (Copilot via Databricks). Run `ug "
+            "status` with the app open to check they arrived."
         )
         if problem := _copilot_app_gh_problem(
             _current_runtime_state(runtime, copilot_app_runtime_version()), provider

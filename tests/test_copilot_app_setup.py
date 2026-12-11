@@ -360,9 +360,11 @@ class TestSeatRelayRows:
         self.gh_calls = []
         self.gh_result = SimpleNamespace(returncode=0, stdout="gho_not-printed\n", stderr="")
 
+        self.gh_status = SimpleNamespace(returncode=0, stdout='{"hosts": {}}', stderr="")
+
         def run(argv, **kwargs):
             self.gh_calls.append(argv)
-            return self.gh_result
+            return self.gh_status if argv[2] == "status" else self.gh_result
 
         monkeypatch.setattr(desktop_setup.subprocess_cross_os, "run", run)
 
@@ -411,8 +413,14 @@ class TestSeatRelayRows:
 
         desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
 
-        assert self.gh_calls == [
-            [GH, "auth", "token", "--hostname", "github.com", "--user", "Octo"]
+        assert self.gh_calls[0] == [
+            GH,
+            "auth",
+            "token",
+            "--hostname",
+            "github.com",
+            "--user",
+            "Octo",
         ]
         out = _out(capsys)
         assert "The GitHub CLI isn't signed in as Octo" in out
@@ -464,6 +472,29 @@ class TestSeatRelayRows:
 
         assert self.gh_calls == [
             [GH, "auth", "token", "--hostname", "acme.ghe.com", "--user", "octo_acme"]
+        ]
+
+    def test_status_accepts_gh_spelling_the_login_another_way(self):
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+        self._record(models="seat", seat={"login": "Octo", "host": "github.com"})
+        self.gh_result = SimpleNamespace(returncode=1, stdout="", stderr="no oauth token found")
+        self.gh_status = SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({"hosts": {"github.com": [{"login": "other"}, {"login": "octo"}]}}),
+            stderr="",
+        )
+
+        result = self._status()
+
+        assert result.warnings == ()
+        assert self.gh_calls[1] == [
+            GH,
+            "auth",
+            "status",
+            "--hostname",
+            "github.com",
+            "--json",
+            "hosts",
         ]
 
     def test_status_flags_a_gh_too_old_to_pick_the_account(self):

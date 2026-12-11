@@ -55,6 +55,7 @@ function fakeGh(accounts = { "github.com": { Octo: GH_TOKEN } }, calls = []) {
   return async (argv) => {
     calls.push(argv);
     const host = argv[argv.indexOf("--hostname") + 1];
+    if (argv[2] === "status") return JSON.stringify({ hosts: { [host]: Object.keys(accounts[host] ?? {}).map((login) => ({ login, active: false })) } });
     const user = argv[argv.indexOf("--user") + 1];
     const token = accounts[host]?.[user];
     if (!token) {
@@ -112,7 +113,23 @@ test("a multi-account gh never hands over its active account when the app uses a
     assert.match(error.message, /isn't signed in as Octo, the account this app uses\. Run `gh auth login --hostname github\.com` as Octo/);
     return true;
   });
-  assert.ok(ghCalls.every((argv) => argv.includes("--user") && argv.at(-1) === "Octo"));
+  const asked = ghCalls.filter((argv) => argv[2] === "token");
+  assert.deepEqual(asked.map((argv) => argv.at(-1)), ["Octo"]);
+  assert.ok(ghCalls.every((argv) => !argv.includes("--show-token")));
+});
+
+test("gh's own spelling of the app's login is used, since gh matches --user case-sensitively", async () => {
+  const ghCalls = [];
+  const run = fakeGh({ "github.com": { "other-user": "gho_other", octo: GH_TOKEN } }, ghCalls);
+  assert.equal(await githubToken(account, { run, fetchImpl: fakeFetch() }), GH_TOKEN);
+  assert.deepEqual(
+    ghCalls.map((argv) => argv.slice(1)),
+    [
+      ["auth", "token", "--hostname", "github.com", "--user", "Octo"],
+      ["auth", "status", "--hostname", "github.com", "--json", "hosts"],
+      ["auth", "token", "--hostname", "github.com", "--user", "octo"],
+    ],
+  );
 });
 
 test("a token GitHub says is another account's is refused", async () => {
