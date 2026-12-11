@@ -1851,14 +1851,11 @@ class TestV2Launch:
             any("ucode.smart_routing.orchestrator" in command for command in prompt_commands)
             is auto_picker
         )
-        # Routing stays in the mod; the poll hold is the only routing PreToolUse hook,
-        # and an orchestrated session adds the orchestrator's own root-work hook.
+        # Routing stays in the mod; the poll hold is the only PreToolUse hook.
         pretooluse = settings["hooks"]["PreToolUse"]
         poll_hold = next(group for group in pretooluse if group["matcher"] != ".*")
         assert_poll_hold_hook(poll_hold)
-        assert [group for group in pretooluse if group is not poll_hold] == (
-            [{"matcher": ".*", "hooks": [ANY]}] if auto_picker else []
-        )
+        assert [group for group in pretooluse if group is not poll_hold] == []
         expected_overrides = {"claude-opus-4-8": "system.ai.claude-opus-4-8"}
         if auto_picker:
             expected_overrides[auto["model"]] = "system.ai.claude-opus-4-8"

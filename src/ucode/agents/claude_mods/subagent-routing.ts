@@ -574,8 +574,8 @@ export const registerSubagentRouting = (
     const label = route && showModel ? heading(route) : undefined
     // A server-side verdict reviewed the spawn's own input; the stream rewrite steps
     // aside for it, and so does the brief, so the reviewed text is what runs.
-    let swapBrief = false
-    if (route?.prompt) swapBrief = !(await $.serverReview())
+    // The server-review flag is the one the stream rewrite reads (register.ts serverReview).
+    const swapBrief = Boolean(route?.prompt) && await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER') !== '1'
     const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}),
       ...(swapBrief ? { prompt: route.prompt } : {}) } : e)
     if (route && result.agentId && !result.deny) {

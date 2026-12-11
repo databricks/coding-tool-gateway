@@ -1489,6 +1489,7 @@ test('a consumer that stops reading closes the reply stream beneath', async ($, 
 test('a routed brief replaces the spawn prompt', async ($, on) => {
   const spawns: any[] = [];
   on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
     model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
     prompt: 'fix the parser\n\nParent note: inspect the parser',
@@ -1514,13 +1515,14 @@ test('a spawn without usable routed brief text keeps its own prompt', async ($, 
   on('fs.write', () => ({ value: undefined }));
   on('tool.call', () => ({ result: 'ok' }));
   on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-1', model: e.model }; });
-  for (const bad of [{}, { prompt: '' }, { prompt: 7 }]) {
-    on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...bad,
-    }) } }));
-    await $.tool.call({ tool: 'Agent', tool_use_id: `call-kept-${spawns.length}`, ...originalInput });
+  const bad: Record<string, unknown>[] = [{}, { prompt: '' }, { prompt: 7 }];
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...bad.shift(),
+  }) } }));
+  for (let call = 0; call < 3; call += 1) {
+    await $.tool.call({ tool: 'Agent', tool_use_id: `call-kept-${call}`, ...originalInput });
     await $.agent.spawn({
-      tool_use_id: `call-kept-${spawns.length - 1}`, prompt: originalInput.prompt, description: originalInput.description,
+      tool_use_id: `call-kept-${call}`, prompt: originalInput.prompt, description: originalInput.description,
       subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
       provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
       name: 'caller-address', permissionMode: 'default' as const, parentAgentId: 'main', cwd: '/workspace',
@@ -1540,7 +1542,7 @@ test('a resumed spawn is routed without a second decision or a swapped prompt', 
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
   on('tool.call', () => ({ result: 'ok' }));
-  on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: `child-${spawns.length}`, model: e.model }; });
+  on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: `child-${spawns.length}`, model: e.model ?? 'claude-opus-4-8' }; });
   await $.tool.call({ tool: 'Agent', tool_use_id: 'call-resume', ...originalInput });
   await $.agent.spawn({
     tool_use_id: 'call-resume', prompt: originalInput.prompt, description: originalInput.description,
@@ -1561,11 +1563,11 @@ test('a routed brief that drops the assignment or outgrows the cap keeps the spa
   on('fs.write', () => ({ value: undefined }));
   on('tool.call', () => ({ result: 'ok' }));
   on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: `child-${spawns.length}`, model: e.model }; });
-  for (const prompt of ['an unrelated task', 'x'.repeat(200_001) + originalInput.prompt]) {
-    on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt,
-    }) } }));
-    const id = `call-bounded-${spawns.length}`;
+  const briefs = ['an unrelated task', 'x'.repeat(200_001) + originalInput.prompt];
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: briefs.shift(),
+  }) } }));
+  for (const id of ['call-foreign', 'call-oversized']) {
     await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
     await $.agent.spawn({
       tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
@@ -1585,7 +1587,7 @@ test('a fork spawn is never routed and keeps its prompt', async ($, on) => {
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
   on('tool.call', () => ({ result: 'ok' }));
-  on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-1', model: e.model }; });
+  on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-1', model: e.model ?? 'claude-opus-4-8' }; });
   await $.tool.call({ tool: 'Agent', tool_use_id: 'call-fork', ...originalInput, subagent_type: 'fork' });
   await $.agent.spawn({
     tool_use_id: 'call-fork', prompt: originalInput.prompt, description: originalInput.description,
@@ -1623,7 +1625,7 @@ test('a server-side review keeps the spawn on its own prompt', async ($, on) => 
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
   on('tool.call', () => ({ result: 'ok' }));
-  on('serverReview', () => ({ value: true }));
+  on('env.get', ($, e) => ({ value: e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER' ? '1' : undefined }));
   on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-1', model: e.model }; });
   await $.tool.call({ tool: 'Agent', tool_use_id: 'call-server', ...originalInput });
   await $.agent.spawn({

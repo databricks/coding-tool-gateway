@@ -30,7 +30,7 @@ from ucode.constants import (
 )
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
-from ucode.smart_routing.session_env import SESSION_ENV_VAR, effective_environment, session_env_path
+from ucode.smart_routing.session_env import effective_environment, session_env_path
 
 HOOK_MODULE = "ucode.smart_routing.orchestrator"
 CLAUDE_AGENT_DESCRIPTION = """Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
@@ -103,9 +103,6 @@ THIN_ROOT_GUIDANCE = """Thin root: once the delegation gate says delegate, dispa
 turn with the user's task and a compact brief; do not gather evidence first. When the child
 returns, make one final turn that relays its result. Run at most one verification command, and
 only when the task requires checking an artifact; do not re-read or re-run the child's work."""
-# The delegating turn's root dispatches first (fast dispatch), so its only soft
-# budget is one verification call after the owner returns.
-THIN_ROOT_POST_DISPATCH_CALLS = 1
 
 
 FAST_DISPATCH_GUIDANCE = """Fast dispatch: make the dispatch your first action instead of reading,
@@ -170,34 +167,6 @@ def single_agent_registry() -> bool:
 # The current turn's path beside the session controls ("1" = native turn). The mod and
 # hooks read it; the session's orchestrator enable flag stays the user's alone.
 TURN_NATIVE_MARKER = "orchestrator-turn-native"
-
-
-_ROOT_GATED_TOOLS = frozenset(
-    {
-        "read",
-        "grep",
-        "glob",
-        "ls",
-        "bash",
-        "edit",
-        "write",
-        "multiedit",
-        "notebookedit",
-        "webfetch",
-        "websearch",
-        "shell",
-        "exec_command",
-        "unified_exec",
-        "local_shell",
-        "apply_patch",
-        "read_file",
-        "list_dir",
-        "grep_files",
-        "write_stdin",
-    }
-)
-_ROOT_OUTPUT_TOOLS = frozenset({"write", "edit", "multiedit", "notebookedit", "apply_patch"})
-_ROOT_SPAWN_TOOLS = frozenset({"agent", "task", "spawn_agent"})
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -283,24 +252,10 @@ def sync_hooks(doc: dict, *, agent: str) -> None:
         }
         if agent == AGENT_CODEX:
             hook["command_windows"] = subprocess.list2cmdline(argv)
-        # The tool gate only manages delegating turns, so other tool calls cost no
-        # process start; a delegating turn's marker is written before its first call.
-        gate = {
-            "type": "command",
-            "command": _tool_gate_guard(shlex.join(argv)),
-            "timeout": 5,
-        }
-        if agent == AGENT_CODEX:
-            gate["command_windows"] = subprocess.list2cmdline(argv)
         groups = {
             "UserPromptSubmit": [{"hooks": [hook]}],
             "SessionStart": [{"matcher": "compact", "hooks": [hook]}],
         }
-        if agent != AGENT_CODEX or os.name != "nt":
-            # Windows Codex runs command_windows, which cannot carry the POSIX guard;
-            # the gate is advisory, so that launch skips it instead of paying a
-            # process start on every tool call.
-            groups["PreToolUse"] = [{"matcher": ".*", "hooks": [gate]}]
     sync_managed_hooks(doc, HOOK_MODULE, groups)
 
 
@@ -697,17 +652,6 @@ def _session_file(payload: dict, kind: str) -> Path | None:
 
 # The delegating-turn markers this session writes beside its controls, matched by the
 # tool-gate hook's shell guard; keep the prefix in sync with _session_file's kind names.
-_DELEGATED_MARKER_GLOB = "orchestrator-delegated-*"
-
-
-def _tool_gate_guard(argv_sh: str) -> str:
-    """A POSIX shell guard: only delegating turns pay for the tool-gate hook process."""
-    return (
-        f'for f in "${{{SESSION_ENV_VAR}%/*}}"/{_DELEGATED_MARKER_GLOB}; do '
-        f'[ -e "$f" ] && exec {argv_sh}; done; exit 0'
-    )
-
-
 def _delegation_marker(payload: dict) -> Path | None:
     return _session_file(payload, "delegated")
 
@@ -1218,56 +1162,6 @@ def _deny(reason: str) -> dict:
     }
 
 
-def root_tool_gate(payload: dict, *, agent: str) -> dict | None:
-    """Track the root's own work on a delegating turn; its tools are never refused.
-
-    The delegate-first discipline is guidance: the root dispatches first (its pre-dispatch
-    budget is zero) and after the dispatch it has one verification call. Calls past the budget
-    are recorded as overruns in the turn state, never denied, so anything the user asks the root
-    itself to do still runs. No call is refused here. Native turns, children (they
-    carry an ``agent_id``), the orchestrator being off, and any state error run untouched.
-    """
-    if payload.get("agent_id"):
-        return None
-    if not _delegating_turn(payload, agent):
-        return None
-    raw_tool = str(payload.get("tool_name") or "").strip().lower()
-    tool = raw_tool.rsplit(".", 1)[-1]
-    marker = _delegation_marker(payload)
-    if marker is None:
-        return None
-    try:
-        state = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
-        if not isinstance(state, dict):
-            return None
-        spawn = tool in _ROOT_SPAWN_TOOLS or (
-            tool in {"exec", "functions.exec"}
-            and "spawn_agent" in json.dumps(payload.get("tool_input"))
-        )
-        if spawn:
-            state["dispatched"] = True
-        elif tool in _ROOT_GATED_TOOLS and tool not in _ROOT_OUTPUT_TOOLS:
-            key, budget = (
-                ("post", THIN_ROOT_POST_DISPATCH_CALLS)
-                if state.get("dispatched")
-                else (
-                    "pre",
-                    0,
-                )
-            )
-            raw_used, raw_overruns = state.get(key), state.get("overruns")
-            used = raw_used if isinstance(raw_used, int) else 0
-            state[key] = used + 1
-            if used >= budget:
-                state["overruns"] = (raw_overruns if isinstance(raw_overruns, int) else 0) + 1
-        else:
-            return None
-        marker.write_text(json.dumps(state), encoding="utf-8")
-    except (OSError, ValueError):
-        return None
-    return None
-
-
 # Measured routed-child token mix (cached reads dominate); a candidate must be strictly cheaper
 # than the root on this blend. ponytail: one fixed mix for every task; per-task mixes if it flips.
 _CHILD_MIX = (
@@ -1455,8 +1349,6 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
     event = payload.get("hook_event_name")
-    if event == "PreToolUse":
-        return root_tool_gate(payload, agent=agent)
     if event == "UserPromptSubmit":
         if not synthetic_prompt(payload.get("prompt")):
             # A completion notice continues the turn; the user's request stays the task.

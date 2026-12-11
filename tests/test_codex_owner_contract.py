@@ -797,37 +797,6 @@ def _delegating_turn(monkeypatch, agent: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("agent", "spawn", "work", "role"),
-    [
-        (AGENT_CLAUDE, "Agent", "Read", {"subagent_type": "worker"}),
-        (AGENT_CODEX, "spawn_agent", "exec_command", {"agent_type": "worker"}),
-    ],
-)
-def test_dispatches_first_on_a_delegating_turn_without_refusing_tools(
-    monkeypatch, agent, spawn, work, role
-):
-    import json
-
-    _delegating_turn(monkeypatch, agent)
-    marker = orchestrator._delegation_marker({"session_id": "s1"})
-    # The root's own tools always run; work past the soft budget is recorded, never denied.
-    assert orchestrator.hook_output(_tool(work), agent=agent) is None
-    assert json.loads(marker.read_text())["overruns"] == 1
-    owner = {**role, "prompt": "Do the task.", "message": "Do the task."}
-    assert orchestrator.hook_output(_tool(spawn, tool_input=owner), agent=agent) is None
-    assert orchestrator.hook_output(_tool(work), agent=agent) is None
-    assert orchestrator.hook_output(_tool(work), agent=agent) is None
-    assert json.loads(marker.read_text())["overruns"] == 2
-    assert "denied" not in orchestrator.FAST_DISPATCH_GUIDANCE
-    # The root may always write the task's required output artifact.
-    out = "Write" if agent == AGENT_CLAUDE else "apply_patch"
-    assert orchestrator.hook_output(_tool(out), agent=agent) is None
-    context = orchestrator.active_context(agent)
-    assert orchestrator.FAST_DISPATCH_GUIDANCE in context
-    assert orchestrator.THIN_ROOT_GUIDANCE in context
-
-
-@pytest.mark.parametrize(
     ("agent", "spawn", "field"),
     [(AGENT_CLAUDE, "Agent", "prompt"), (AGENT_CODEX, "spawn_agent", "message")],
 )
