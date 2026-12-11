@@ -1057,6 +1057,15 @@ class TestLaunchCodex:
             else "mark_codex_app_server_session",
             fail,
         )
+        uid = tmp_path.stat().st_uid
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(
+            session_env,
+            "os",
+            SimpleNamespace(
+                name="nt", environ=os.environ, getuid=lambda: uid, getpid=os.getpid, kill=os.kill
+            ),
+        )
         monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
         result = self._run_app_server_launch_case(
             tmp_path,
