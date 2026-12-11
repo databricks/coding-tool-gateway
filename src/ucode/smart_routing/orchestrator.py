@@ -21,6 +21,7 @@ from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
 )
 from ucode.smart_routing.config import resolve_environment
@@ -585,6 +586,9 @@ def _claude_resume_note(payload: Mapping[str, Any]) -> str:
                 with suppress(OSError):
                     path.write_bytes(b"")
         return ""
+    native_epoch = os.environ.get(CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR)
+    if native_epoch:
+        return f"Resume epoch: {hashlib.sha256(native_epoch.encode('utf-8')).hexdigest()[:12]}.\n"
     try:
         # An epoch that cannot be invalidated must not acknowledge a resumed delivery.
         with path.open("r+b") as handle:

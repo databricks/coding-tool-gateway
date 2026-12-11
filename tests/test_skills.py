@@ -303,6 +303,41 @@ def test_orchestrator_failed_resume_never_trusts_a_previous_epoch(
             state.chmod(file_mode)
 
 
+def test_orchestrator_native_generation_survives_permission_recovery_in_the_same_launch(
+    orchestrator_session, tmp_path, monkeypatch
+):
+    transcript = tmp_path / "transcript.jsonl"
+    resume = {"hook_event_name": "SessionStart", "source": "resume"}
+    assert orchestrator.hook_output(resume, agent="claude") is None
+    state = session_env.session_env_path().with_suffix(".orchestrator-resume.json")
+    old_epoch = state.read_bytes()
+    monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "native-generation-one")
+    previous = _submit(transcript)
+    _record(transcript, _injected(previous), REPLY)
+    compact = orchestrator.hook_output(
+        {"hook_event_name": "SessionStart", "source": "compact"}, agent="claude"
+    )
+    assert compact["hookSpecificOutput"]["additionalContext"] == previous
+    file_mode = state.stat().st_mode & 0o777
+    directory_mode = state.parent.stat().st_mode & 0o777
+    state.chmod(0o444)
+    state.parent.chmod(0o555)
+    try:
+        # The native process updates its independent generation before resume hook commands.
+        monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "native-generation-two")
+        assert orchestrator.hook_output(resume, agent="claude") is None
+    finally:
+        state.parent.chmod(directory_mode)
+        state.chmod(file_mode)
+    assert state.read_bytes() == old_epoch
+    resumed = _submit(transcript)
+    assert resumed.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert resumed != previous
+    assert "claude instructions" in resumed
+    _record(transcript, _injected(resumed), REPLY)
+    assert _submit(transcript) == _reminder(resumed)
+
+
 def test_orchestrator_unreadable_resume_state_never_suppresses_the_workflow(
     orchestrator_session, tmp_path
 ):
