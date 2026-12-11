@@ -3263,3 +3263,9 @@ failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeou
 DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
 valid empty lists and bound independent cleanup steps. These Linux component checks do not
 establish native macOS recovery or identify the observed PAT timeout's network cause.
+
+Candidate-log component regressions retain custom catalog context-hint aliases through
+classification and historical readback. Native pane cases retain the selected marker for
+alias matches, including CLI projections without explanation text. Returned harnesses
+must identify an offered pair; identical offered duplicates do not create ambiguity.
+These checks do not establish live backend or inference compatibility.

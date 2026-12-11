@@ -597,3 +597,19 @@ def test_render_detail_decodes_model_aliases_and_preserves_malformed_aliases():
     assert "○ glm-5-3" in output
     assert "○ anthropic-aigw-999" in output
     assert "anthropic-aigw-115121" not in output
+
+
+def test_projected_explanation_alias_survives_without_explanation_text():
+    chosen = {"model": "system.ai.claude-sonnet", "harness": "claude"}
+    record = _detail_record(
+        selected_model="system.ai.claude-sonnet[1m]",
+        candidates=[chosen],
+        offered_route_options=[chosen],
+        ineligible_route_options=[],
+        selected_route_option=chosen,
+        candidate_evidence_source="explanation",
+    )
+    view = session_log.with_display_names(record)
+    assert view["candidate_evidence_source"] == "explanation"
+    assert view["selected_route_option"] == chosen
+    assert "● claude-sonnet  (selected)" in session_log.render_detail(record, now=2_000.0)

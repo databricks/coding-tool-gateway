@@ -996,8 +996,9 @@ def test_explanation_prefers_exact_catalog_name_over_dropped_context_hint():
         ),
     ],
 )
+@pytest.mark.parametrize("selected_harness", ["absent", None, "unoffered"])
 def test_gateway_wrappers_and_context_hint_preserve_valid_explanation(
-    tmp_path, monkeypatch, selected, execution_model, explanation_id
+    tmp_path, monkeypatch, selected, execution_model, explanation_id, selected_harness
 ):
     explanation = {
         **_EXPLANATION,
@@ -1014,7 +1015,14 @@ def test_gateway_wrappers_and_context_hint_preserve_valid_explanation(
                 {
                     "route_selection": [
                         {
-                            "route_option": {"model": selected},
+                            "route_option": {
+                                "model": selected,
+                                **(
+                                    {"harness": selected_harness}
+                                    if selected_harness != "absent"
+                                    else {}
+                                ),
+                            },
                             "params": {"routing_explanation": explanation},
                         }
                     ],
@@ -1042,6 +1050,29 @@ def test_gateway_wrappers_and_context_hint_preserve_valid_explanation(
     records = session_log.read_decisions("claude", "wrapped-session")
     assert len(records) == 1
     assert records[0]["explanation"] == explanation
+    view = session_log.with_display_names(records[0])
+    assert view["candidate_evidence_source"] == "explanation"
+    assert [(item["model"], item["harness"]) for item in view["candidates"]] == [
+        (selected, "claude")
+    ]
+    assert view["selected_route_option"] == {"model": selected, "harness": "claude"}
+    assert "Candidates" in session_log.render_detail(records[0])
+
+    legacy_record = {
+        key: value
+        for key, value in records[0].items()
+        if key
+        not in {
+            "candidate_evidence_source",
+            "offered_route_options",
+            "ineligible_route_options",
+            "selected_route_option",
+        }
+    }
+    legacy_record["candidates"] = records[0]["offered_route_options"]
+    historical_view = session_log.with_display_names(legacy_record)
+    assert historical_view["candidate_evidence_source"] == "explanation"
+    assert historical_view["selected_route_option"] == view["selected_route_option"]
 
 
 @pytest.mark.parametrize(
@@ -4424,3 +4455,25 @@ def test_claude_subagent_effort_uses_session_override(monkeypatch, tmp_path, ove
     )
     assert error is None
     assert first.reasoning_effort is None
+
+
+@pytest.mark.parametrize("harness", ["unoffered", None, [], {"bad": "harness"}])
+def test_unoffered_selected_harness_is_not_saved(harness):
+    offered = (("system.ai.claude-sonnet", "claude-code"),)
+    payload = {
+        "route_selection": [
+            {
+                "route_option": {
+                    "model": offered[0][0],
+                    "harness": harness,
+                }
+            }
+        ]
+    }
+    assert routing._selected_route_option(payload, offered) is None
+
+
+def test_identical_duplicate_offers_resolve_missing_selected_harness():
+    offered = (("system.ai.claude-sonnet", "claude-code"),) * 2
+    payload = {"route_selection": [{"route_option": {"model": offered[0][0]}}]}
+    assert routing._selected_route_option(payload, offered) == offered[0]

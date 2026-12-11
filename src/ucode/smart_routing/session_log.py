@@ -24,6 +24,7 @@ from ucode.smart_routing.routing import (
     RoutingDecision,
     _explanation_candidate_evidence,
     _explanation_matches_request_ids,
+    _explanation_model_aliases,
     _explanation_model_id,
     _parse_routing_explanation,
     draw_box,
@@ -392,10 +393,12 @@ def _stored_selected_route_option(
     if len(exact_matches) == 1:
         return exact_matches[0]
     if source == "explanation":
+        aliases = _explanation_model_aliases([option["model"] for option in candidates])
         alias_matches = [
             (option["model"], option.get("harness"))
             for option in candidates
-            if _explanation_model_id(option["model"]) == _explanation_model_id(selected)
+            if _explanation_model_id(option["model"])
+            == aliases.get(_explanation_model_id(selected))
         ]
         if len(alias_matches) == 1:
             return alias_matches[0]
@@ -444,7 +447,15 @@ def _decision_candidate_view(
                 == len(eligible_pairs) + len(ineligible_pairs)
                 and set(eligible_pairs + ineligible_pairs) == partition_pairs
                 and selected_option is not None
-                and selected_option[0] == selected
+                and (
+                    selected_option[0] == selected
+                    or source == "explanation"
+                    and isinstance(selected, str)
+                    and _explanation_model_id(selected_option[0])
+                    == _explanation_model_aliases([item["model"] for item in offered_options]).get(
+                        _explanation_model_id(selected)
+                    )
+                )
                 and selected_option in set(eligible_pairs)
             ):
                 return candidates, ineligible, offered_options, source, selected_option
@@ -479,9 +490,12 @@ def _decision_candidate_view(
             selected_option = _stored_selected_route_option(
                 record, selected, candidates, "explanation"
             )
+            aliases = _explanation_model_aliases([model for model, _ in offered_routes])
             if selected_option not in {
                 (option["model"], option.get("harness")) for option in candidates
-            } or _explanation_model_id(selected_option[0]) != _explanation_model_id(selected):
+            } or _explanation_model_id(selected_option[0]) != aliases.get(
+                _explanation_model_id(selected)
+            ):
                 return [], [], validated_offered, "unavailable", None
             return candidates, ineligible, validated_offered, "explanation", selected_option
     return [], [], offered_options, "unavailable", None

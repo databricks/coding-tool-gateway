@@ -70,7 +70,7 @@ const canonicalModel = (model: string): string => {
 
 // A catalog name may contain literal brackets, so exact IDs win; otherwise a trailing [1m]
 // is Claude Code's 1M-context hint, which the gateway's explanation omits.
-const explanationAliases = (models: readonly string[]): Map<string, string> => {
+export const explanationAliases = (models: readonly string[]): Map<string, string> => {
   const ids = models.map(explanationModelId)
   const aliases = new Map(ids.map((id) => [id, id]))
   for (const id of ids) {
@@ -171,17 +171,18 @@ export function classifyExplanationOptions(
     if (previous && (previous.model !== option.model || previous.harness !== option.harness)) return undefined
     if (!previous) offeredByIdentity.set(identity, option)
   }
+  const aliases = explanationAliases(offered.map(option => option.model))
   const eligible: Record<string, unknown>[] = []
   const notConsidered: Record<string, unknown>[] = []
   for (const model of explanation.models) {
-    const option = offeredByIdentity.get(explanationModelId(model.id))
+    const option = offeredByIdentity.get(aliases.get(model.id) ?? '')
     if (!option) return undefined
     const classified = { ...option, reason: model.reason }
     if (model.considered) eligible.push(classified)
     else notConsidered.push(classified)
   }
   if (!eligible.some((option) =>
-    explanationModelId(option.model as string) === explanationModelId(explanation.selectedModel))) {
+    explanationModelId(option.model as string) === aliases.get(explanation.selectedModel))) {
     return undefined
   }
   const classified = [...eligible, ...notConsidered]

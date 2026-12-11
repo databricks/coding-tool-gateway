@@ -1288,3 +1288,65 @@ test('explicit call effort without a routed override is not shown as routed', { 
   expect(tree).not.toContain('Effort:');
   await ui.unmount();
 });
+
+
+for (const [selected, offered, explanationId] of [
+  ['system.ai.claude-sonnet[1m]', 'system.ai.claude-sonnet', 'claude-sonnet'],
+  ['custom.catalog.model[1m]', 'custom.catalog.model[1m]', 'custom.catalog.model'],
+]) {
+  test(`marks explanation-selected alias ${selected}`, { options }, async ($, on) => {
+    const detailRecord = {
+      ...decision,
+      decision: {
+        ...decision.decision,
+        selected_model: selected,
+        candidates: [{ model: offered, harness: 'claude', display_name: 'chosen' }],
+        explanation: {
+          selected_model: explanationId, summary: 'Best fit.', task_understanding: [],
+          models: [{ id: explanationId, name: 'Chosen', selected: true, considered: true, reason: 'Best fit.' }],
+        },
+      },
+    };
+    on('session.id', () => ({ value: 'session-one' }));
+    on('ui.open', () => ({ value: { isPlaced: true } }));
+    on('process.run', ($, e) => ({ value: {
+      exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+        ? detailRecord : { v: 1, decisions: records }),
+    } }));
+    await $.command.run(command);
+    const ui = await $.ui.mount(pane);
+    await ui.press({ key: 'd1' });
+    const tree = JSON.stringify(await ui.drawn());
+    expect(tree).toContain('Candidates');
+    expect(tree.match(/● chosen/g)).toHaveLength(1);
+    expect(tree).not.toContain('Candidate details unavailable.');
+    await ui.unmount();
+  });
+}
+
+test('retains CLI-projected explanation selection without explanation text', { options }, async ($, on) => {
+  const chosen = { model: 'system.ai.claude-sonnet', harness: 'claude', display_name: 'chosen' };
+  const detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model: 'system.ai.claude-sonnet[1m]',
+      candidates: [chosen], offered_route_options: [chosen], ineligible_route_options: [],
+      selected_route_option: { model: chosen.model, harness: chosen.harness },
+      candidate_evidence_source: 'explanation',
+    },
+  };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: {
+    exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+      ? detailRecord : { v: 1, decisions: records }),
+  } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree.match(/● chosen/g)).toHaveLength(1);
+  expect(tree).not.toContain('Candidate details unavailable.');
+  await ui.unmount();
+});

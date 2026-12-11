@@ -1,5 +1,5 @@
 import type { EngineInterface, On, PluginOptions } from 'claude-code';
-import { claudeEffort, classifyExplanationOptions, effortReceiptPath, explanationModelId, parseRoutingExplanation, routedSpawnEffort, type RoutingExplanation } from './subagent-routing.ts';
+import { claudeEffort, classifyExplanationOptions, effortReceiptPath, explanationAliases, explanationModelId, parseRoutingExplanation, routedSpawnEffort, type RoutingExplanation } from './subagent-routing.ts';
 
 export const ROUTING_LOGS_PANE = 'smart-router-logs';
 export const LOGS_COMMAND_TIMEOUT_MS = 10000;
@@ -174,7 +174,11 @@ function parseDecision(raw: string, id: string): Detail {
           const matches = storedEligible.filter(option => option.model === d.selected_model);
           return matches.length === 1 ? matches[0] : undefined;
         })();
-      if (storedEligible.length > 0 && selectedMatches?.model === d.selected_model &&
+      const aliases = explanationAliases((offeredOptions as RouteOption[]).map(option => option.model));
+      const selectedModelMatches = selectedMatches && (selectedMatches.model === d.selected_model ||
+        evidenceSource === 'explanation' && explanationModelId(selectedMatches.model) ===
+          aliases.get(explanationModelId(d.selected_model)));
+      if (storedEligible.length > 0 && selectedModelMatches &&
         new Set(storedPairs).size === storedPairs.length &&
         new Set(storedPairs).size === expectedPairs.size &&
         [...expectedPairs].every(pair => storedPairs.includes(pair))) {
@@ -190,8 +194,9 @@ function parseDecision(raw: string, id: string): Detail {
     if (classified) {
       eligible = classified.eligible as RouteOption[];
       ineligible = classified.notConsidered as RouteOption[];
+      const aliases = explanationAliases(eligible.map(option => option.model));
       const selectedMatches = eligible.filter(option =>
-        explanationModelId(option.model) === explanationModelId(explanation.selectedModel));
+        explanationModelId(option.model) === aliases.get(explanation.selectedModel));
       if (selectedMatches.length === 1) {
         candidateEvidenceSource = 'explanation';
         selectedOption = selectedMatches[0];
@@ -579,7 +584,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         if (detail.candidateEvidenceSource !== 'unavailable') {
           children.push(Text({ dimColor: true, children: ['Candidates'] }));
           for (const candidate of detail.candidates) {
-            const isSelected = candidate.model === detail.selected &&
+            const isSelected = candidate.model === detail.selectedOption?.model &&
               (candidate.harness ?? null) === (detail.selectedOption?.harness ?? null);
             children.push(Text({ children: [`${isSelected ? '● ' : '○ '}${shortModel(candidate.model, candidate.display_name)}`] }));
           }

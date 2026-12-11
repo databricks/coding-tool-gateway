@@ -593,15 +593,16 @@ def _explanation_candidate_evidence(
             continue
         offered_by_identity.setdefault(identity, option)
 
+    aliases = _explanation_model_aliases([model for model, _ in offered_routes])
     eligible = []
     ineligible = []
     for model in explanation["models"]:
-        option = offered_by_identity.get(_explanation_model_id(model["id"]))
+        option = offered_by_identity.get(aliases.get(model["id"], ""))
         if option is None:
             return None
         evidence = RouteOptionEvidence(*option, reason=model["reason"])
         (eligible if model["considered"] else ineligible).append(evidence)
-    selected_identity = _explanation_model_id(explanation["selected_model"])
+    selected_identity = aliases.get(explanation["selected_model"])
     if (
         not eligible
         or selected_identity not in {_explanation_model_id(option.model) for option in eligible}
@@ -626,9 +627,13 @@ def _selected_route_option(
     model = option["model"]
     if "harness" in option:
         harness = option["harness"]
-        return (model, harness) if isinstance(harness, str) or harness is None else None
-    matches = [offered for offered in offered_routes if offered[0] == model]
-    return matches[0] if len(matches) == 1 else None
+        return (
+            (model, harness)
+            if (isinstance(harness, str) or harness is None) and (model, harness) in offered_routes
+            else None
+        )
+    matches = {offered for offered in offered_routes if offered[0] == model}
+    return next(iter(matches)) if len(matches) == 1 else None
 
 
 def _json_object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
