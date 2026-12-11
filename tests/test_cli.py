@@ -40,12 +40,12 @@ from tests.conftest import (
     loopback_json_server,
     metric_observations,
 )
-from ucode import agents, tls
+from ucode import agents, tls, ui
 from ucode.agents import copilot as copilot_agent
 from ucode.cli import app
 from ucode.codex_config import CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR
 from ucode.databricks import GatewayProbe
-from ucode.managed_config import ManagedConfigResult, normalize_managed_config
+from ucode.managed_config import ManagedConfigResult, normalize_managed_config, policy_receipt
 from ucode.mcp import McpRevertResult
 from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import orchestrator, session_log
@@ -12437,6 +12437,21 @@ class TestForcedLoginWithExternalBearer:
         assert self._run(monkeypatch) == ["https://ws.cloud.databricks.com"]
 
 
+# The configure modes a launch can follow. `ug configure` with no flag writes both machine-wide and
+# per-user settings, `--global` writes machine-wide settings only, and `--user` writes per-user only.
+CONFIGURE_MODES = {
+    "bare": ("global", False),
+    "global": ("global", True),
+    "user": ("user", False),
+}
+
+
+def _follow_configure_mode(monkeypatch, mode: str) -> None:
+    scope, machine_wide_only = CONFIGURE_MODES[mode]
+    monkeypatch.setattr(managed_files, "_config_scope", scope)
+    monkeypatch.setattr(managed_files, "_machine_wide_only", machine_wide_only)
+
+
 class TestChildStdoutLaunch:
     """Claude print mode and Codex exec/app-server reserve stdout for the child."""
 
@@ -12724,6 +12739,18 @@ class TestChildStdoutLaunch:
         captured = capfd.readouterr()
         assert captured.out == '{"result":"child output"}\n'
         assert "Gateway status" in captured.err
+
+    @pytest.mark.parametrize("mode", list(CONFIGURE_MODES))
+    def test_headless_launch_keeps_the_receipt_off_stdout(self, mode, monkeypatch):
+        """Scenario: `ug claude -p` hands stdout to Claude's JSON or text output, under each
+        configure mode. Expected: the receipt goes to stderr, so the agent's stdout is unchanged."""
+        _follow_configure_mode(monkeypatch, mode)
+        managed = {"update_time": "2026-12-01T09:00:00Z", "enabled_agents": {"claude": {}}}
+        with _launch_policy_patches(managed):
+            result = runner.invoke(app, ["claude", "--", "-p", "say hello"])
+        assert result.exit_code == 0, result.output
+        assert "Coding agent config" not in result.stdout
+        assert "Coding agent config" in result.stderr
 
 
 class TestHeadlessConfigureModelSource:
@@ -14085,3 +14112,43 @@ class TestForceAgentConfigCli:
         assert result.exit_code == 0, result.output
         assert seen == [True]
         assert mc_mod.force_agent_config_enabled() is False
+
+
+class TestLaunchReceipt:
+    """A local launch names the coding agent config it applies, and prints nothing when none applies."""
+
+    @pytest.fixture(params=list(CONFIGURE_MODES), autouse=True)
+    def configure_mode(self, request, monkeypatch):
+        _follow_configure_mode(monkeypatch, request.param)
+        return request.param
+
+    def test_launch_names_the_applied_revision(self):
+        """Scenario: a workspace config enables Claude, and the user runs `ug claude`.
+        Expected: the launch prints the workspace, the config's update time, and its receipt hash."""
+        managed = {"update_time": "2026-12-01T09:00:00Z", "enabled_agents": {"claude": {}}}
+        workspace = MINIMAL_STATE["workspace"]
+        expected = policy_receipt(workspace, managed)
+        with _launch_policy_patches(managed):
+            result = runner.invoke(app, ["claude"])
+        assert result.exit_code == 0, result.output
+        line = f"Coding agent config: {workspace} rev 2026-12-01T09:00:00Z ({expected['sha']})"
+        assert line in " ".join(result.output.split())
+
+    def test_launch_without_a_workspace_config_prints_no_receipt(self):
+        """Scenario: the workspace publishes no config, and the user runs `ug claude`.
+        Expected: no receipt line; the existing fail-open note says the launch uses its own settings."""
+        with _launch_policy_patches(None):
+            result = runner.invoke(app, ["claude"])
+        assert result.exit_code == 0, result.output
+        assert "Coding agent config" not in result.output
+        assert "No managed coding agent config found" in result.output
+
+    def test_quiet_startup_keeps_the_receipt_and_the_fail_open_notice(self, monkeypatch):
+        """Scenario: a Sandbox's ug launches with quiet startup, and no config is published.
+        Expected: the receipt still prints, and the fail-open notice prints as a warning."""
+        monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
+        with _launch_policy_patches(None):
+            result = runner.invoke(app, ["claude"])
+        assert result.exit_code == 0, result.output
+        assert "Coding agent config" not in result.output
+        assert "No managed coding agent config found" in result.output
