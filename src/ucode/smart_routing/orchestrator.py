@@ -1029,8 +1029,7 @@ def _codex_task_file(payload: dict) -> Path | None:
 def _discard_codex_task(payload: dict) -> None:
     path = _codex_task_file(payload)
     if path is not None:
-        with suppress(OSError):
-            path.unlink(missing_ok=True)
+        _remove_state_file(path)
 
 
 def _clear_previous_codex_tasks(payload: dict) -> None:
@@ -1041,10 +1040,9 @@ def _clear_previous_codex_tasks(payload: dict) -> None:
     try:
         for path in current.parent.glob(f"orchestrator-task-*-{session}"):
             if path != current:
-                with suppress(OSError):
-                    path.unlink(missing_ok=True)
-    except OSError:
-        return
+                _remove_state_file(path)
+    except OSError as error:
+        _log_state_failure("task cleanup", error)
 
 
 # The delegating-turn markers this session writes beside its controls, matched by the
@@ -2212,7 +2210,8 @@ def with_verbatim_brief(
     if agent == AGENT_CODEX:
         try:
             path.unlink()
-        except OSError:
+        except OSError as error:
+            _log_state_failure("task consume", error)
             return payload
     if note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} "):
         return payload
