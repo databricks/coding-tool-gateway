@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -13,11 +14,84 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli, config_io, skills
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
+from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.skills import SMART_ROUTER_SKILL
-from ucode.smart_routing import orchestrator, session_env, v2
+from ucode.smart_routing import orchestrator, pricing, session_env, v2
 
 runner = CliRunner()
+
+
+def test_reviewer_decline_explains_missing_prices(monkeypatch):
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {}))
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "reviewer"}}
+
+    reason = orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE)
+
+    assert reason is not None
+    assert "prices are unavailable" in reason
+    assert "not cheaper" not in reason
+
+
+@pytest.mark.parametrize(("child_rate", "declined"), [(9, False), (10, True), (11, True)])
+def test_reviewer_price_gate_uses_strict_root_boundary(monkeypatch, child_rate, declined):
+    def price(rate):
+        value = Decimal(rate)
+        return pricing.ModelPrice(input=value, output=value, cache_read=value, cache_write_5m=value)
+
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price(10), "child": price(child_rate)}),
+    )
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "reviewer"}}
+
+    result = orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE)
+
+    assert result == (orchestrator.SELECTIVE_DECLINE_REASON if declined else None)
+
+
+def test_explorer_filter_log_records_empty_menu_and_root_fallback(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {"rate": 1}))
+    monkeypatch.setattr(
+        orchestrator, "_blended", lambda _prices, model: Decimal(10 if model == "root" else 100)
+    )
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_session_root_model", lambda *_args: "root")
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "explorer"}}
+
+    assert orchestrator.explorer_route_models(payload, ["costly"], agent=AGENT_CLAUDE) == []
+    record = json.loads((tmp_path / orchestrator.EXPLORER_FILTER_LOG).read_text())
+    assert record["offered"] == []
+    assert record["fallback_root_model"] is True
+    pick = orchestrator.explorer_root_pick(payload, [], agent=AGENT_CLAUDE)
+    assert pick is not None and pick.model == "root"
+
+
+def test_session_marker_replaces_complete_json_atomically(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    payload = {"session_id": "s1"}
+    marker = orchestrator._delegation_marker(payload)
+    marker.write_text('{"existing": true}', encoding="utf-8")
+
+    with open_text_read_shared(marker) as previous:
+        orchestrator._mark_session(payload, "delegate")
+        assert json.load(previous) == {"existing": True}
+
+    assert json.loads(marker.read_text(encoding="utf-8")) == {"existing": True, "delegate": True}
+    assert not list(tmp_path.glob(f".{marker.name}.*.tmp"))
+
+
+def test_unreadable_controls_leave_pricing_unavailable(monkeypatch):
+    def unreadable(*_args, **_kwargs):
+        raise OSError("controls unreadable")
+
+    monkeypatch.setattr(orchestrator, "effective_environment", unreadable)
+    assert orchestrator._session_root_model({"session_id": "s1"}, AGENT_CLAUDE) == ""
+    assert orchestrator._orchestrator_context({"session_id": "s1"}, AGENT_CLAUDE) == ("", {})
 
 
 @pytest.mark.parametrize(
