@@ -274,6 +274,7 @@ from ucode.ui import (
     is_quiet_startup,
     print_err,
     print_heading,
+    print_important,
     print_kv,
     print_note,
     print_section,
@@ -5232,12 +5233,12 @@ def _launch_tool(
                     f"models ({', '.join(unservable)}); using your discovered models instead."
                 )
         elif self_managed_launch:
-            print_note(
+            print_important(
                 f"{TOOL_SPECS[tool]['display']} is self-managed on this machine; "
                 "your workspace's managed config isn't applied to it."
             )
         elif not coding_agent_config_feature_disabled:
-            print_note("No managed coding agent config found; using your own settings")
+            print_important("No managed coding agent config found; using your own settings")
         if family_defaults is not None:
             # Launch on the picker owner's models; the overlay keeps the cached ones in state.json.
             state.setdefault(MANAGED_OVERLAY_KEY, {}).setdefault(
@@ -7253,7 +7254,7 @@ def web_cmd() -> None:
     url = f"{normalize_workspace_url(workspace)}/ml/ai-gateway"
     print_kv("Unity Gateway", url)
     if not open_in_browser(url):
-        print_note("Could not open a browser. Open the URL above manually.")
+        print_important("Could not open a browser. Open the URL above manually.")
 
 
 @app.command("upgrade", rich_help_panel="Manage")

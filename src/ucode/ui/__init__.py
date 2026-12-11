@@ -186,6 +186,11 @@ def print_note(text: str) -> None:
     console.print(f"[dim]•[/dim] {text}")
 
 
+def print_important(text: str) -> None:
+    """A note quiet startup keeps: fail-open fallbacks must stay visible in Sandboxes too."""
+    console.print(f"[dim]•[/dim] {text}")
+
+
 def encodable_glyph(glyph: str, fallback: str) -> str:
     """Use ``fallback`` when a redirected Windows console cannot encode ``glyph``."""
     try:
