@@ -28,11 +28,14 @@ from typer.core import TyperCommand
 
 from ucode import cloud_compat, cloud_probe, ui
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
+from ucode.constants import UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.databricks import databricks_cli_path, list_profile_entries
 from ucode.launcher import exec_or_spawn
+from ucode.managed_config import applied_policy_receipt, receipt_revision
 from ucode.managed_files import OS, current_os
+from ucode.managed_resolve import managed_enabled_tools, reject_disabled_agent
 from ucode.os_compatibility.subprocess_cross_os import popen, run
-from ucode.state import load_state
+from ucode.state import is_self_managed, load_state
 from ucode.workspace import resolve_workspace, split_workspace_key
 
 app = typer.Typer(
@@ -547,11 +550,22 @@ def remote_checked(t: Target, endpoint: SSHEndpoint, command: str) -> str:
     return result.stdout
 
 
+def _forwarded_environment() -> list[str]:
+    """`KEY=VALUE` settings the Sandbox's ug must see because they change which config it applies.
+
+    `UG_FORCE_AGENT_CONFIG` includes opt-in configs; leaving it behind would make the Sandbox apply
+    a different config than this machine, which the receipt check then refuses.
+    """
+    value = os.environ.get(UG_FORCE_AGENT_CONFIG_ENV_VAR)
+    return [f"{UG_FORCE_AGENT_CONFIG_ENV_VAR}={value}"] if value else []
+
+
 def modern_launch_argv(agent: str, args: list[str], host: str, executable: str) -> list[str]:
     return [
         "env",
         "_UCODE_DISPATCH_ACTIVE=1",
         f"{ui.QUIET_STARTUP_ENV}=1",
+        *_forwarded_environment(),
         executable,
         agent,
         "--workspace",
@@ -800,7 +814,7 @@ def with_exit_instructions(command: str, instructions: str) -> str:
 
 @dataclass(frozen=True)
 class RemoteStatus:
-    """What the Sandbox's ug reports about its startup and workspace authentication."""
+    """What the Sandbox's ug reports about its startup, authentication and coding agent config."""
 
     protocol: int
     credential_available: bool
@@ -808,10 +822,14 @@ class RemoteStatus:
     workspace: str | None
     profile: str | None
     executable: str
+    # The receipt of the config the Sandbox's ug applies (protocol 2+); None when it applies none.
+    cac: dict | None = None
+    # Why the Sandbox could not read its config; set only when `cac` is unknown, not absent.
+    cac_error: str | None = None
 
 
 def _probe_command(host: str) -> str:
-    probe = shlex.join(["ug", "cloud-probe", host])
+    probe = shlex.join(["env", *_forwarded_environment(), "ug", "cloud-probe", host])
     return login_shell(
         "command -v ug >/dev/null || { echo 'Sandbox image must provide ug on PATH.' >&2; exit 127; }; "
         f"exec {probe}"
@@ -853,11 +871,15 @@ def _parse_probe(text: str) -> dict | None:
     return payload if isinstance(payload, dict) else None
 
 
-def _status(payload: dict, *, default_protocol: int = cloud_probe.PROBE_PROTOCOL) -> RemoteStatus:
+def _status(
+    payload: dict, *, default_protocol: int = cloud_probe.MODERN_LAUNCH_PROTOCOL
+) -> RemoteStatus:
     protocol = payload.get("protocol")
     workspace = payload.get("workspace")
     profile = payload.get("profile")
     executable = payload.get("executable")
+    cac = payload.get("cac")
+    cac_error = payload.get("cac_error")
     return RemoteStatus(
         protocol=protocol if isinstance(protocol, int) else default_protocol,
         credential_available=payload.get("credential_available") is True,
@@ -867,11 +889,18 @@ def _status(payload: dict, *, default_protocol: int = cloud_probe.PROBE_PROTOCOL
         executable=executable
         if isinstance(executable, str) and executable.startswith("/")
         else "ug",
+        cac=cac if isinstance(cac, dict) and isinstance(cac.get("sha"), str) else None,
+        cac_error=cac_error if isinstance(cac_error, str) and cac_error else None,
     )
 
 
-def ensure_remote_auth(t: Target, endpoint: SSHEndpoint, agent: str, status: RemoteStatus) -> None:
-    """Use the image's service-mounted credential. Repair only an unconfigured Sandbox."""
+def ensure_remote_auth(
+    t: Target, endpoint: SSHEndpoint, agent: str, status: RemoteStatus
+) -> RemoteStatus:
+    """Use the image's service-mounted credential. Repair only an unconfigured Sandbox.
+
+    Returns the Sandbox's status after any repair, since a repair changes the config it applies.
+    """
     if not status.credential_available:
         raise RuntimeError(
             "Sandbox-provided Databricks authentication is missing or belongs to a different "
@@ -879,7 +908,7 @@ def ensure_remote_auth(t: Target, endpoint: SSHEndpoint, agent: str, status: Rem
             "to refresh its service-mounted credentials, or contact the Sandbox administrator."
         )
     if status.configured:
-        return
+        return status
     if status.workspace is not None:
         if ui.normalize_workspace_url(status.workspace) != ui.normalize_workspace_url(t.host):
             raise RuntimeError(
@@ -892,7 +921,7 @@ def ensure_remote_auth(t: Target, endpoint: SSHEndpoint, agent: str, status: Rem
             "Sandbox ug uses a different profile or authentication mode. Continuing without "
             "changing it."
         )
-        return
+        return status
     configure = login_shell(
         shlex.join(
             [
@@ -910,11 +939,104 @@ def ensure_remote_auth(t: Target, endpoint: SSHEndpoint, agent: str, status: Rem
         )
     )
     remote_checked(t, endpoint, configure)
-    if not remote_status(t, endpoint).configured:
+    repaired = remote_status(t, endpoint)
+    if not repaired.configured:
         raise RuntimeError(
             "Remote ug did not save the Sandbox authentication configuration. "
             "Stopped before launching the agent to avoid an unusable browser login."
         )
+    return repaired
+
+
+def _launch_state(t: Target) -> dict:
+    """Local state selected for ``t``'s workspace, so the receipt is read for that workspace.
+
+    A saved state for another workspace must not supply its custom OAuth profile or its
+    self-managed list to this launch.
+    """
+    saved = load_state()
+    saved_workspace = saved.get("workspace")
+    if (
+        isinstance(saved_workspace, str)
+        and saved_workspace
+        and resolve_workspace(saved_workspace) == t.key
+    ):
+        return {**saved, "profile": t.profile}
+    return {"workspace": t.host, "profile": t.profile}
+
+
+def _local_policy(t: Target, agent: str) -> dict | None:
+    """Refuse a launch this machine's workspace config rules out, before any Sandbox exists.
+
+    Returns the receipt of the config this machine applies to ``agent``, or None when it applies
+    none. Refusals are the workspace guard (an installed policy for another workspace), a spec the
+    build cannot read, and an agent the managed config does not enable.
+    """
+    state = _launch_state(t)
+    # A headless launch's stdout is the agent's, so any warning the read prints goes to stderr.
+    with contextlib.redirect_stdout(sys.stderr):
+        manifest, receipt = applied_policy_receipt(state)
+    if agent not in managed_enabled_tools(manifest or {}) and is_self_managed(state, agent):
+        # Self-managed here: the agent runs outside the workspace config, as a local launch does.
+        return None
+    reject_disabled_agent(manifest, agent)
+    return receipt
+
+
+def _verify_sandbox_policy(local: dict | None, remote: RemoteStatus) -> None:
+    """Refuse a launch whose Sandbox would apply a different coding agent config than this machine.
+
+    The Sandbox signs in as its own service-mounted identity, so a per-identity override can make
+    its config differ even when the workspace config matches. Matching receipts are printed; a
+    Sandbox that applies none while this machine applies one is refused, since the policy would be
+    silently absent there. An absent config on both sides needs no line.
+    """
+    if remote.protocol < cloud_probe.CAC_PROTOCOL:
+        if local is None:
+            return
+        raise RuntimeError(
+            f"This machine applies coding agent config {receipt_revision(local)}, but this "
+            "Sandbox image's ug cannot report its config. Launch refused before the agent started. "
+            "Upgrade ug in the Sandbox image, then retry."
+        )
+    if remote.cac_error is not None:
+        if local is None:
+            ui.print_warning_err(
+                f"The Sandbox could not read its coding agent config ({remote.cac_error}). "
+                "This machine applies none, so launching without verifying the Sandbox."
+            )
+            return
+        raise RuntimeError(
+            f"This machine applies coding agent config {receipt_revision(local)}, but the "
+            f"Sandbox could not read its config: {remote.cac_error}. Launch refused before the "
+            "agent started. Fix the Sandbox's ug configuration, then retry."
+        )
+    if local is None:
+        if remote.cac is not None:
+            ui.print_warning_err(
+                f"The Sandbox applies coding agent config {receipt_revision(remote.cac)}, but "
+                "this machine applies none. Launching with the Sandbox's config."
+            )
+        return
+    if remote.cac is None:
+        raise RuntimeError(
+            f"This machine applies coding agent config {receipt_revision(local)}, but the Sandbox "
+            "applies none. Launch refused before the agent started. The Sandbox's ug may not "
+            "have read the workspace config; run `ug configure` inside the Sandbox, then retry."
+        )
+    if remote.cac["sha"] == local["sha"]:
+        ui.print_receipt(
+            f"Sandbox applied coding agent config {receipt_revision(remote.cac)}, matches local",
+            stderr=True,
+        )
+        return
+    raise RuntimeError(
+        f"This machine applies coding agent config {receipt_revision(local)}, but the Sandbox "
+        f"applies {receipt_revision(remote.cac)}. Launch refused before the agent started. "
+        "Per-identity overrides can make the Sandbox's config differ, because it signs in as its "
+        "own identity. Run `ug configure` inside the Sandbox to refresh its copy, or use a "
+        "Sandbox whose config matches."
+    )
 
 
 def _status_spinner(message: str, enabled: bool):
@@ -1035,6 +1157,8 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
     exit_code = 0
     show_progress = not headless and _terminal_attached()
     try:
+        # Before any Sandbox exists, so a refusal here creates nothing to clean up.
+        local_receipt = _local_policy(t, agent)
         if not headless:
             sid, args, session = choose_previous(t, agent, args, region)
             if agent == "claude" and not native_session_requested(agent, region):
@@ -1063,7 +1187,8 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
         endpoint = ssh_endpoint(t, sid)
         with _status_spinner("Checking Sandbox...", show_progress):
             status = remote_status(t, endpoint)
-            ensure_remote_auth(t, endpoint, agent, status)
+            status = ensure_remote_auth(t, endpoint, agent, status)
+        _verify_sandbox_policy(local_receipt, status)
         if resumed and agent == "claude" and session:
             _require_saved_transcript(t, endpoint, sid, session)
         if status.protocol > cloud_probe.PROBE_PROTOCOL:
@@ -1073,7 +1198,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
             )
         # The CLI reads the selected workspace from the environment for list, delete and ssh.
         apply_environment(t)
-        if status.protocol >= cloud_probe.PROBE_PROTOCOL:
+        if status.protocol >= cloud_probe.MODERN_LAUNCH_PROTOCOL:
             remote = remote_command(
                 t,
                 modern_launch_argv(agent, args, t.host, status.executable),

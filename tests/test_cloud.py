@@ -17,7 +17,10 @@ from unittest.mock import Mock
 import pytest
 from typer.testing import CliRunner
 
+from ucode import cli as cli_mod
 from ucode import cloud, cloud_compat, cloud_probe, ui
+from ucode import managed_config as managed_config_mod
+from ucode.constants import UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.managed_files import OS
 
 SSH = "/usr/bin/ssh"
@@ -46,8 +49,43 @@ MODERN_PAYLOAD = {
 }
 
 
+WORKSPACE = MODERN_PAYLOAD["workspace"]
+
+
 def _ok(stdout: str = "", returncode: int = 0, stderr: str = ""):
     return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def coding_agent_config(
+    *, update_time: str = "2026-12-01T09:00:00Z", agents=("CODING_AGENT_CLAUDE_CODE",)
+) -> dict:
+    """A CodingAgentConfig in the wire shape the workspace listing returns."""
+    return {
+        "update_time": update_time,
+        "enabled_agents": [{"agent": agent, "config": {}} for agent in agents],
+    }
+
+
+def receipt_for(raw: dict) -> dict:
+    """The receipt the workspace policy produces. The Sandbox reports the same one when it matches."""
+    return managed_config_mod.policy_receipt(
+        WORKSPACE, managed_config_mod.normalize_managed_config(raw)
+    )
+
+
+def remote_receipt(**overrides) -> dict:
+    """A receipt as the Sandbox's ug reports it, for a configuration that is not this machine's."""
+    return {
+        "workspace": WORKSPACE,
+        "update_time": "2026-11-01T00:00:00Z",
+        "sha": "0123456789ab",
+        "source": "machine",
+    } | overrides
+
+
+def plain(text: str) -> str:
+    """Terminal output with wrapping collapsed, so assertions read sentences, not line breaks."""
+    return " ".join(text.split())
 
 
 class FakeCloud:
@@ -58,6 +96,7 @@ class FakeCloud:
         self.deleted: list[str] = []
         self.created_names: list[str] = []
         self.child_commands: list[str] = []
+        self.probe_commands: list[str] = []
         self.configure_commands: list[str] = []
         self.probe = dict(MODERN_PAYLOAD)
         self.probe_after_configure: dict | None = None
@@ -70,7 +109,25 @@ class FakeCloud:
         self.exec_argv: list[str] | None = None
         self.state: dict = {}
         self.spawned_or_exec: list = []
+        # The workspace's listing for this machine's identity; None means no managed config.
+        self.local_listing: list[dict] = []
 
+        monkeypatch.setattr(managed_config_mod, "get_databricks_token", lambda *_a: "token")
+        monkeypatch.setattr(
+            managed_config_mod,
+            "fetch_databricks_token_without_reauth",
+            lambda *_a: "token",
+        )
+        monkeypatch.setattr(
+            managed_config_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *_a, **_kw: (None, "HTTP 404 Not Found"),
+        )
+        monkeypatch.setattr(
+            managed_config_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a, **_kw: (list(self.local_listing), None),
+        )
         monkeypatch.setattr(cloud, "SESSION_DIR", tmp_path / "sessions")
         monkeypatch.setattr(cloud, "load_state", lambda: self.state)
         monkeypatch.setattr(cloud.shutil, "which", lambda name: SSH if name == "ssh" else None)
@@ -117,6 +174,7 @@ class FakeCloud:
         return _ok()
 
     def _probe(self, command):
+        self.probe_commands.append(command)
         if self.on_probe:
             self.on_probe()
         if self.legacy_image and "cloud-probe" in command:
@@ -1163,3 +1221,290 @@ def test_sandbox_row_name_must_have_the_sandboxes_prefix():
     assert cloud.sandbox_id({"name": "abc"}) is None
     assert cloud.sandbox_id({"name": "sandboxes/bad id"}) is None
     assert cloud.sandbox_id(None) is None
+
+
+# Coding agent configuration: a Sandbox must apply the workspace config this machine applies.
+
+
+def _sandbox_reports(fake, *, cac=None, cac_error=None, protocol=2):
+    fake.probe = dict(MODERN_PAYLOAD, protocol=protocol, cac=cac, cac_error=cac_error)
+
+
+def test_matching_configs_launch_and_print_the_receipt(fake, monkeypatch):
+    """Scenario: this machine and the Sandbox apply the same workspace config; `ug cloud claude -p`.
+    Expected: the agent runs in the Sandbox and the output names the matched revision."""
+    raw = coding_agent_config()
+    fake.local_listing = [raw]
+    _sandbox_reports(fake, cac=receipt_for(raw))
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "Sandbox applied coding agent config" in plain(result.output)
+    assert "matches local" in plain(result.stderr)
+    assert "matches local" not in result.stdout
+    assert receipt_for(raw)["sha"] in result.output
+
+
+def test_mismatched_configs_refuse_before_the_agent_and_delete_the_owned_sandbox(fake):
+    """Scenario: the Sandbox applies a config that differs from this machine's.
+    Expected: the agent never starts, both revisions are shown, and the Sandbox this run created is
+    deleted."""
+    local = coding_agent_config()
+    fake.local_listing = [local]
+    _sandbox_reports(fake, cac=remote_receipt())
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert fake.deleted == ["test-sbx"]
+    output = plain(result.output)
+    assert "Launch refused before the agent started" in output
+    assert receipt_for(local)["sha"] in result.output
+    assert "0123456789ab" in result.output
+    assert "Per-identity overrides" in output
+
+
+def test_mismatch_on_a_reused_sandbox_refuses_and_keeps_it(fake):
+    """Scenario: the same mismatch against a Sandbox selected with --id.
+    Expected: refused before the agent; the Sandbox is retained with its commands, not deleted."""
+    fake.local_listing = [coding_agent_config()]
+    _sandbox_reports(fake, cac=remote_receipt())
+    result = invoke("--profile", "test", "--id", "existing", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert fake.deleted == []
+    assert "Sandbox retained: existing" in result.output
+
+
+def test_sandbox_applying_no_config_is_refused_when_this_machine_applies_one(fake):
+    """Scenario: the workspace config reaches this machine but the Sandbox's ug applies none.
+    Expected: refused before the agent; the reason says the Sandbox applies none."""
+    fake.local_listing = [coding_agent_config()]
+    _sandbox_reports(fake, cac=None)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert "the Sandbox applies none" in plain(result.output)
+
+
+def test_unreadable_sandbox_config_is_refused_when_this_machine_applies_one(fake):
+    """Scenario: the Sandbox's ug cannot read the workspace config, but this machine can.
+    Expected: refused before the agent, with the Sandbox's read error shown."""
+    fake.local_listing = [coding_agent_config()]
+    _sandbox_reports(fake, cac=None, cac_error="HTTP 503 Service Unavailable")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert "HTTP 503 Service Unavailable" in result.output
+
+
+def test_unreadable_sandbox_config_warns_when_this_machine_applies_none(fake):
+    """Scenario: neither side has a config for this identity, but the Sandbox's read failed.
+    Expected: the launch proceeds with a warning that the Sandbox was not verified."""
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=None, cac_error="HTTP 503 Service Unavailable")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "could not read its coding agent config" in plain(result.output)
+
+
+def test_sandbox_config_is_reported_when_this_machine_applies_none(fake):
+    """Scenario: the Sandbox applies a workspace config and this machine applies none.
+    Expected: the launch proceeds with a warning naming the Sandbox's revision."""
+    raw = coding_agent_config()
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=receipt_for(raw))
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "this machine applies none" in plain(result.output)
+
+
+def test_no_config_on_either_side_launches_without_a_receipt(fake):
+    """Scenario: neither this machine nor the Sandbox has a managed config.
+    Expected: the launch proceeds and no receipt line is printed."""
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=None)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "coding agent config" not in plain(result.output)
+
+
+def test_protocol_one_sandbox_is_refused_when_this_machine_applies_a_config(fake):
+    """Scenario: an image whose ug predates the receipt, with a workspace config on this machine.
+    Expected: refused before the agent, since the Sandbox cannot show it applies the same config."""
+    fake.local_listing = [coding_agent_config()]
+    fake.probe = dict(MODERN_PAYLOAD)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert "cannot report its config" in plain(result.output)
+
+
+def test_protocol_one_sandbox_still_launches_without_a_local_config(fake):
+    """Scenario: an older image and no workspace config on this machine.
+    Expected: the launch proceeds unchanged on the modern startup path."""
+    fake.local_listing = []
+    fake.probe = dict(MODERN_PAYLOAD)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "/usr/local/bin/ug" in fake.child_commands[0]
+
+
+def test_config_applied_during_sandbox_setup_is_the_one_verified(fake):
+    """Scenario: the Sandbox is unconfigured, so its setup writes its config before the check.
+    Expected: the receipt compared is the one the configured Sandbox reports, and it matches."""
+    raw = coding_agent_config()
+    fake.local_listing = [raw]
+    fake.probe = dict(MODERN_PAYLOAD, protocol=2, configured=False, workspace=None, cac=None)
+    fake.probe_after_configure = dict(
+        MODERN_PAYLOAD, protocol=2, configured=True, cac=receipt_for(raw)
+    )
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.configure_commands
+    assert "matches local" in plain(result.output)
+
+
+def test_local_policy_newer_than_this_build_stops_before_any_sandbox(fake):
+    """Scenario: the workspace publishes a config this ug cannot read.
+    Expected: refused with the spec error, and no Sandbox is created."""
+    raw = {**coding_agent_config(), "spec_version": managed_config_mod.MAX_SPEC_VERSION + 1}
+    fake.local_listing = [raw]
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.created_names == []
+    assert "spec_version" in result.output
+
+
+def test_agent_the_config_does_not_enable_is_refused_before_any_sandbox(fake):
+    """Scenario: the workspace enables only Codex and the user runs `ug cloud claude`.
+    Expected: refused before a Sandbox is created, with the same guidance as a local launch."""
+    fake.local_listing = [coding_agent_config(agents=("CODING_AGENT_CODEX",))]
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.created_names == []
+    assert "doesn't enable Claude" in plain(result.output)
+
+
+def test_workspace_guard_refuses_another_installed_workspace_before_any_sandbox(fake):
+    """Scenario: this machine's policy is installed for another workspace, and the launch targets
+    this one. Expected: refused before a Sandbox is created, naming the installed workspace."""
+    installed = "https://installed.cloud.databricks.com"
+    path = managed_config_mod.MANAGED_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"workspace": installed, "config": coding_agent_config()}), encoding="utf-8"
+    )
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.created_names == []
+    assert f"This machine is managed for {installed}" in plain(result.output)
+
+
+def test_force_agent_config_reaches_the_sandbox_probe_and_launch(fake, monkeypatch):
+    """Scenario: the user opts in to opt-in configs locally with UG_FORCE_AGENT_CONFIG.
+    Expected: the Sandbox's probe and launch both see the same setting."""
+    monkeypatch.setenv(UG_FORCE_AGENT_CONFIG_ENV_VAR, "1")
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=None)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert f"{UG_FORCE_AGENT_CONFIG_ENV_VAR}=1" in fake.probe_commands[0]
+    assert f"{UG_FORCE_AGENT_CONFIG_ENV_VAR}=1" in fake.child_commands[0]
+
+
+def test_force_agent_config_is_not_sent_when_unset(fake, monkeypatch):
+    monkeypatch.delenv(UG_FORCE_AGENT_CONFIG_ENV_VAR, raising=False)
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=None)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert UG_FORCE_AGENT_CONFIG_ENV_VAR not in fake.child_commands[0]
+
+
+def test_receipt_and_fail_open_notice_stay_visible_under_quiet_startup(monkeypatch, capsys):
+    """Scenario: a Sandbox's ug runs with quiet startup, and this workspace publishes no config.
+    Expected: the receipt line still prints on the status stream, and the fail-open notice prints
+    as a warning."""
+    monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
+    ui.print_receipt("Coding agent config: none")
+    cli_mod._note_no_managed_config()
+    output = capsys.readouterr()
+    assert "Coding agent config: none" in output.out
+    assert "No managed coding agent config found; using your own settings" in output.out
+
+
+def test_fail_open_notice_is_a_note_outside_quiet_startup(monkeypatch, capsys):
+    monkeypatch.delenv(ui.QUIET_STARTUP_ENV, raising=False)
+    cli_mod._note_no_managed_config()
+    assert "No managed coding agent config found" in capsys.readouterr().out
+
+
+def _probe_home(monkeypatch, tmp_path, *, token: bool = True) -> None:
+    home = tmp_path / "probe-home"
+    home.mkdir(exist_ok=True)
+    body = "token = dapi-secret-value-0123456789\n" if token else ""
+    (home / ".databrickscfg").write_text(f"[DEFAULT]\nhost = {WORKSPACE}\n{body}")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        cloud_probe,
+        "load_state",
+        lambda: {"workspace": WORKSPACE, "profile": "DEFAULT", "use_pat": True},
+    )
+
+
+def test_probe_reports_the_applied_config_and_keeps_stdout_a_single_json_object(
+    fake, monkeypatch, tmp_path, capsys
+):
+    """Scenario: the Sandbox's ug reads a saved config while the live read fails and warns.
+    Expected: the probe reports the saved config's receipt, and its prints go to stderr."""
+    _probe_home(monkeypatch, tmp_path)
+    raw = coding_agent_config()
+    managed_config_mod.save_managed_state(WORKSPACE, raw)
+    monkeypatch.setattr(
+        managed_config_mod,
+        "fetch_managed_coding_agent_configs",
+        lambda *_a, **_kw: ([], "HTTP 503 Service Unavailable"),
+    )
+    payload = json.loads(cloud_probe.probe_json(WORKSPACE))
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Could not read your managed configuration" in captured.err
+    assert payload["cac"]["sha"] == receipt_for(raw)["sha"]
+    assert payload["cac_error"] is None
+    assert payload["protocol"] == cloud_probe.PROBE_PROTOCOL == 2
+
+
+def test_probe_without_the_sandbox_credential_reads_no_token(fake, monkeypatch, tmp_path):
+    """Scenario: the Sandbox has no service-mounted credential.
+    Expected: the probe does not look up a token (which could start a browser login) and says why."""
+    _probe_home(monkeypatch, tmp_path, token=False)
+    monkeypatch.setattr(
+        managed_config_mod,
+        "get_databricks_token",
+        lambda *_a: pytest.fail("the probe must not look up a token without a credential"),
+    )
+    payload = cloud_probe.status(WORKSPACE)
+    assert payload["cac"] is None
+    assert "authentication is missing" in payload["cac_error"]
+
+
+def test_probe_reports_a_policy_newer_than_this_build_as_an_error(fake, monkeypatch, tmp_path):
+    """Scenario: the workspace publishes a config newer than the Sandbox's ug supports.
+    Expected: the probe reports an error rather than a receipt, so the launcher refuses."""
+    _probe_home(monkeypatch, tmp_path)
+    raw = {**coding_agent_config(), "spec_version": managed_config_mod.MAX_SPEC_VERSION + 1}
+    fake.local_listing = [raw]
+    payload = cloud_probe.status(WORKSPACE)
+    assert payload["cac"] is None
+    assert "newer Unity Gateway" in payload["cac_error"]
+
+
+def test_remote_status_parses_only_a_receipt_with_a_sha(fake):
+    good = cloud._status({"protocol": 2, "cac": remote_receipt(), "cac_error": None})
+    assert good.cac is not None and good.cac_error is None
+    malformed = cloud._status({"protocol": 2, "cac": {"update_time": "x"}, "cac_error": ""})
+    assert malformed.cac is None and malformed.cac_error is None

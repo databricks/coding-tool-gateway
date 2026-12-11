@@ -84,6 +84,46 @@ SSH uses the Databricks CLI's own settings: its ProxyCommand reaches the Sandbox
 port forwarding, and its host-key checking stays strict. If the Sandbox's host key changes, the
 launch stops and explains how to proceed.
 
+## Coding agent configuration
+
+A Sandbox applies the same workspace coding agent configuration (the managed config your admin
+publishes) that this machine applies for the same workspace. The Sandbox's ug reads the config it
+saved when it was configured with the Sandbox's service-mounted credential, so the Sandbox does not
+need your local files.
+
+Before the agent starts, `ug cloud` compares a receipt from each side: the workspace, the config's
+update time (`rev`), and a short hash of its content. A matching Sandbox prints one line:
+
+    Sandbox applied coding agent config rev 2026-12-01T09:00:00Z (0123456789ab), matches local
+
+Every local agent launch also prints `Coding agent config: <workspace> rev ... (...)`, or
+`Coding agent config: none` when the workspace publishes none. The Sandbox's ug prints the same line
+even with quiet startup, so its startup output shows which config it applies.
+
+The launch is refused before the agent starts when:
+
+- the Sandbox applies a different config, or none while this machine applies one, or cannot read its
+  config; an owned Sandbox is deleted and a Sandbox selected with `--id` is kept with its commands.
+  The Sandbox signs in as its own identity, so a per-identity override can make its config differ
+  even when the workspace config matches. Run `ug configure` inside the Sandbox to refresh its copy;
+- the Sandbox's ug is too old to report its config (protocol 1) and this machine applies one;
+- this machine's installed policy is for another workspace, or the workspace's config needs a newer
+  ug, or the config does not enable the agent you ran. These are checked before any Sandbox is created.
+
+When this machine applies no config and the Sandbox applies one, the launch proceeds with a warning.
+When the Sandbox's read fails and this machine applies none, the launch proceeds with a warning that
+the Sandbox was not verified.
+
+Enforcement in a Sandbox is per user and server-side. `ug configure` writes machine-wide (root-owned)
+Claude and Codex settings on a machine; a Sandbox launch never installs them, and without sudo a Sandbox
+may not be able to write them, so the Sandbox relies on its per-user settings and the server. The
+`UG_FORCE_AGENT_CONFIG` setting is forwarded so both sides include opt-in configs.
+
+A launch applies the saved copy of the config and reads the workspace only when none is saved, as
+local launches do. The `ug cloud` check also asks the workspace for the config once per launch, to
+refuse a config the Sandbox's ug cannot read. Skills are downloaded only by `ug configure`; a launch refreshes skills already downloaded,
+at most once per update interval.
+
 ## Terminal and limits
 
 Terminal type, color variables and initial dimensions are forwarded; credentials and other local
