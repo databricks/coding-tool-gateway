@@ -1209,7 +1209,7 @@ def prompt_route_output(
     # Every prompt starts a clean turn, so stale delegate state never outlives a disable.
     reset_turn(payload)
     if not _orchestrating(agent):
-        _write_turn_path(native=False)
+        _write_turn_path(payload, agent=agent, native=False)
         return None
     _remember_user_task(payload, agent=agent)
     root, prices = _orchestrator_context(payload, agent)
@@ -1221,7 +1221,7 @@ def prompt_route_output(
     if skill or child is None or root_cost is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
         # No delegated marker: the tool gate's guard only pays for a process start
         # on turns that actually carry the pinned owner.
-        _write_turn_path(native=True)
+        _write_turn_path(payload, agent=agent, native=True)
         if skill:
             # The user's installed skill owns the session's spawns this turn.
             return None
@@ -1236,7 +1236,7 @@ def prompt_route_output(
             skills.skill_entrypoint(skill_directory(), agent).read_text(encoding="utf-8")
         except (OSError, UnicodeError, ValueError):
             # An unreadable or corrupt skill never activates a half-trusted workflow.
-            _write_turn_path(native=True)
+            _write_turn_path(payload, agent=agent, native=True)
             return None
         workflow = _compact_workflow_context()
         delivery = _answer_delivery_context()
@@ -1244,7 +1244,7 @@ def prompt_route_output(
         workflow = active_context(agent)
         if workflow is None:
             # An unreadable or corrupt skill never activates a half-trusted workflow.
-            _write_turn_path(native=True)
+            _write_turn_path(payload, agent=agent, native=True)
             return None
         delivery = ""
     path = _session_file(payload, "pick")
@@ -1252,7 +1252,7 @@ def prompt_route_output(
         # No session identity to pin for, so the turn cannot carry a pinned owner:
         # it runs native like every other keystone failure, with the instruction that
         # supersedes the standing delegation guidance for the turn.
-        _write_turn_path(native=True)
+        _write_turn_path(payload, agent=agent, native=True)
         return _native_turn_output()
     try:
         path.write_text(
@@ -1263,9 +1263,9 @@ def prompt_route_output(
         )
     except OSError:
         # The pinned pick is the delegate turn's keystone: without it the turn runs native.
-        _write_turn_path(native=True)
+        _write_turn_path(payload, agent=agent, native=True)
         return _native_turn_output()
-    _write_turn_path(native=False)
+    _write_turn_path(payload, agent=agent, native=False)
     _mark_session(payload, "delegate")
     instruction = (
         PROMPT_DELEGATE_CONTEXT[agent]
@@ -1298,6 +1298,16 @@ def _native_turn_output() -> dict:
     }
 
 
+# The flags the Claude mod's spawn-rewrite gate reads (register.ts's reviewableSpawn);
+# the owner-contract test compares this set with the mod's so neither side drifts alone.
+BRIEF_ATTACHMENT_FLAGS = (
+    "CLAUDE_CODE_AUTO_MODE_SERVER",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "DISABLE_TELEMETRY",
+    "DO_NOT_TRACK",
+)
+
+
 def brief_attachment_available(*, agent: str) -> bool:
     """Whether the spawn path can attach the verbatim request to the owner's brief.
 
@@ -1309,18 +1319,12 @@ def brief_attachment_available(*, agent: str) -> bool:
     """
     if agent != AGENT_CLAUDE:
         return True
-    if os.environ.get("CLAUDE_CODE_AUTO_MODE_SERVER") == "1":
+    flags = {flag: os.environ.get(flag) for flag in BRIEF_ATTACHMENT_FLAGS}
+    if flags["CLAUDE_CODE_AUTO_MODE_SERVER"] == "1":
         return False
-    if os.environ.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") or os.environ.get(
-        "DISABLE_TELEMETRY"
-    ):
+    if flags["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] or flags["DISABLE_TELEMETRY"]:
         return False
-    return (os.environ.get("DO_NOT_TRACK") or "").strip().lower() not in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    return (flags["DO_NOT_TRACK"] or "").strip().lower() not in ("1", "true", "yes", "on")
 
 
 def _compact_workflow_context() -> str:
@@ -1461,28 +1465,43 @@ def owner_task_digest(payload: dict) -> str | None:
         return None
 
 
-def _write_turn_path(*, native: bool) -> None:
-    """Record this turn's path for the mod and hooks; False clears it."""
+def _turn_marker(payload: dict, agent: str) -> Path | None:
+    """The native-turn marker's path: session-keyed on Codex, mod-visible on Claude.
+
+    One launch directory serves several Codex conversations, so theirs is keyed by
+    session id like every other turn file. Claude's native mod reads the marker by its
+    fixed name beside the session controls, so that one stays unkeyed.
+    """
+    if agent == AGENT_CODEX:
+        return _session_file(payload, "turn-native")
     try:
-        directory = session_env_path().parent
+        return session_env_path().parent / TURN_NATIVE_MARKER
     except RuntimeError:
+        return None
+
+
+def _write_turn_path(payload: dict, *, agent: str, native: bool) -> None:
+    """Record this conversation's path; Claude retains its mod-visible launch marker."""
+    marker = _turn_marker(payload, agent)
+    if marker is None:
         return
-    marker = directory / TURN_NATIVE_MARKER
     try:
         if native:
-            marker.write_text("1", encoding="utf-8")
+            _write_private_text(marker, "1")
         else:
             marker.unlink(missing_ok=True)
     except OSError:
         return
 
 
-def native_turn() -> bool:
-    """The current turn was routed to plain native work."""
+def native_turn(payload: dict, *, agent: str) -> bool:
+    """Whether this conversation's current turn was routed to native work."""
+    marker = _turn_marker(payload, agent)
+    if marker is None:
+        return False
     try:
-        marker = session_env_path().parent / TURN_NATIVE_MARKER
         return marker.read_text(encoding="utf-8").strip() == "1"
-    except (OSError, RuntimeError, UnicodeError):
+    except (OSError, UnicodeError):
         return False
 
 
@@ -2237,6 +2256,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             installed_skill_active(payload)
             or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
         )
+        caller_agents = agent == AGENT_CLAUDE and caller_agents_active(payload)
         context = active_context(agent)
         if context is None:
             return None
@@ -2245,7 +2265,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             if skill:
                 context = INSTALLED_SKILL_CONTEXT
                 remind = False
-            elif caller_agents_active(payload):
+            elif caller_agents:
                 context = CALLER_AGENTS_CONTEXT
                 remind = False
             elif event == "UserPromptSubmit" and _prompt_targets_caller_agent(payload):
@@ -2258,13 +2278,16 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             context = f"{_answer_delivery_context()}\n\n{context}"
         if (
             not skill
+            and not caller_agents
             and event == "SessionStart"
             and payload.get("source") == "compact"
-            and native_turn()
+            and native_turn(payload, agent=agent)
         ):
             # A compaction inside a native turn must not re-teach delegation: the turn-scoped
             # instruction supersedes the standing guidance again, over the compact workflow
             # on Claude, whose standing context already fills CLAUDE_ADDITIONAL_CONTEXT_LIMIT.
+            # Caller-owned sessions keep their step-aside instead: re-delivering the
+            # native-turn instruction would re-teach delegation over the caller's protocol.
             if agent == AGENT_CLAUDE:
                 context = (
                     f"{_answer_delivery_context()}\n\n{NATIVE_TURN_INSTRUCTION}\n\n"
