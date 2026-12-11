@@ -478,8 +478,9 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         rationale: route.rationale,
         seconds,
         sessionId,
-        // Match the router's explicit-effort precedence for either input spelling.
-        ...(claudeEffort(route.effort) && /^claude-[a-z]+-\d/.test(explanationModelId(route.model)) && !hasExplicitEffort(input)
+        // Only forward levels proven for routed spawns; explicit call effort wins.
+        ...(typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
+          && /^claude-[a-z]+-\d/.test(explanationModelId(route.model)) && !hasExplicitEffort(input)
           ? { effort: route.effort } : {}),
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
       })
@@ -603,8 +604,8 @@ export const registerSubagentRouting = (
     const label = route && showModel ? heading(route) : undefined
     // Replace an existing native effort only for the same model; an unset effort or
     // one for a different parent model says nothing about the routed model's capabilities.
-    const effort = route?.effort && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
-      && claudeEffort(e.effort) && launchedSelected(route.model, e.parentModel, route.exactLaunch)
+    const effort = route?.effort && claudeEffort(e.effort) && typeof e.parentModel === 'string'
+      && launchedSelected(route.model, e.parentModel, route.exactLaunch)
       ? { effort: route.effort } : {}
     const result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
     if (route && result.agentId && !result.deny) {

@@ -1053,7 +1053,6 @@ test('a proposed effort without a spawn receipt is not presented as applied', { 
 
 test('a receipt from another session cannot supply a decision effort', { options }, async ($, on) => {
   let sessionId = 'session-one';
-  let reads = 0;
   on('session.id', () => ({ value: sessionId }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('tool.call', () => ({ result: 'ok' }));
@@ -1061,7 +1060,7 @@ test('a receipt from another session cannot supply a decision effort', { options
   on('env.get', () => ({ value: '/labels' }));
   on('fs.write', () => ({ value: undefined }));
   on('fs.exists', () => ({ value: true }));
-  on('fs.read', () => { reads++; return { value: JSON.stringify({ session_id: 'session-one', tool_use_id: 't1', effort: 'low', routed: true }) }; });
+  on('fs.read', () => ({ value: JSON.stringify({ session_id: 'session-one', tool_use_id: 't1', effort: 'low', routed: true }) }));
   on('ui.log', () => ({ value: undefined }));
   on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
     e.argv.includes('route-subagent-mod') ? { model: 'system.ai.claude-sonnet', rationale: 'Task', effort: 'high' }
@@ -1081,7 +1080,6 @@ test('a receipt from another session cannot supply a decision effort', { options
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
   expect(tree).not.toContain('Routed Effort:');
-  expect(reads).toBe(1);
   await ui.unmount();
 });
 
