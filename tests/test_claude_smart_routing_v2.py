@@ -1048,7 +1048,8 @@ class TestFirstPromptHook:
         # deliver the delegate instruction again on the replayed prompt, not once per session.
         assert replay_route == held_route
         context = replay_route["hookSpecificOutput"]["additionalContext"]
-        assert context == orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+        assert context.startswith(orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE])
+        assert orchestrator.COMPACT_WORKFLOW in context
 
     def test_first_prompt_hook_is_per_launch(self):
         settings = {
@@ -1073,6 +1074,7 @@ class TestSmartRoutingEnvVars:
         monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
         assert not v2.smart_routing_enabled(None, default=False, agent=AGENT_CLAUDE)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         assert v2.smart_routing_enabled(None, default=False, agent=AGENT_CLAUDE)
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         assert v2.smart_routing_enabled(None, default=False, agent=AGENT_CLAUDE)
@@ -1080,6 +1082,7 @@ class TestSmartRoutingEnvVars:
     def test_subagent_only_flag_suppresses_first_prompt_routing(self, monkeypatch):
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         assert not v2.first_prompt_routing_enabled(agent=AGENT_CLAUDE)
         # Subagent-only wins when both are set: an ambient full flag cannot
         # override an explicit subagent-only session.
@@ -1247,6 +1250,7 @@ class TestV2Launch:
         monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
         monkeypatch.setattr(claude, "_ensure_subscription_login", Mock())
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         server = Mock(server_address=("127.0.0.1", 12345))
         cache, client = Mock(), Mock()
         proxy = Mock(return_value=(server, cache, client))
@@ -1304,6 +1308,7 @@ class TestV2Launch:
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         monkeypatch.setattr(
             v2, "launch_claude", Mock(side_effect=v2.ClaudeRoutingSetupError("setup failed"))
         )
@@ -1441,6 +1446,7 @@ class TestV2Launch:
         ucode_settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gw"}}))
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if savings_enabled else "0")
         parent_estimate = '{"session_id":"parent-session","amount":"$99.00"}'
         monkeypatch.setenv("UCODE_CLAUDE_SAVINGS", parent_estimate)
@@ -1558,15 +1564,19 @@ class TestV2Launch:
         if savings_enabled:
             assert json.loads(captured["usage"].read_text()) == {"version": 2, "entries": []}
         else:
-            refresh_prices.assert_not_called()
-        assert captured["argv"][3:5] == ["--model", "opus"]
+            # The orchestrator's price rules read the launch cache even with the
+            # savings display off.
+            refresh_prices.assert_called_once()
+        assert captured["argv"][captured["argv"].index("--model") + 1] == "opus"
         assert captured["argv"][-1] == "--debug"
         assert captured["routed_model"] == claude_pty.FirstPromptRoute(
             model="system.ai.claude-sonnet-5[1m]",
             display_model="Claude Sonnet 5",
             rationale="Selected for the parser task.",
         )
-        assert captured["plugin_models"] == set()
+        # An orchestrated launch registers the role agents instead of per-model ones;
+        # the sonnet entry is the routed role's own frontmatter, not a model pin.
+        assert captured["plugin_models"] <= {"sonnet"}
         assert captured["settings"]["modelOverrides"] == {
             "claude-opus-4-8": "system.ai.claude-opus-4-8",
             "claude-sonnet-5": "system.ai.claude-sonnet-5",
@@ -1724,6 +1734,12 @@ class TestV2Launch:
         user_settings.write_text(json.dumps({"model": "opus"}))
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        # Auto-picker presets carry the orchestrator; the plain subagent-only selector
+        # leaves it off, and both hook registrations follow that flag now.
+        if auto_picker:
+            monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        else:
+            monkeypatch.delenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, raising=False)
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "")
         monkeypatch.setenv("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
@@ -1822,15 +1838,17 @@ class TestV2Launch:
                 ]
             }
         )
-        assert plugin_config == {
-            "options": {
-                **v2._claude_mod_launch_options({**os.environ, **settings["env"]}),
-                **v2.CLAUDE_SAVINGS_OPTION_DEFAULTS,
-                "logsCommand": ["/bin/ug", "smart-router-logs"],
-                "routeCommand": route_argv,
-                **validate_command,
-            }
-        }
+        assert plugin_config["options"]["routeCommand"] == route_argv
+        assert plugin_config["options"]["logsCommand"] == ["/bin/ug", "smart-router-logs"]
+        assert plugin_config["options"]["orchestratorTurnMarker"] == (
+            orchestrator.TURN_NATIVE_MARKER
+        )
+        # Only orchestrated launches carry the delegation instructions; the session
+        # controls they were computed against are deleted by the time we assert.
+        instructions = plugin_config["options"]["orchestratorInstructions"]
+        assert instructions == "" or instructions.startswith(
+            "Launch a subagent to own a complete task"
+        )
         env = settings["env"]
         assert "UCODE_CLAUDE_SAVINGS" not in env
         assert env[v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
@@ -1841,16 +1859,23 @@ class TestV2Launch:
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in env
         # The managed recipe mod reads its recipe from the environment, not pluginConfigs.
         assert env[routing.ROUTER_NAME_ENV_VAR] == routing.ROUTER_NAME
-        # The prompt-time orchestrator route registers for every routed session; an
-        # orchestrated one also registers the orchestrator's own hook module.
-        prompt_commands = [
-            group["hooks"][0]["command"] for group in settings["hooks"]["UserPromptSubmit"]
-        ]
-        assert any("route-orch-prompt" in command for command in prompt_commands)
+        # The prompt-time orchestrator route registers only for orchestrated sessions.
+        orchestrated = (
+            os.environ.get(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) == "1"
+            or "ENABLE_SMART_ROUTER_ORCHESTRATOR" in settings["env"]
+        )
+        if orchestrated:
+            prompt_commands = [
+                group["hooks"][0]["command"] for group in settings["hooks"]["UserPromptSubmit"]
+            ]
+            assert any("route-orch-prompt" in command for command in prompt_commands)
         assert (
             any("ucode.smart_routing.orchestrator" in command for command in prompt_commands)
             is auto_picker
         )
+        # The routing prompt hook registers for every routed Claude session; only the
+        # orchestrator's own module follows the orchestrator flag.
+        assert any("route-orch-prompt" in command for command in prompt_commands)
         # Routing stays in the mod; the poll hold is the only PreToolUse hook.
         pretooluse = settings["hooks"]["PreToolUse"]
         poll_hold = next(group for group in pretooluse if group["matcher"] != ".*")
@@ -1861,7 +1886,7 @@ class TestV2Launch:
             expected_overrides[auto["model"]] = "system.ai.claude-opus-4-8"
         assert settings["modelOverrides"] == expected_overrides
         assert captured["plugin_models"] == ({"sonnet"} if auto_picker else set())
-        assert captured["argv"][3:5] == ["--model", "opus"]
+        assert captured["argv"][captured["argv"].index("--model") + 1] == "opus"
         assert captured["argv"].count("--agents") == 1
         assert captured["argv"].count("--plugin-dir") == 2
         assert captured["argv"][-len(caller_args) :] == caller_args
@@ -1907,6 +1932,7 @@ class TestV2Launch:
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_auto_v0_claude_only")
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
@@ -1984,6 +2010,7 @@ class TestV2Launch:
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_auto_v0_claude_only")
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
@@ -2063,6 +2090,7 @@ class TestV2Launch:
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_auto_v0_claude_only")
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
@@ -2130,6 +2158,7 @@ class TestV2Launch:
             monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
@@ -2164,6 +2193,7 @@ class TestV2Launch:
         model = "system.ai.claude-opus-5-5"
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(
             v2,
@@ -3684,10 +3714,11 @@ class TestInstalledSkillYield:
             assert routed is None
             assert orchestrator.native_turn(AGENT_CLAUDE)
         else:
-            assert (
-                routed["hookSpecificOutput"]["additionalContext"]
-                == orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+            # The delegate instruction leads; the workflow with its contract follows it.
+            assert routed["hookSpecificOutput"]["additionalContext"].startswith(
+                orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
             )
+            assert orchestrator.COMPACT_WORKFLOW in routed["hookSpecificOutput"]["additionalContext"]
             assert not orchestrator.native_turn(AGENT_CLAUDE)
 
     @pytest.mark.parametrize(

@@ -3800,10 +3800,11 @@ def _orchestrator_prompt_route(
         # orchestrator hook supplies the standing context instead.
         return
     if orchestrator.async_route_enabled(agent):
-        # The worker owns this turn's state, so a prompt that never reaches it (a dead
-        # fork, a lost decision) leaves no stale pin or brief behind.
-        orchestrator.reset_turn(payload)
-        nonce = orchestrator.begin_async_route()
+        # The worker owns this turn's state: the reset and the nonce replacement share
+        # the marker's lock, so a late worker's publication cannot repin a turn whose
+        # reset already happened, and a prompt that never reaches its worker leaves no
+        # stale pin or brief behind.
+        nonce = orchestrator.begin_async_route(payload)
         if nonce is not None:
             # Route in a detached worker so the root's first call does not wait on it.
             try:
@@ -3990,13 +3991,15 @@ def codex_router_hook_cmd(
             return
         from ucode.smart_routing import orchestrator
 
+        routed_ready = True
         hook_budget_started = time.monotonic()
         if orchestrator.async_route_enabled(AGENT_CODEX) and orchestrator.route_pending():
             # Pin and brief from this turn's decision, never from a pending one. A done
-            # decision stays for the root's deliver hook; a lost one is dropped after one
-            # wait, and only that wait's own marker is ever consumed.
-            orchestrator.discard_route_after_wait()
-        token = _router_hook_token(host, profile, use_pat)
+            # decision stays for the root's deliver hook; a LOST one is dropped after one
+            # wait and this spawn stays native — waiting again into a fresh router call
+            # would push the spawn hook past its own timeout.
+            routed_ready = orchestrator.discard_route_after_wait()
+        token = _router_hook_token(host, profile, use_pat) if routed_ready else None
         if token:
             # The spawn hook runs under its own 35 s timeout; the wait above spends part
             # of it, and what is left bounds the router call so the hook is not killed

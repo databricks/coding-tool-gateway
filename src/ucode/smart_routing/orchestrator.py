@@ -821,14 +821,20 @@ def _route_lock(path: Path) -> Iterator[None]:
             release_file_lock(handle)
 
 
-def begin_async_route() -> str | None:
-    """Mark this turn's decision pending; the returned nonce identifies the turn."""
+def begin_async_route(payload: dict) -> str | None:
+    """Reset the previous turn's state and mark this turn's decision pending under one lock.
+
+    The reset and the nonce replacement share the marker's lock, so a late worker's
+    publication (which holds the same lock) cannot repin a turn whose reset already
+    happened, and a worker that fails afterwards leaves no pin from an earlier turn.
+    """
     path = _route_pending_path()
     if path is None:
         return None
     nonce = os.urandom(8).hex()
     try:
         with _route_lock(path):
+            reset_turn(payload)
             atomic_write_json(path, {"nonce": nonce, "done": False})
     except OSError:
         return None
@@ -928,15 +934,17 @@ def discard_route() -> None:
         path.unlink(missing_ok=True)
 
 
-def discard_route_after_wait() -> None:
-    """Wait once for the turn's decision, then drop a lost one's marker under the lock.
+def discard_route_after_wait() -> bool:
+    """Wait once for the turn's decision; drop a lost one's marker under the lock.
 
     A done decision stays for the deliver hook, and a newer prompt's replacement marker
-    is left alone: only the nonce this wait started with is ever consumed.
+    is left alone: only the nonce this wait started with is ever consumed. True means the
+    decision arrived and the spawn may use its pin; False means it was lost and the
+    spawn's turn runs native without another router call.
     """
     path = _route_pending_path()
     if path is None:
-        return
+        return True
     deadline = time.monotonic() + ROUTE_WAIT_SECONDS
     nonce = None
     while True:
@@ -952,8 +960,11 @@ def discard_route_after_wait() -> None:
         time.sleep(0.05)
     with suppress(OSError), _route_lock(path):
         state = read_pending(path)
-        if state is not None and not state.get("done") and state.get("nonce") == nonce:
+        if state is not None and state.get("done"):
+            return True
+        if state is None or state.get("nonce") == nonce:
             path.unlink(missing_ok=True)
+        return False
 
 
 def deliver_route(payload: dict, *, agent: str) -> dict | None:
@@ -1007,6 +1018,13 @@ def prompt_route_output(
         # on turns that actually carry the pinned owner.
         _write_turn_path(payload, agent, native=True)
         return None
+    # The turn's context carries the compact workflow with its bound owner contract, so
+    # the root can put the contract in every child brief without waiting for a compaction.
+    workflow = active_context(agent)
+    if workflow is None:
+        # An unreadable or corrupt skill never activates a half-trusted workflow.
+        _write_turn_path(payload, agent, native=True)
+        return None
     _write_turn_path(payload, agent, native=False)
     path = _session_file(payload, "pick")
     if path is None:
@@ -1025,7 +1043,9 @@ def prompt_route_output(
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": PROMPT_DELEGATE_CONTEXT[agent]
-            + (CODEX_ONE_OWNER_NOTE if agent == AGENT_CODEX else ""),
+            + (CODEX_ONE_OWNER_NOTE if agent == AGENT_CODEX else "")
+            + "\n\n"
+            + workflow,
         }
     }
 

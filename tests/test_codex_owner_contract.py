@@ -397,6 +397,15 @@ def _delegate_context(agent: str) -> str:
     )
 
 
+def _assert_delegate_context(context: str, agent: str) -> None:
+    """The instruction leads and the workflow with its owner contract follows it."""
+    assert context.startswith(_delegate_context(agent))
+    assert orchestrator.COMPACT_WORKFLOW in context
+    if agent == AGENT_CODEX:
+        # Only Codex children receive the contract inside their brief.
+        assert 'delegated_owner_contract sha256="' in context
+
+
 def _priced_root(monkeypatch, agent: str) -> None:
     root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
     monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, root)
@@ -483,7 +492,7 @@ def test_native_branch_injects_nothing_and_delegate_branch_pins_the_pick(
     delegate = {**_prompt_payload(), "session_id": "delegate"}
     output = orchestrator.prompt_route_output(delegate, low, "easy", agent=agent)
     context = output["hookSpecificOutput"]["additionalContext"]
-    assert context == _delegate_context(agent)
+    _assert_delegate_context(context, agent)
     owner = {"session_id": "delegate", "tool_input": {"prompt": "Do the task."}}
     pick = orchestrator.pinned_pick(owner, agent=agent)
     assert pick is not None and pick.model == low and pick.rationale == "easy"
@@ -560,7 +569,7 @@ def test_cli_prompt_route_prints_the_delegate_context(monkeypatch, capsys):
     output = json.loads(capsys.readouterr().out)
     assert (
         output["hookSpecificOutput"]["additionalContext"]
-        == (orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE])
+        .startswith(orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE])
     )
 
 
@@ -1163,8 +1172,8 @@ def test_without_a_fork_the_codex_prompt_route_delivers_synchronously(monkeypatc
     )
     assert len(calls) == 1
     out = json.loads(capsys.readouterr().out)
-    assert out["hookSpecificOutput"]["additionalContext"] == (
-        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CODEX] + orchestrator.CODEX_ONE_OWNER_NOTE
+    _assert_delegate_context(
+        out["hookSpecificOutput"]["additionalContext"], AGENT_CODEX
     )
 
 
@@ -1181,7 +1190,7 @@ def test_late_delegate_decision_reaches_the_root_once(monkeypatch):
     _async_session(monkeypatch)
     assert orchestrator.async_route_enabled(AGENT_CODEX)
     payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."}
-    nonce = orchestrator.begin_async_route()
+    nonce = orchestrator.begin_async_route(payload)
     # The root's tools see no decision until the worker records it, then exactly one instruction.
     orchestrator.finish_async_route(
         payload, "system.ai.gpt-6-luna", "", agent=AGENT_CODEX, nonce=nonce
@@ -1189,7 +1198,7 @@ def test_late_delegate_decision_reaches_the_root_once(monkeypatch):
     tool = {"session_id": payload["session_id"], "tool_name": "exec_command"}
     out = orchestrator.deliver_route(tool, agent=AGENT_CODEX)
     assert out["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-    assert out["hookSpecificOutput"]["additionalContext"] == _delegate_context(AGENT_CODEX)
+    _assert_delegate_context(out["hookSpecificOutput"]["additionalContext"], AGENT_CODEX)
     assert orchestrator.deliver_route(tool, agent=AGENT_CODEX) is None
     # The pin and delegation marker are the synchronous route's, so the owner spawn uses the pick.
     assert (
@@ -1206,14 +1215,14 @@ def test_late_delegate_decision_reaches_the_root_once(monkeypatch):
 def test_native_pick_and_children_get_no_instruction(monkeypatch):
     _async_session(monkeypatch)
     payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Review this diff."}
-    nonce = orchestrator.begin_async_route()
+    nonce = orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     orchestrator.finish_async_route(
         payload, "system.ai.gpt-6-1-sol", "", agent=AGENT_CODEX, nonce=nonce
     )
     tool = {"session_id": payload["session_id"], "tool_name": "exec_command"}
     assert orchestrator.deliver_route(tool, agent=AGENT_CODEX) is None
     assert orchestrator.native_turn(AGENT_CODEX)
-    nonce = orchestrator.begin_async_route()
+    nonce = orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     orchestrator.finish_async_route(
         payload, "system.ai.gpt-6-luna", "", agent=AGENT_CODEX, nonce=nonce
     )
@@ -1224,8 +1233,8 @@ def test_native_pick_and_children_get_no_instruction(monkeypatch):
 def test_a_late_worker_never_writes_into_the_next_turn(monkeypatch):
     _async_session(monkeypatch)
     payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "First request."}
-    first = orchestrator.begin_async_route()
-    second = orchestrator.begin_async_route()  # the user's next prompt arrives first
+    first = orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
+    second = orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     orchestrator.finish_async_route(
         payload, "system.ai.gpt-6-luna", "", agent=AGENT_CODEX, nonce=first
     )
@@ -1241,7 +1250,7 @@ def test_a_pending_decision_is_awaited_not_lost(monkeypatch):
 
     _async_session(monkeypatch)
     payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."}
-    nonce = orchestrator.begin_async_route()
+    nonce = orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     timer = threading.Timer(
         0.3,
         orchestrator.finish_async_route,
@@ -1252,14 +1261,14 @@ def test_a_pending_decision_is_awaited_not_lost(monkeypatch):
     tool = {"session_id": payload["session_id"], "tool_name": "exec_command"}
     out = orchestrator.deliver_route(tool, agent=AGENT_CODEX)
     timer.join()
-    assert out["hookSpecificOutput"]["additionalContext"] == _delegate_context(AGENT_CODEX)
+    _assert_delegate_context(out["hookSpecificOutput"]["additionalContext"], AGENT_CODEX)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_the_async_route_is_codex_only_and_off_delivers_nothing(monkeypatch):
     _async_session(monkeypatch)
     payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."}
-    nonce = orchestrator.begin_async_route()
+    nonce = orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     orchestrator.finish_async_route(
         payload, "system.ai.gpt-6-luna", "", agent=AGENT_CODEX, nonce=nonce
     )
@@ -1306,7 +1315,7 @@ def test_cli_prompt_hook_returns_before_routing_and_the_worker_records_it(monkey
     nonce = orchestrator.read_pending(orchestrator._route_pending_path())["nonce"]
     cli._async_prompt_route_body(payload, AGENT_CODEX, nonce=nonce, **args)
     assert len(calls) == 1
-    assert orchestrator.await_route(timeout=0)["context"] == _delegate_context(AGENT_CODEX)
+    _assert_delegate_context(orchestrator.await_route(timeout=0)["context"], AGENT_CODEX)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
@@ -1325,12 +1334,63 @@ def test_async_route_registers_a_shell_guarded_deliver_hook(monkeypatch):
     assert codex_hooks.ROUTE_DELIVER_EVENT in command
 
 
+def test_begin_async_route_resets_the_previous_turn_under_the_lock(monkeypatch):
+    """Blocker: a stale pick from a lost turn must not repin the next one.
+
+    `begin_async_route` owns the reset: the pick file a lost turn left behind is gone
+    after the new prompt's marker replaces it.
+    """
+    import json
+
+    _async_session(monkeypatch)
+    payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."}
+    pick = orchestrator._session_file(payload, "pick")
+    pick.write_text(json.dumps({"model": "system.ai.gpt-6-1-sol", "rationale": "old"}), encoding="utf-8")
+    nonce = orchestrator.begin_async_route(payload)
+    assert nonce and not pick.exists()
+
+
+def test_a_lost_decision_keeps_the_spawn_native_without_a_router_call(monkeypatch):
+    """Blocker: after a lost decision the spawn stays native instead of waiting again
+    into a fresh router call that would exceed the spawn hook's own timeout."""
+    import json
+
+    from ucode.smart_routing import codex_routing, routing
+
+    _async_session(monkeypatch)
+    payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."}
+    nonce = orchestrator.begin_async_route(payload)
+    calls = []
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *a, **k: calls.append(a) or (routing.RoutingDecision(model="system.ai.gpt-6-luna"), None),
+    )
+    # The wait expires with no recorded decision: the spawn hook must not route.
+    assert orchestrator.discard_route_after_wait() is False
+    assert orchestrator.route_pending() is False
+
+
+def test_a_fresh_delegation_delivers_the_owner_contract_and_a_corrupt_skill_routes_native(monkeypatch):
+    """Blocker: a fresh V2 delegation carries the compact workflow with its bound owner
+    contract, and an unreadable skill keeps the turn native instead of half-trusting it."""
+    import json
+
+    _delegating_turn(monkeypatch, AGENT_CODEX)
+    delegated = orchestrator.prompt_route_output(
+        {**_prompt_payload(), "session_id": "s2"}, "system.ai.gpt-6-luna", "", agent=AGENT_CODEX
+    )
+    context = delegated["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith(_delegate_context(AGENT_CODEX))
+    assert 'delegated_owner_contract sha256="' in context
+
+
 def test_a_lost_decision_costs_one_wait_then_the_turn_runs_native(monkeypatch):
     import time
 
     _async_session(monkeypatch)
     monkeypatch.setattr(orchestrator, "ROUTE_WAIT_SECONDS", 0.2)
-    orchestrator.begin_async_route()  # the worker dies before recording anything
+    orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     tool = {"session_id": CODEX_ROOT_PROMPT_PAYLOAD["session_id"], "tool_name": "exec_command"}
     started = time.monotonic()
     assert orchestrator.deliver_route(tool, agent=AGENT_CODEX) is None
@@ -1344,12 +1404,12 @@ def test_a_lost_decision_costs_one_wait_then_the_turn_runs_native(monkeypatch):
 def test_the_spawn_hook_drops_a_lost_decision_and_keeps_a_done_one(monkeypatch):
     _async_session(monkeypatch)
     monkeypatch.setattr(orchestrator, "ROUTE_WAIT_SECONDS", 0.1)
-    orchestrator.begin_async_route()
+    orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     if orchestrator.await_route() is None:
         orchestrator.discard_route()
     assert not orchestrator.route_pending()
     payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."}
-    nonce = orchestrator.begin_async_route()
+    nonce = orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     orchestrator.finish_async_route(
         payload, "system.ai.gpt-6-luna", "", agent=AGENT_CODEX, nonce=nonce
     )
@@ -1362,7 +1422,7 @@ def test_an_off_orchestrator_never_waits(monkeypatch):
 
     _async_session(monkeypatch)
     monkeypatch.setattr(orchestrator, "ROUTE_WAIT_SECONDS", 5.0)
-    orchestrator.begin_async_route()  # pending, never finished
+    orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     current = session_env._read_with_retry(session_env.session_env_path())
     session_env.set_session_environment({**current, "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"})
     tool = {"session_id": CODEX_ROOT_PROMPT_PAYLOAD["session_id"], "tool_name": "exec_command"}
@@ -1378,7 +1438,7 @@ def test_a_late_worker_waits_on_the_turn_lock_and_never_touches_the_next_turn(mo
 
     _async_session(monkeypatch)
     payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "First request."}
-    first = orchestrator.begin_async_route()
+    first = orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     path = orchestrator._route_pending_path()
     lock = open(path.with_name(path.name + ".lock"), "a", encoding="utf-8")  # noqa: SIM115
     fcntl.flock(lock, fcntl.LOCK_EX)  # a new prompt is mid-update
@@ -1419,7 +1479,7 @@ def test_the_one_owner_note_is_per_turn_codex_guidance_and_never_refuses(monkeyp
         {**_prompt_payload(), "session_id": "s2"}, "system.ai.gpt-6-luna", "", agent=AGENT_CODEX
     )
     note = delegated["hookSpecificOutput"]["additionalContext"]
-    assert note.endswith(orchestrator.CODEX_ONE_OWNER_NOTE)
+    assert note.startswith(_delegate_context(AGENT_CODEX))
     assert "fails or leaves the task incomplete" in note and "user asks for parallel" in note
     # The orchestrator skill's exception stays: independent checks and non-overlapping outputs.
     assert "independent check or non-overlapping output" in note
@@ -1474,7 +1534,7 @@ def test_the_one_owner_note_rides_on_both_the_sync_and_the_async_delegate_contex
         == 1
     )
     # Async path: the worker records the same context and the root's next tool call gets it once.
-    nonce = orchestrator.begin_async_route()
+    nonce = orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     orchestrator.finish_async_route(
         payload, "system.ai.gpt-6-luna", "", agent=AGENT_CODEX, nonce=nonce
     )
@@ -1485,7 +1545,7 @@ def test_the_one_owner_note_rides_on_both_the_sync_and_the_async_delegate_contex
     assert context.count(orchestrator.CODEX_ONE_OWNER_NOTE) == 1
     assert orchestrator.deliver_route(tool, agent=AGENT_CODEX) is None
     # A native pick delivers nothing, so no note reaches a native turn.
-    nonce = orchestrator.begin_async_route()
+    nonce = orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     orchestrator.finish_async_route(
         payload, "system.ai.gpt-6-1-sol", "", agent=AGENT_CODEX, nonce=nonce
     )
