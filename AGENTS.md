@@ -51,7 +51,7 @@ Tests live in `tests/`.
   Require relevant evidence and validate every matching call; use exact counts only when
   cardinality is the contract being tested, such as routing disabled or one selection per response.
 - Never trigger a workflow with `pull_request_target`; `tests/test_integration_contract.py` rejects it. Use `pull_request` for checks that need no secrets. For checks that need secrets on fork PRs, use the default-branch `issue_comment` workflows. Only members/owners may request a run that executes PR code with CI secrets (as in `fork-integration.yml`), after reviewing the changes. Review commands that run no PR code (`ug-review.yml`) may also let GitHub-classified `CONTRIBUTOR`s request their own PR; first-time contributors need a member.
-- Request integration with a plain-text `/integration-test <sha>` comment containing the full 40-character reviewed head SHA, not a short hash or commit link. A push to any branch in a fork requires a fresh comment.
+- Request integration with a plain-text `/integration-test` comment, optionally followed by a matching 7–40-character lowercase head SHA prefix for same-repository PRs. Fork PRs require `/integration-test <sha>` with the full 40-character reviewed head SHA; a push to any branch in a fork requires a fresh comment.
 - Do not modify generated or lock files unless the dependency graph intentionally changes.
 
 ## Releasing

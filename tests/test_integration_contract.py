@@ -1684,7 +1684,25 @@ PR_HEAD_JQ = '[.head.sha, (.head.repo.full_name // "")] | @tsv'
             True,
             "",
         ),
-        (f"/integration-test {HEAD}", "databricks/unity-gateway", "", "", True, ""),
+        *[
+            (comment, "databricks/unity-gateway", "", "", True, "")
+            for comment in (
+                "/integration-test",
+                f"/integration-test {HEAD[:7]}",
+                f"/integration-test {HEAD}",
+            )
+        ],
+        *[
+            (
+                f"/integration-test {sha}",
+                "databricks/unity-gateway",
+                "",
+                "",
+                False,
+                "the PR head is now 0123456",
+            )
+            for sha in ("1" * 7, "1" * 40)
+        ],
         (
             f"/integration-test {'1' * 40}",
             "fork/unity-gateway",
@@ -1745,7 +1763,7 @@ PR_HEAD_JQ = '[.head.sha, (.head.repo.full_name // "")] | @tsv'
         ),
     ],
 )
-def test_fork_integration_authorize_requires_the_full_reviewed_head(
+def test_fork_integration_authorize_pins_head_with_repository_specific_approval(
     tmp_path, comment, head_repo, pushed_at, comment_created_at, accepted, reason
 ):
     workflow = _workflow("fork-integration.yml")

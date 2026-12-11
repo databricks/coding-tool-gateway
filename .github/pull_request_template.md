@@ -1,7 +1,7 @@
 ## Checklist before requesting review
 
 - [ ] Comment `/ug-review` and address the comments.
-- [ ] Comment `/integration-test <sha>` with the full 40-character reviewed head SHA and address any failures.
+- [ ] Comment `/integration-test` and address any failures. Same-repository PRs accept an optional matching 7–40-character lowercase head SHA prefix; fork PRs require the full 40-character reviewed head SHA.
 
 ## Babysit PR to get merged
 

@@ -2573,10 +2573,11 @@ rejection checks the annotation as well as the exit status.
 Fork PRs get no secrets, so their `pull_request` run skips every credentialed integration
 job. Only org members can comment `/integration-test <sha>`, on any PR: integration runs the PR's
 code with CI secrets, so a member reviews the changes first and other contributors ask one.
-The full 40-character reviewed SHA is required and must exactly match the current head.
-`test_fork_integration_authorize_requires_the_full_reviewed_head` runs the workflow Bash
-with synthetic GitHub CLI responses. It rejects bare commands, short or malformed SHAs,
-a changed head, and deleted forks, and accepts matching full SHAs for fork and same-repo PRs.
+Fork PRs require the full 40-character reviewed SHA to exactly match the current head.
+Same-repository PRs accept a bare command or a matching 7–40-character lowercase SHA prefix.
+`test_fork_integration_authorize_pins_head_with_repository_specific_approval` runs the workflow
+Bash with synthetic GitHub CLI responses. It covers bare, prefix, full and mismatched SHAs
+for both repository types, malformed SHAs, and deleted forks. Accepted runs pin the full head SHA.
 For fork PRs, the repository's GitHub `pushed_at` must precede the command's `created_at`.
 Any branch push in the fork invalidates approval. Equal timestamps and missing, malformed,
 or unreadable times refuse the run; same-repo reruns do not use this timestamp check.

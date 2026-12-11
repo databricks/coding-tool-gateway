@@ -2,7 +2,7 @@ name: Fork integration
 
 # Only org members can run it, on any PR; outside contributors ask a member,
 # who reviews the changes first.
-# `/integration-test <sha>` requires the full SHA of the reviewed head commit.
+# `/integration-test [sha]` accepts an optional SHA; forks require the full reviewed head SHA.
 # The shared Security Scan must pass for that commit before CI secrets are supplied.
 # Workflow definitions always come from the default branch.
 on:
@@ -48,17 +48,23 @@ jobs:
             echo "::error::$1"
             exit 1
           }
-          [[ "$COMMENT_BODY" =~ ^/integration-test[[:space:]]+([0-9a-f]{40})[[:space:]]*$ ]] \
-            || refuse "use \`/integration-test <sha>\` with the full 40-character SHA of the head commit you reviewed."
-          requested="${BASH_REMATCH[1]}"
+          [[ "$COMMENT_BODY" =~ ^/integration-test([[:space:]]+([0-9a-f]{7,40}))?[[:space:]]*$ ]] \
+            || refuse "use \`/integration-test\`, or \`/integration-test <sha>\` with the head commit you reviewed; forks require the full 40-character SHA."
+          requested="${BASH_REMATCH[2]}"
           # gh's built-in --jq; the protected runner image does not guarantee a jq binary.
           read -r sha head_repo < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
             --jq '[.head.sha, (.head.repo.full_name // "")] | @tsv') || true
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || refuse "could not read the PR head commit."
           [ -n "$head_repo" ] || refuse "the fork repository no longer exists."
           # Naming the commit binds the run to what was reviewed, not to a later push.
-          [[ "$sha" == "$requested" ]] \
-            || refuse "the PR head is now ${sha:0:7}, not $requested. Review the new commits and comment again."
+          mismatch="the PR head is now ${sha:0:7}, not $requested. Review the new commits and comment again."
+          if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
+            [[ "$requested" =~ ^[0-9a-f]{40}$ ]] \
+              || refuse "use \`/integration-test <sha>\` with the full 40-character SHA of the head commit you reviewed."
+            [[ "$sha" == "$requested" ]] || refuse "$mismatch"
+          else
+            [[ -z "$requested" || "$sha" == "$requested"* ]] || refuse "$mismatch"
+          fi
           if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
             pushed_at=$(gh api "repos/$head_repo" --jq '.pushed_at // ""') \
               || refuse "could not read the fork repository's last push time."
