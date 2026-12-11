@@ -86,17 +86,28 @@ def test_connector_trace_reports_unreadable_files(tmp_path):
     assert result["filesUnreadable"] == 1
     assert result["events"] == []
 
+    not_a_directory = tmp_path / "not-a-directory"
+    not_a_directory.write_text("")
+    capture_connector_trace(not_a_directory, tmp_path, 0)
+    result = json.loads((tmp_path / "connector-trace.json").read_text())
+    assert result["scanErrors"] == 1
+
 
 @pytest.mark.skipif(os.name == "nt", reason="macOS probe uses POSIX signals")
-@pytest.mark.parametrize("phase", ["stat", "open"])
+@pytest.mark.parametrize("phase", ["root-list", "directory-list", "stat", "open"])
 def test_connector_trace_propagates_real_stop_signals(tmp_path, phase):
-    log = tmp_path / "transport.log"
+    log = tmp_path / "session" / "transport.log"
+    log.parent.mkdir()
     log.write_text("")
     script = """
 import os, runpy, signal, sys
 from pathlib import Path
 diagnostics = runpy.run_path(sys.argv[1])
 class StopPath(type(Path())):
+    def iterdir(self):
+        if sys.argv[3] == 'directory-list':
+            os.kill(os.getpid(), signal.SIGTERM)
+        return super().iterdir()
     def stat(self, *, follow_symlinks=True):
         if sys.argv[3] == 'stat':
             os.kill(os.getpid(), signal.SIGTERM)
@@ -106,8 +117,10 @@ class StopPath(type(Path())):
             os.kill(os.getpid(), signal.SIGTERM)
         return super().open(*args, **kwargs)
 class Root:
-    def glob(self, pattern):
-        return iter([StopPath(sys.argv[2])])
+    def iterdir(self):
+        if sys.argv[3] == 'root-list':
+            os.kill(os.getpid(), signal.SIGTERM)
+        return iter([StopPath(sys.argv[2]).parent])
 def stop(*args):
     raise diagnostics['ProbeStopped']('stopped')
 signal.signal(signal.SIGTERM, stop)
@@ -136,18 +149,10 @@ def test_connector_timeout_is_a_distinct_runtime_error(tmp_path):
         readiness["wait_for_connector"](log, 0, "", time.monotonic() - 1)
 
 
-def test_capture_failure_does_not_replace_connector_timeout(tmp_path):
-    readiness = runpy.run_path(str(DIAGNOSTICS.parents[1] / "connector-readiness.py"))
-    log = tmp_path / "main.log"
-    log.write_text("")
+def test_capture_failure_is_reported_without_raising(tmp_path):
     (tmp_path / "connector-trace.json").mkdir()
     report = {}
-    with pytest.raises(readiness["ConnectorTimeout"], match="web_search connector did not connect"):
-        try:
-            readiness["wait_for_connector"](log, 0, "", time.monotonic() - 1)
-        except readiness["ConnectorTimeout"]:
-            diagnostics["capture_connector_trace_safely"](tmp_path / "proxy", tmp_path, 0, report)
-            raise
+    diagnostics["capture_connector_trace_safely"](tmp_path / "proxy", tmp_path, 0, report)
     assert report["connectorTraceCapture"] == "unavailable"
 
 
@@ -166,6 +171,7 @@ def test_connector_trace_prefers_recent_files_and_events(tmp_path):
     result = json.loads((tmp_path / "connector-trace.json").read_text())
     timestamps = [event["timestamp_ms"] for event in result["events"]]
     assert result["truncated"] is True
+    assert result["filesObserved"] == 32
     assert len(timestamps) == 32
     assert min(timestamps) == now - 998
     assert max(timestamps) == now - 967

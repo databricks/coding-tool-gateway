@@ -79,10 +79,32 @@ def _trace_mtime(path):
         return 0
 
 
+def _transport_logs(root, scan_errors):
+    try:
+        for directory in root.iterdir():
+            try:
+                for path in directory.iterdir():
+                    if path.name in {"transport.log", "transport.log.1"}:
+                        yield path
+            except ProbeStopped:
+                raise
+            except (NotADirectoryError, FileNotFoundError):
+                continue
+            except OSError:
+                scan_errors[0] += 1
+    except ProbeStopped:
+        raise
+    except FileNotFoundError:
+        pass
+    except OSError:
+        scan_errors[0] += 1
+
+
 def capture_connector_trace(root, evidence, started_ms):
     """Retain bounded proxy lifecycle metadata when connector readiness fails."""
     ended_ms = int(datetime.now(UTC).timestamp() * 1000)
-    paths = heapq.nlargest(33, root.glob("*/transport.log*"), key=_trace_mtime)
+    scan_errors = [0]
+    paths = heapq.nlargest(33, _transport_logs(root, scan_errors), key=_trace_mtime)
     events = []
     sources = {}
     unreadable = 0
@@ -187,8 +209,9 @@ def capture_connector_trace(root, evidence, started_ms):
         "jobUrl": None,
         "pythonVersion": platform.python_version(),
         "windowStartMs": started_ms,
-        "filesObserved": len(paths),
+        "filesObserved": min(len(paths), 32),
         "filesUnreadable": unreadable,
+        "scanErrors": scan_errors[0],
         "truncated": truncated,
         "events": [event for _, _, event in sorted(events)],
     }
