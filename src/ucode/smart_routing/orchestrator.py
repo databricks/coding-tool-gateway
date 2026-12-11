@@ -1043,7 +1043,8 @@ def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
     return {**payload, "tool_input": {**tool_input, field: brief}}
 
 
-def _deny(reason: str) -> dict:
+def deny_output(reason: str) -> dict:
+    """A PreToolUse response refusing the call with ``reason``."""
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -1195,7 +1196,10 @@ def _session_root_model(payload: dict, agent: str) -> str:
             model = ""
         if model:
             return model
-    source = effective_environment(None, agent=agent)
+    try:
+        source = effective_environment(None, agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return ""
     return source.get(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "").strip()
 
 
@@ -1209,7 +1213,10 @@ def _orchestrator_context(payload: dict, agent: str) -> tuple[str, dict]:
     from ucode.smart_routing import pricing
 
     root = _session_root_model(payload, agent)
-    source = effective_environment(None, agent=agent)
+    try:
+        source = effective_environment(None, agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return root, {}
     cache = source.get(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, "").strip()
     prices = pricing.read_price_cache(Path(cache)) if cache else {}
     return root, {key: _quantized_price(price) for key, price in (prices or {}).items()}
@@ -1270,11 +1277,6 @@ def _mark_session(payload: dict, flag: str) -> None:
         atomic_write_json(marker, state, create_parent=False)
     except (OSError, RuntimeError, ValueError):
         return
-
-
-def deny_output(reason: str) -> dict:
-    """A PreToolUse response refusing the call with ``reason``."""
-    return _deny(reason)
 
 
 def hook_output(payload: object, *, agent: str) -> dict | None:
