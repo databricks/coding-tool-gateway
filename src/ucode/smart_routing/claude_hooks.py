@@ -132,8 +132,12 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
 
     # The launch sets the orchestrator's root model and prices only when the feature
     # is on, so without it this blocking hook could never route and would only cost
-    # a CLI start per prompt.
-    if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
+    # a CLI start per prompt. Subagent-only presets keep their prompts free of the
+    # blocking hook too: the standing context hook covers their prompts instead.
+    prompt_routing = state.get("prompt_routing")
+    if prompt_routing is None:
+        prompt_routing = orchestrator.prompt_route_active(AGENT_CLAUDE)
+    if orchestrator.feature_enabled(agent=AGENT_CLAUDE) and prompt_routing:
         prompt_argv = routing_hook_argv(state, ROUTE_ORCH_PROMPT_EVENT)
         groups["UserPromptSubmit"] = [
             {"hooks": [_routing_command_hook(prompt_argv, status="Routing the prompt")]}

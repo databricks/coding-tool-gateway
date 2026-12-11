@@ -1953,9 +1953,9 @@ class TestV2Launch:
             any("ucode.smart_routing.orchestrator" in command for command in prompt_commands)
             is auto_picker
         )
-        assert any("route-orch-prompt" in command for command in prompt_commands) is (
-            settings["env"][v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR] == "1"
-        )
+        # The blocking prompt hook registers only for launches whose prompts route:
+        # subagent-only presets (Auto included) keep every prompt free of it.
+        assert not any("route-orch-prompt" in command for command in prompt_commands)
         # Routing stays in the mod; the poll hold is the only PreToolUse hook.
         pretooluse = settings["hooks"]["PreToolUse"]
         poll_hold = next(group for group in pretooluse if group["matcher"] != ".*")

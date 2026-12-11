@@ -1269,6 +1269,9 @@ def test_timestamps_and_durations_do_not_defeat_identity_detection(tmp_path):
 
 
 def test_enabling_installs_marker_hooks_and_disabling_removes_only_them(monkeypatch):
+    # A launch whose prompts route, so the prompt route hook installs with the markers.
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    monkeypatch.delenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", raising=False)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     doc = {
         "hooks": {

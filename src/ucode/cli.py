@@ -3771,7 +3771,13 @@ def _oauth_token_is_fresh(token: str, buffer_seconds: float = 120) -> bool:
     return time.time() < expires_at - buffer_seconds
 
 
-def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | None:
+# The `databricks auth token` subprocess a refresh pays for, its own timeout bounding the wait.
+TOKEN_REFRESH_SUBPROCESS_S = 15.0
+
+
+def _router_hook_token(
+    host: str, profile: str | None, use_pat: bool, refresh_before: float | None = None
+) -> str | None:
     # The launch-time OAUTH_TOKEN is never refreshed, so a long session must not reuse it expired.
     if use_pat and not ensure_pat_bearer(profile):
         return None
@@ -3781,6 +3787,14 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | N
     oauth_token = os.environ.get("OAUTH_TOKEN", "").strip()
     if _oauth_token_is_fresh(oauth_token):
         return oauth_token
+    if (
+        refresh_before is not None
+        and time.monotonic() > refresh_before - TOKEN_REFRESH_SUBPROCESS_S
+    ):
+        # A refresh pays at least one `databricks auth token` subprocess, whose 15 s
+        # timeout bounds the wait; a hook deadline that cannot cover it never starts
+        # the refresh, so the hook fails open to native instead of blowing its timeout.
+        return None
     # Refresh through the same client the launch used, including CLI-backed custom OAuth.
     state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
     try:
@@ -3844,6 +3858,14 @@ def _orchestrator_prompt_route(
     if agent == AGENT_CLAUDE:
         from ucode.smart_routing.claude_hooks import first_prompt_hold_owns
 
+        if orchestrator.held_prompt_declined(payload):
+            # The hold failed to claim this prompt, so it will neither block nor route
+            # it: consume the failure as the turn's native decision on the launch's
+            # default model, superseding the standing delegation guidance.
+            output = orchestrator.prompt_route_output(payload, None, "", agent=agent)
+            if output is not None:
+                sys.stdout.write(json.dumps(output))
+            return
         if first_prompt_hold_owns(payload.get("prompt")):
             # The first-prompt hold routes this event and blocks it; its replay reuses
             # the hold's pick above, so this event makes no router call of its own.
@@ -4033,6 +4055,7 @@ def codex_router_hook_cmd(
         return
     if event != "route-subagent":
         return
+    lost_instruction = None
     from ucode.smart_routing.codex_metadata import stamp_spawn
     from ucode.smart_routing.codex_savings import record_spawn
 
@@ -4059,13 +4082,29 @@ def codex_router_hook_cmd(
             # router call would push the spawn hook past its own timeout. A child's spawn
             # is its own routing and never waits on the root's decision.
             routed_ready = orchestrator.discard_route_after_wait(payload)
-        token = _router_hook_token(host, profile, use_pat) if routed_ready else None
+            if not routed_ready:
+                # This waiter declared the decision lost: it ends the turn's routing,
+                # and the root still needs the one instruction superseding the
+                # standing delegation guidance for the turn.
+                lost_instruction = orchestrator.lost_route_native_instruction(payload)
+        pinned = None
+        token = None
+        if routed_ready:
+            # The same no-request pick route_pre_tool_use applies: a pinned decision
+            # reuses the prompt's selection without fetching credentials.
+            pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX) or (
+                orchestrator.explorer_root_pick(payload, model or [], agent=AGENT_CODEX)
+            )
+            if pinned is None:
+                # The remaining deadline bounds the fetch: a refresh that cannot fit it
+                # is never started.
+                token = _router_hook_token(host, profile, use_pat, hook_deadline)
         remaining = hook_deadline - time.monotonic()
-        if token and remaining > 0:
+        if pinned is not None or (token and remaining > 0):
             output = route_pre_tool_use(
                 payload,
                 workspace=host,
-                token=token,
+                token=token or "",
                 available_models=model or [],
                 timeout=remaining,
                 audit_decision=True,
@@ -4078,6 +4117,12 @@ def codex_router_hook_cmd(
         return
     record_spawn(payload, output, environment)
     output = stamp_spawn(payload, enabled=enabled, output=output)
+    if lost_instruction is not None:
+        instruction = lost_instruction["hookSpecificOutput"]["additionalContext"]
+        if output is None:
+            output = lost_instruction
+        else:
+            output.setdefault("hookSpecificOutput", {})["additionalContext"] = instruction
     if output is not None:
         sys.stdout.write(json.dumps(output))
 
@@ -4218,6 +4263,24 @@ def smart_router_logs_cmd(
     )
 
 
+def _hold_failed_to_claim(payload: dict, response: dict) -> bool:
+    """Whether the first-prompt hold allowed a claimable prompt without claiming it.
+
+    The replay of a claimed prompt is also allowed, but its released record answers
+    False; only a hold that never wrote its record still reads as owned.
+    """
+    from ucode.smart_routing.claude_hooks import first_prompt_hold_owns
+
+    prompt = payload.get("prompt")
+    return (
+        response.get("action") == "allow"
+        and isinstance(prompt, str)
+        and bool(prompt.strip())
+        and not prompt.lstrip().startswith("/")
+        and first_prompt_hold_owns(prompt)
+    )
+
+
 @app.command("claude-router-hook", hidden=True)
 def claude_router_hook_cmd(
     event: str,
@@ -4273,6 +4336,13 @@ def claude_router_hook_cmd(
         output = first_prompt_hook_output(response)
         if output is not None:
             sys.stdout.write(json.dumps(output))
+        elif _hold_failed_to_claim(payload, response):
+            from ucode.smart_routing import orchestrator
+
+            # The hold allowed a claimable prompt through without claiming it, so it will
+            # never block or route the prompt: publish the failure the prompt hook
+            # consumes as this turn's native decision.
+            orchestrator.record_held_prompt_decline(payload)
         return
     if event == "session-start":
         record_session_start(payload)

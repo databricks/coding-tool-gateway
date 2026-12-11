@@ -51,7 +51,13 @@ def prompt_route_hook_groups(
     from ucode.constants import AGENT_CODEX
     from ucode.smart_routing import orchestrator
 
-    if not orchestrator.feature_enabled(agent=AGENT_CODEX):
+    # Subagent-only presets satisfy the orchestration gate but never route the root's
+    # prompt, so their launches stay free of the blocking prompt hook (and its deliver
+    # group); the standing context hook covers their prompts instead.
+    if not (
+        orchestrator.feature_enabled(agent=AGENT_CODEX)
+        and orchestrator.prompt_route_active(AGENT_CODEX)
+    ):
         return {}
     prompt_argv = _routing_hook_argv(
         state, ROUTE_ORCH_PROMPT_EVENT, available_models=available_models

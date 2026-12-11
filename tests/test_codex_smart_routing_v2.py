@@ -1575,6 +1575,9 @@ class TestLaunchCodex:
     def test_v2_hooks_register_the_prompt_route_and_deliver_events(self, tmp_path, monkeypatch):
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
         monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
+        # A launch whose prompts route, not a subagent-only preset.
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         monkeypatch.setattr(v2.os, "fork", lambda: 1, raising=False)
 

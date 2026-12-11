@@ -1393,6 +1393,10 @@ def launch_claude(
     routing_state = {
         **state,
         "claude_models": {str(index): model for index, model in enumerate(model_ids)},
+        # The launch's own prompt-routing capability, which also carries the platform
+        # fallbacks (Windows) the settings env's flags alone do not encode: subagent-only
+        # launches never pay a blocking prompt hook that cannot route.
+        "prompt_routing": route_first_prompt,
     }
     sync_smart_routing_hooks(settings, routing_state, enabled=True)
     if route_first_prompt:

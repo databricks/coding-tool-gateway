@@ -113,6 +113,12 @@ def route(
         log=_log,
         **({"provider": provider} if provider else {}),
     )
+    # The helper is the app-server launch's first-prompt router, so its outcome is the
+    # turn's handoff: the prompt hook reuses it, failed selections included, instead of
+    # selecting the same prompt a second time.
+    from ucode.smart_routing import orchestrator
+
+    orchestrator.record_external_first_prompt_decision(prompt, decision)
     if decision is None:
         _log(f"[ROUTE] selection failed; keeping current model: {reason}")
         return None

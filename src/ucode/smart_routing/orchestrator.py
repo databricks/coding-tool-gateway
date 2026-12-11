@@ -1312,6 +1312,7 @@ def settle_route(payload: dict) -> dict | None:
             _write_session_pending(path, payload, None)
             return state
         _drop_lost_route(path, payload, nonce)
+        return {"lost": True}
     return None
 
 
@@ -1362,19 +1363,45 @@ def discard_route_after_wait(payload: dict) -> bool:
     return False
 
 
+def lost_route_native_instruction(payload: dict) -> dict | None:
+    """One-shot: the turn instruction for an async decision a waiter declared lost.
+
+    The lost marker stays for the turn (it blocks rerouting); the first waiter to ask
+    takes the instruction, so whichever hook declares or observes the loss delivers it
+    exactly once. Without it the root keeps an earlier turn's delegation guidance, since
+    the native marker is otherwise read only during compaction.
+    """
+    lost = _session_file(payload, "route-lost")
+    if lost is None:
+        return None
+    with suppress(OSError, RuntimeError, UnicodeError, ValueError), _route_lock(lost):
+        state = json.loads(lost.read_text(encoding="utf-8")) if lost.is_file() else None
+        if not isinstance(state, dict) or state.get("native_delivered"):
+            return None
+        state["native_delivered"] = True
+        _write_private_text(lost, json.dumps(state))
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": NATIVE_TURN_INSTRUCTION,
+        }
+    }
+
+
 def deliver_route(payload: dict, *, agent: str) -> dict | None:
     """On the root's next tool call, hand the turn's delegate instruction over once.
 
     Children (they carry agent_id) and native decisions get nothing, and a user who turned the
     orchestrator off never waits. The marker is consumed, so the instruction is delivered at most
-    once per turn.
+    once per turn. A decision a waiter declared lost delivers the native instruction once
+    instead: the standing prompt hook suppressed its context for this turn's decision.
     """
     if payload.get("agent_id") or not _orchestrating(agent):
         return None
     context = (settle_route(payload) or {}).get("context")
-    if not context:
-        return None
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
+    if context:
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
+    return lost_route_native_instruction(payload)
 
 
 def _record_codex_prompt_root(payload: dict, agent: str) -> None:
@@ -1419,12 +1446,24 @@ def prompt_route_output(
     skill = agent == AGENT_CLAUDE and (
         installed_skill_active(payload) or _prompt_invokes_installed_skill(payload)
     )
-    if skill or child is None or root_cost is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
+    # The caller's own agents direct the turn like an installed skill: the standing hook
+    # already yields to their protocol, so a cheap pick never pins the whole task to one
+    # model and their case-specific spawns keep their own routing and brief.
+    caller = agent == AGENT_CLAUDE and (
+        caller_agents_active(payload) or _prompt_targets_caller_agent(payload)
+    )
+    if (
+        skill
+        or caller
+        or child is None
+        or root_cost is None
+        or child >= root_cost * PROMPT_ROUTE_MIN_SHARE
+    ):
         # No delegated marker: the tool gate's guard only pays for a process start
         # on turns that actually carry the pinned owner.
         _write_turn_path(payload, agent=agent, native=True)
-        if skill:
-            # The user's installed skill owns the session's spawns this turn.
+        if skill or caller:
+            # The user's installed skill or caller agents own the session's spawns this turn.
             return None
         return _native_turn_output()
     # The turn's context carries the workflow with its bound owner contract, so
@@ -1576,6 +1615,7 @@ def reset_turn(payload: dict) -> None:
             f"orchestrator-prompt-routed-{digest[:16]}-{suffix}",
             f"orchestrator-prompt-held-{digest[:16]}-{suffix}",
             f"orchestrator-prompt-held-pick-{digest[:16]}-{suffix}",
+            f"orchestrator-prompt-held-declined-{digest[:16]}-{suffix}",
         }
     try:
         # The held family covers the replay marker and the recorded pick; both are
@@ -1707,6 +1747,30 @@ def record_held_prompt_pick(payload: dict, model: str) -> None:
         path.write_text(model, encoding="utf-8")
     except OSError:
         return
+
+
+def record_held_prompt_decline(payload: dict) -> None:
+    """Publish the first-prompt hold's failed claim for this prompt's own hook.
+
+    The hold allowed the prompt without claiming it, so it will neither block nor
+    route the prompt; the prompt hook consumes the decline as the turn's native
+    decision instead of skipping the event as hold-owned.
+    """
+    digest = _prompt_claim_digest(payload)
+    path = _session_file(payload, f"prompt-held-declined-{digest[:16]}") if digest else None
+    if path is None:
+        return
+    try:
+        path.touch()
+    except OSError:
+        return
+
+
+def held_prompt_declined(payload: dict) -> bool:
+    """Whether the first-prompt hold failed to claim this prompt."""
+    digest = _prompt_claim_digest(payload)
+    path = _session_file(payload, f"prompt-held-declined-{digest[:16]}") if digest else None
+    return path is not None and path.exists()
 
 
 def held_prompt_pick(payload: dict) -> str | None:
@@ -2281,23 +2345,61 @@ def record_codex_first_prompt_decision(
         _write_private_text(path, json.dumps(state))
 
 
+# The routing-file helper runs in its client's process, which has no conversation id, so its
+# handoff rides a single per-launch slot beside the session controls.
+_FIRST_PROMPT_DECISION_EXTERNAL = "orchestrator-first-prompt-decision-external"
+
+
+def record_external_first_prompt_decision(prompt: str, decision: RoutingDecision | None) -> None:
+    """Publish the routing-file helper's first decision without retaining the prompt text.
+
+    The app-server client's helper is the launch's first-prompt router, so its selection —
+    including a failed one — is the turn's handoff: the prompt hook reuses it instead of
+    selecting the same prompt a second time.
+    """
+    if not _orchestrating(AGENT_CODEX):
+        return
+    try:
+        path = session_env_path().parent / _FIRST_PROMPT_DECISION_EXTERNAL
+    except RuntimeError:
+        return
+    state = {
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        "model": decision.model if decision else None,
+        "rationale": decision.rationale if decision else "",
+        "route_options": list(decision.route_options) if decision else [],
+    }
+    with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+        _write_private_text(path, json.dumps(state))
+
+
 def take_codex_first_prompt_decision(payload: dict) -> dict | None:
-    """Consume the interposer's decision only for the same conversation and prompt."""
+    """Consume the interposer's or the routing-file helper's decision for the same prompt."""
     prompt = payload.get("prompt")
-    path = _session_file(payload, "first-prompt-decision")
-    if path is None or not isinstance(prompt, str):
+    if not isinstance(prompt, str):
         return None
-    with suppress(OSError, RuntimeError, UnicodeError, ValueError), _route_lock(path):
-        state = json.loads(path.read_text(encoding="utf-8"))
-        path.unlink()
-        if (
-            isinstance(state, dict)
-            and state.get("prompt_sha256") == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-            and (state.get("model") is None or isinstance(state.get("model"), str))
-            and isinstance(state.get("rationale"), str)
-            and isinstance(state.get("route_options"), list)
-        ):
-            return state
+    paths = []
+    session_scoped = _session_file(payload, "first-prompt-decision")
+    if session_scoped is not None:
+        paths.append(session_scoped)
+    with suppress(RuntimeError):
+        paths.append(session_env_path().parent / _FIRST_PROMPT_DECISION_EXTERNAL)
+    for path in paths:
+        with suppress(OSError, RuntimeError, UnicodeError, ValueError), _route_lock(path):
+            try:
+                state = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
+            path.unlink()
+            if (
+                isinstance(state, dict)
+                and state.get("prompt_sha256")
+                == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+                and (state.get("model") is None or isinstance(state.get("model"), str))
+                and isinstance(state.get("rationale"), str)
+                and isinstance(state.get("route_options"), list)
+            ):
+                return state
     return None
 
 
