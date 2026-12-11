@@ -1884,6 +1884,7 @@ def test_the_spawn_hook_carries_the_native_instruction_when_it_declares_the_loss
     assert hook["updatedInput"]["task_name"].endswith("__sr_on")  # the spawn still stamps
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the Claude PTY hold is POSIX-only")
 def test_a_failed_claude_hold_publishes_a_native_turn_decision(monkeypatch, tmp_path, capsys):
     """A hold that cannot claim the prompt still leaves the turn an explicit decision."""
     import threading
