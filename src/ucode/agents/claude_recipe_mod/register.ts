@@ -1,5 +1,7 @@
 import type { EngineInterface, On } from 'claude-code';
-import { DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD } from './constants.ts';
+import {
+  DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD, envDisabled, isAutoModel,
+} from './constants.ts';
 import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 
@@ -8,9 +10,9 @@ import { isRoutingEnabled } from './routing-state.ts';
 // beside ug-headers as the organization's mod and lists it with it in the managed prepend tier.
 // A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
-// Only the recipe field in the request body is managed; other fields and unrouted bodies are left
-// untouched. The mod also tags Claude's entrypoint for published configurations, which enable
-// the recipe mod without the launch-header mod.
+// Only the recipe and launch-model fields in the request body are managed; other fields and
+// unrouted bodies are left untouched. The mod also tags Claude's entrypoint for published
+// configurations, which enable the recipe mod without the launch-header mod.
 
 // Preserve Claude's entrypoint for gateway interaction-mode parsing.
 export function withEntrypoint(headers: string | undefined, interactive: boolean | undefined, runningVersion?: string): string | undefined {
@@ -44,6 +46,74 @@ async function applyEntrypoint($: EngineInterface, interactive: boolean | undefi
     if (tagged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
   } catch {
     // Attribution is best-effort; never block the recipe or the turn.
+  }
+}
+
+interface LaunchModel { value?: string; read?: boolean; gate?: boolean }
+
+// Snapshots live under a per-session key, like the `cowork:` state keys: no shared
+// read-modify-write can drop another session's entry, however many starts interleave.
+// The store API offers no enumeration or deletion, so bounding growth would need an
+// index key and bring that shared write back; each entry is one short model string.
+const launchModelKey = (id: string): string => `launch-model:${id}`;
+
+async function captureLaunchModel($: EngineInterface, launch: LaunchModel, reported: unknown): Promise<void> {
+  if (launch.read) return;
+  launch.read = true;
+  try {
+    // The launch's own model beats the session's report: first-prompt routing switches the
+    // session before the mod reads it. An Auto launch's marker already carries its main
+    // model; an alias with no marker is omitted rather than guessed.
+    if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
+      launch.value = reported;
+      return;
+    }
+    const model = await $.session.model();
+    if (typeof model !== 'string' || !model) return;
+    if (!isAutoModel(model)) launch.value = model;
+  } catch {
+    // A session that cannot report its model still starts; the field is just skipped.
+  }
+}
+
+// Resolves the launch gate and, when reporting is on, the launch model: the marker, else
+// the session's stored snapshot, else one capture-once session read. session.start runs
+// this before the first apply; a module loaded after session.start (Cowork can) resolves
+// it lazily from apply instead, so the field is neither dropped nor captured twice.
+async function resolveLaunchModel(
+  $: EngineInterface,
+  launch: LaunchModel,
+  flags?: Record<string, unknown> | null,
+): Promise<void> {
+  // The gate is a launch property with no mid-session writer, unlike the routing flags.
+  launch.gate = !envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
+  if (!launch.gate) return;
+  // The marker is read once here and threaded through the capture. A session that is not
+  // ug's never sends the field, so it neither captures nor spends a ring entry.
+  const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
+  const knownFlags = flags === undefined ? await routingFlags($) : flags;
+  if (typeof reported !== 'string' && knownFlags === null) return;
+  try {
+    // Keyed by session id so reloads preserve the first capture; '' records no model.
+    const key = launchModelKey(await $.session.id());
+    const saved = await $.store.get(key);
+    // The marker names this launch's model, so it also updates a resume that kept
+    // the id; without one (a reload) the snapshot keeps the first capture.
+    if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
+      launch.read = true;
+      launch.value = reported;
+      if (saved !== reported) await $.store.set(key, reported);
+    } else if (typeof saved === 'string') {
+      launch.read = true;
+      launch.value = saved || undefined;
+    } else {
+      // A stored value of any other shape reads as absent, so the capture overwrites it.
+      await captureLaunchModel($, launch, reported);
+      await $.store.set(key, launch.value ?? '');
+    }
+  } catch {
+    // A store that cannot answer still starts the session: capture plainly.
+    await captureLaunchModel($, launch, reported);
   }
 }
 
@@ -84,39 +154,58 @@ async function childStateKey($: EngineInterface, agentId: string): Promise<strin
   return `cowork:${await $.session.id()}:${agentId}`;
 }
 
-async function apply($: EngineInterface, flags?: Record<string, unknown> | null, recordDisabledRecipe = false): Promise<void> {
+async function apply(
+  $: EngineInterface,
+  launch: LaunchModel,
+  flags?: Record<string, unknown> | null,
+  recordDisabledRecipe = false,
+): Promise<void> {
   if (flags === undefined) flags = await routingFlags($);
-  if (flags === null) return;
+  const launchModel = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
+  // A ug launch carries routing flags or its launch-model marker; neither means the
+  // session is not ug's, and its body is left alone. The marker is inherited by a plain
+  // claude subprocess of a ug session, which counts as part of that session.
+  if (flags === null && typeof launchModel !== 'string') return;
+  if (launch.gate === undefined) await resolveLaunchModel($, launch, flags);
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
-  let recipe: string;
-  if (isRoutingEnabled(flags)) {
-    const configured = await $.env.get('SMART_ROUTER_NAME');
-    recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
-  } else if (recordDisabledRecipe) {
-    // Explicit task controls record off even when a settings reload dropped the recipe field.
-    recipe = DISABLED_RECIPE;
-  } else {
-    // Only replace a recipe that is already there: a session that never routed keeps its body.
-    try {
-      const body = JSON.parse(current ?? '{}');
-      if (!body || typeof body !== 'object' || Array.isArray(body) || !(RECIPE_FIELD in body)) {
-        return;
-      }
-    } catch {
-      return;
-    }
-    recipe = DISABLED_RECIPE;
-  }
-  let merged: string;
+  let body: Record<string, unknown>;
   try {
-    merged = mergeExtraBody(current, {[RECIPE_FIELD]: recipe});
+    const parsed: unknown = current ? JSON.parse(current) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    body = parsed;
   } catch {
     return; // A caller body that is not a JSON object is left alone.
   }
+  // The recipe: a routed session carries one, a disabled session only rewrites one already
+  // there, and a body ug never routed gains none.
+  let recipe: string | undefined;
+  if (flags !== null && isRoutingEnabled(flags)) {
+    const configured = await $.env.get('SMART_ROUTER_NAME');
+    recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
+  } else if (flags !== null && recordDisabledRecipe) {
+    // Explicit task controls record off even when a settings reload dropped the recipe field;
+    // a session carrying only the marker never routed, so nothing is recorded for it.
+    recipe = DISABLED_RECIPE;
+  } else if (flags !== null && RECIPE_FIELD in body) {
+    recipe = DISABLED_RECIPE;
+  }
+  // The model field: sent by a launch that captured one unless it opted out, and dropped
+  // from any body ug manages that would keep a stale one instead.
+  const fields: Record<string, unknown> = {};
+  if (recipe !== undefined && body[RECIPE_FIELD] !== recipe) fields[RECIPE_FIELD] = recipe;
+  if (launch.gate && launch.value) {
+    if (body[DEFAULT_MODEL_FIELD] !== launch.value) fields[DEFAULT_MODEL_FIELD] = launch.value;
+  } else if (DEFAULT_MODEL_FIELD in body) {
+    fields[DEFAULT_MODEL_FIELD] = undefined; // Dropped by the JSON merge.
+  }
+  // Nothing added or removed leaves the caller's body byte-identical.
+  if (Object.keys(fields).length === 0) return;
+  const merged = mergeExtraBody(current, fields);
   if (merged !== current) await $.env.set('CLAUDE_CODE_EXTRA_BODY', merged);
 }
 
 export function register(on: On): void {
+  const launch: LaunchModel = {};
   const mainTurns = new Map<string, Record<string, unknown>>();
   const children = new Map<string, Record<string, unknown>>();
   let currentMainTurn: string | undefined;
@@ -130,7 +219,7 @@ export function register(on: On): void {
       const flags = await routingFlags($);
       if (flags) {
         if (currentMainTurn) mainTurns.set(currentMainTurn, flags);
-        await apply($, flags, true);
+        await apply($, launch, flags, true);
         coworkInitialized = true;
       }
     }
@@ -155,7 +244,12 @@ export function register(on: On): void {
       runningVersion = undefined;
     }
     await applyEntrypoint($, interactive, runningVersion);
-    await apply($);
+    // Every start is a launch of its own (a resume or `/clear` re-enters here), so the
+    // previous capture never leaks; a reload keeps the id and restores the snapshot below.
+    launch.read = false;
+    launch.value = undefined;
+    await resolveLaunchModel($, launch);
+    await apply($, launch);
     return next(e);
   });
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the
@@ -178,9 +272,9 @@ export function register(on: On): void {
       }
       if (flags) states.set(key, flags);
       if (!e.agentId && states.size > 128) states.delete(states.keys().next().value!);
-      await apply($, flags ?? null, true);
+      await apply($, launch, flags ?? null, true);
     } else {
-      await apply($);
+      await apply($, launch);
     }
     return yield* next(e);
   });

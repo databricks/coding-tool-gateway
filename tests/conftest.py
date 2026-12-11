@@ -164,6 +164,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UG_AUTO_UPGRADE_AGENT",
         "UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS",
         "UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL",
+        "UG_CLAUDE_LAUNCH_MODEL",
         "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH",
         "UG_CODEX_CALLER_OWNS_APP_SERVER",
         "UG_CODEX_MODEL_PROVIDER_SERVICE",

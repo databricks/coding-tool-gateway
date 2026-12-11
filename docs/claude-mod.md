@@ -324,6 +324,29 @@ A failed write attempts to restore prior values and reports failure; the native 
 The launch and explicit toggles replace any existing `smart_router_recipe_name` body field.
 The gateway must support body-recipe parsing.
 
+Every ug launch — a nested `ug claude` included — gets its session's launch model merged
+into the body as `default_model`, routed or not, so the gateway can compare spend with the
+model the session would have used. The mod reads the model once, at session start:
+
+- `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out; a launch the mod manages that opted
+  out drops the field, inherited or not.
+- Auto sessions report their main model, which the launch resolves from the alias Claude
+  selects. A static-Auto launch that pins no model starts on the saved main model, which
+  only the routing mod holds, so it omits the field rather than guess — as does an empty or
+  failed model report.
+- A session carrying neither ug's routing flags nor its marker is left untouched. The
+  marker lives in ug's own environment: a plain `claude` started under a ug session — a
+  script, a hook, a `claude -p` one-liner — inherits it, counts as part of that session,
+  and reports the parent's launch model, while a nested `ug claude` sets its own.
+- A resume is a launch of its own: its marker names the model this resume starts on,
+  while one that pins no model, like a settings reload, keeps the stored snapshot of the
+  session's first launch.
+
+The managed mod files changed, so run bare or `--global` `ug configure` once after
+upgrading (`--user` and `UG_SKIP_OS_SETTINGS=1` runs don't install the recipe mod). On a
+machine carrying the published-config marker, a bare run skips the machine-wide files, so
+only the administrator's managed or `--global` run updates the mod.
+
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running
 child processes retain their inherited environment. No toggle writes settings or snapshots.
