@@ -363,9 +363,7 @@ async function setRouting(
     ENABLE_SMART_ROUTING_SAVINGS: enabled ? original('ENABLE_SMART_ROUTING_SAVINGS') : '0',
     ENABLE_SMART_ROUTER_AUTO_MODE: original('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
-    // The routed-effort opt-out is the user's own preference; it rides across
-    // routing toggles like the policy version instead of being unset to the default.
-    ENABLE_SMART_ROUTING_EFFORT: original('ENABLE_SMART_ROUTING_EFFORT'),
+    ENABLE_SMART_ROUTING_EFFORT: enabled ? original('ENABLE_SMART_ROUTING_EFFORT') : '0',
     // The preset-scoped policy version is preserved across toggles, never cleared.
     ROUTER_POLICIES_VERSION: original('ROUTER_POLICIES_VERSION'),
   };
