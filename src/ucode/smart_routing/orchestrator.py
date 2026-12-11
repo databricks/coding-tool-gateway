@@ -1014,6 +1014,35 @@ def _session_file(payload: dict, kind: str) -> Path | None:
     return controls.parent / f"orchestrator-{kind}-{digest}"
 
 
+def _codex_task_file(payload: dict) -> Path | None:
+    turn = payload.get("turn_id")
+    if not isinstance(turn, str) or not turn.strip():
+        return None
+    digest = hashlib.sha256(turn.encode("utf-8")).hexdigest()[:32]
+    return _session_file(payload, f"task-{digest}")
+
+
+def _discard_codex_task(payload: dict) -> None:
+    path = _codex_task_file(payload)
+    if path is not None:
+        with suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
+def _clear_previous_codex_tasks(payload: dict) -> None:
+    current = _codex_task_file(payload)
+    session = _session_digest(payload)
+    if current is None or session is None:
+        return
+    try:
+        for path in current.parent.glob(f"orchestrator-task-*-{session}"):
+            if path != current:
+                with suppress(OSError):
+                    path.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
 # The delegating-turn markers this session writes beside its controls, matched by the
 # tool-gate hook's shell guard; keep the prefix in sync with _session_file's kind names.
 def _delegation_marker(payload: dict) -> Path | None:
@@ -1076,7 +1105,7 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
     it. Reports whether this turn's task is remembered: a publication failure reports
     False, so a route never promises an attach with nothing to attach.
     """
-    path = _session_file(payload, "task")
+    path = _codex_task_file(payload) if agent == AGENT_CODEX else _session_file(payload, "task")
     if path is None:
         return False
     prompt = payload.get("prompt")
@@ -1484,6 +1513,8 @@ def prompt_route_output(
         # completion notice belongs to the current turn: keep its state and make no new route.
         return None
     # Every prompt starts a clean turn, so stale delegate state never outlives a disable.
+    if agent == AGENT_CODEX:
+        _clear_previous_codex_tasks(payload)
     reset_turn(payload)
     if agent == AGENT_CLAUDE and (
         caller_agents_active(payload) or _prompt_targets_caller_agent(payload)
@@ -1496,7 +1527,7 @@ def prompt_route_output(
     if not _orchestrating(agent):
         _write_turn_path(payload, agent=agent, native=False)
         return None
-    task_recorded = _remember_user_task(payload, agent=agent)
+    task_recorded = _remember_user_task(payload, agent=agent) if agent == AGENT_CLAUDE else True
     root, prices = _orchestrator_context(payload, agent)
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None and model else None
@@ -1534,6 +1565,8 @@ def prompt_route_output(
             _write_turn_path(payload, agent=agent, native=True)
             return _native_turn_output()
         delivery = ""
+    if agent == AGENT_CODEX:
+        task_recorded = _remember_user_task(payload, agent=agent)
     path = _session_file(payload, "pick")
     if path is None:
         # No session identity to pin for, so the turn cannot carry a pinned owner:
@@ -1550,6 +1583,9 @@ def prompt_route_output(
         )
     except OSError:
         # The pinned pick is the delegate turn's keystone: without it the turn runs native.
+        reset_turn(payload)
+        if agent == AGENT_CODEX:
+            _discard_codex_task(payload)
         _write_turn_path(payload, agent=agent, native=True)
         return _native_turn_output()
     _write_turn_path(payload, agent=agent, native=False)
@@ -1558,6 +1594,8 @@ def prompt_route_output(
         # that failed to publish leaves both inert, so the turn runs native with no
         # leftover delegate state.
         reset_turn(payload)
+        if agent == AGENT_CODEX:
+            _discard_codex_task(payload)
         _write_turn_path(payload, agent=agent, native=True)
         return _native_turn_output()
     instruction = (
@@ -2146,7 +2184,7 @@ def with_verbatim_brief(
         ),
         None,
     )
-    path = _session_file(payload, "task")
+    path = _codex_task_file(payload) if agent == AGENT_CODEX else _session_file(payload, "task")
     if field is None or path is None:
         return payload
     try:
@@ -2157,7 +2195,7 @@ def with_verbatim_brief(
         _log_state_failure("task read", error)
         return payload
     note = tool_input[field].strip()
-    if not task or note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} "):
+    if not task:
         return payload
     from ucode.smart_routing import routing
 
@@ -2166,6 +2204,13 @@ def with_verbatim_brief(
     if routing.plaintext_string(note) is None:
         # An encrypted assignment must reach the child exactly as addressed; prepending
         # the task would break the token match the child relies on.
+        return payload
+    if agent == AGENT_CODEX:
+        try:
+            path.unlink()
+        except OSError:
+            return payload
+    if note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} "):
         return payload
     brief = f"{task}\n\n{VERBATIM_BRIEF_NOTE} {note}"
     return {**payload, "tool_input": {**tool_input, field: brief}}
@@ -2508,9 +2553,12 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                 _remove_state_file(marker)
         return None
     if event == "UserPromptSubmit":
-        if agent == AGENT_CLAUDE and not synthetic_prompt(payload):
-            # A completion notice continues the turn; the user's request stays the task.
-            _remember_user_task(payload, agent=agent)
+        if not synthetic_prompt(payload):
+            if agent == AGENT_CLAUDE:
+                # A completion notice continues the turn; the user's request stays the task.
+                _remember_user_task(payload, agent=agent)
+            elif agent == AGENT_CODEX:
+                _clear_previous_codex_tasks(payload)
     elif not (
         event == "SessionStart"
         and (
