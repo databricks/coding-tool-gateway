@@ -13,8 +13,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterator, Mapping
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from decimal import Decimal
 from functools import lru_cache
@@ -979,15 +980,21 @@ def _claude_resume_note(payload: Mapping[str, Any]) -> str:
     return f"Resume epoch: {hashlib.sha256(epoch).hexdigest()[:12]}.\n"
 
 
-def _session_file(payload: dict, kind: str) -> Path | None:
+def _session_digest(payload: dict) -> str | None:
     session = payload.get("session_id")
     if not isinstance(session, str) or not session:
+        return None
+    return hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
+
+
+def _session_file(payload: dict, kind: str) -> Path | None:
+    digest = _session_digest(payload)
+    if digest is None:
         return None
     try:
         controls = session_env_path()
     except RuntimeError:
         return None
-    digest = hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
     return controls.parent / f"orchestrator-{kind}-{digest}"
 
 
@@ -1099,6 +1106,258 @@ def codex_child_prompt(payload: dict) -> bool:
     return bool(payload.get("agent_id"))
 
 
+# Codex routes the prompt in a worker and delivers the result at the next tool call.
+ROUTE_PENDING_FILE = "orchestrator-route-pending"
+# Leaves a 10 s margin under the deliver hook's 35 s timeout. A router call slower than this is
+# treated as lost and the turn runs native.
+ROUTE_WAIT_SECONDS = 25.0
+
+
+def async_route_enabled(agent: str) -> bool:
+    """The async prompt-time route applies to this launch (Codex only, on platforms that can fork a worker)."""
+    return agent == AGENT_CODEX and hasattr(os, "fork")
+
+
+def _route_pending_path() -> Path | None:
+    try:
+        return session_env_path().parent / ROUTE_PENDING_FILE
+    except RuntimeError:
+        return None
+
+
+def read_pending(path: Path) -> dict | None:
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def _pending_sessions(path: Path) -> dict | None:
+    if not path.exists():
+        return {}
+    state = read_pending(path)
+    sessions = state.get("sessions") if state is not None else None
+    return sessions if isinstance(sessions, dict) else None
+
+
+def _session_pending(path: Path, payload: dict) -> dict | None:
+    key = _session_digest(payload)
+    sessions = _pending_sessions(path)
+    state = sessions.get(key) if sessions is not None and key is not None else None
+    return state if isinstance(state, dict) else None
+
+
+def _write_session_pending(path: Path, payload: dict, state: dict | None) -> None:
+    key = _session_digest(payload)
+    sessions = _pending_sessions(path)
+    if key is None or sessions is None:
+        raise ValueError("invalid async routing state")
+    if state is None:
+        sessions.pop(key, None)
+    else:
+        sessions[key] = state
+    if sessions:
+        atomic_write_json(path, {"sessions": sessions}, create_parent=False)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def route_lost(payload: dict) -> bool:
+    path = _session_file(payload, "route-lost")
+    return path is not None and path.exists()
+
+
+def _drop_lost_route(path: Path, payload: dict, nonce: str) -> None:
+    lost = _session_file(payload, "route-lost")
+    if lost is None:
+        raise ValueError("missing session identity")
+    atomic_write_json(lost, {"nonce": nonce}, create_parent=False)
+    _write_session_pending(path, payload, None)
+
+
+@contextmanager
+def _route_lock(path: Path) -> Iterator[None]:
+    """Serialise the turn's marker updates: a new prompt and a late worker never interleave."""
+    from ucode.os_compatibility.file_lock_cross_os import (
+        acquire_exclusive_file_lock,
+        release_file_lock,
+    )
+
+    with open(path.with_name(path.name + ".lock"), "a", encoding="utf-8") as handle:
+        acquire_exclusive_file_lock(handle)
+        try:
+            yield
+        finally:
+            release_file_lock(handle)
+
+
+def begin_async_route(payload: dict) -> str | None:
+    """Reset the previous turn's state and mark this turn's decision pending under one lock.
+
+    The reset and the nonce replacement share the marker's lock, so a late worker's
+    publication (which holds the same lock) cannot repin a turn whose reset already
+    happened, and a worker that fails afterwards leaves no pin from an earlier turn.
+    """
+    path = _route_pending_path()
+    lost = _session_file(payload, "route-lost")
+    if path is None or lost is None:
+        return None
+    nonce = os.urandom(8).hex()
+    try:
+        with _route_lock(path):
+            reset_turn(payload)
+            _write_turn_path(payload, agent=AGENT_CODEX, native=False)
+            lost.unlink(missing_ok=True)
+            _write_session_pending(path, payload, {"nonce": nonce, "done": False})
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return nonce
+
+
+def finish_async_route(
+    payload: dict,
+    model: str | None,
+    rationale: str,
+    *,
+    agent: str,
+    nonce: str,
+    route_options=(),
+) -> None:
+    """Apply the decision (as the synchronous route would) and record its context.
+
+    The nonce check, the turn-state writes, and the marker write happen under one lock that a new
+    prompt's ``begin_async_route`` also takes, so a late worker for an earlier turn never touches
+    the current turn: once a newer prompt has replaced the marker, the worker does nothing.
+    """
+    path = _route_pending_path()
+    if path is None:
+        return
+    with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+        state = _session_pending(path, payload)
+        if route_lost(payload) or state is None or state.get("nonce") != nonce:
+            return
+        output = prompt_route_output(
+            payload, model, rationale, agent=agent, route_options=route_options
+        )
+        context = ((output or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
+        _write_session_pending(path, payload, {"nonce": nonce, "done": True, "context": context})
+
+
+def await_route(payload: dict, timeout: float | None = None) -> dict | None:
+    """Read this conversation's decision, waiting up to ``timeout`` while pending."""
+    path = _route_pending_path()
+    if path is None:
+        return None
+    deadline = time.monotonic() + (ROUTE_WAIT_SECONDS if timeout is None else timeout)
+    while True:
+        state = _session_pending(path, payload)
+        if state is None or state.get("done") or time.monotonic() >= deadline:
+            return state if state is not None and state.get("done") else None
+        time.sleep(0.05)
+
+
+def route_pending(payload: dict) -> bool:
+    """This conversation has a turn marker that no hook has consumed yet."""
+    path = _route_pending_path()
+    return path is not None and _session_pending(path, payload) is not None
+
+
+def settle_route(payload: dict) -> dict | None:
+    """Wait once and consume only this conversation's nonce-scoped decision."""
+    path = _route_pending_path()
+    if path is None or _session_digest(payload) is None:
+        return None
+    deadline = time.monotonic() + ROUTE_WAIT_SECONDS
+    nonce = None
+    while True:
+        with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+            if route_lost(payload):
+                return None
+            state = _session_pending(path, payload)
+            if state is None:
+                return None
+            nonce = state.get("nonce") if nonce is None else nonce
+            if not isinstance(nonce, str) or state.get("nonce") != nonce:
+                return None
+            if state.get("done"):
+                _write_session_pending(path, payload, None)
+                return state
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+        if route_lost(payload):
+            return None
+        state = _session_pending(path, payload)
+        if state is None or state.get("nonce") != nonce or not isinstance(nonce, str):
+            return None
+        if state.get("done"):
+            _write_session_pending(path, payload, None)
+            return state
+        _drop_lost_route(path, payload, nonce)
+    return None
+
+
+def discard_route(payload: dict) -> None:
+    """Drop only this conversation's pending decision."""
+    path = _route_pending_path()
+    if path is not None and _session_digest(payload) is not None:
+        with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+            _write_session_pending(path, payload, None)
+
+
+def discard_route_after_wait(payload: dict) -> bool:
+    """Wait once for this conversation's decision, preserving newer turns and other sessions."""
+    path = _route_pending_path()
+    if path is None or _session_digest(payload) is None:
+        return False
+    deadline = time.monotonic() + ROUTE_WAIT_SECONDS
+    nonce = None
+    while True:
+        with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+            if route_lost(payload):
+                return False
+            state = _session_pending(path, payload)
+            if state is None:
+                return True
+            nonce = state.get("nonce") if nonce is None else nonce
+            if not isinstance(nonce, str) or state.get("nonce") != nonce:
+                return False
+            if state.get("done"):
+                return True
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+        if route_lost(payload):
+            return False
+        state = _session_pending(path, payload)
+        if state is None:
+            return True
+        if state.get("nonce") != nonce or not isinstance(nonce, str):
+            return False
+        if state.get("done"):
+            return True
+        _drop_lost_route(path, payload, nonce)
+    return False
+
+
+def deliver_route(payload: dict, *, agent: str) -> dict | None:
+    """On the root's next tool call, hand the turn's delegate instruction over once.
+
+    Children (they carry agent_id) and native decisions get nothing, and a user who turned the
+    orchestrator off never waits. The marker is consumed, so the instruction is delivered at most
+    once per turn.
+    """
+    if payload.get("agent_id") or not _orchestrating(agent):
+        return None
+    context = (settle_route(payload) or {}).get("context")
+    if not context:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
+
+
 # The prompt-time route acts on this prompt's own decision. The prompt hook makes the
 # routes:select call (reusing the first-prompt hold's recorded pick on its replay), records
 # the decision synchronously here, and returns any turn instruction as this event's
@@ -1125,7 +1384,7 @@ def prompt_route_output(
     # Every prompt starts a clean turn, so stale delegate state never outlives a disable.
     reset_turn(payload)
     if not _orchestrating(agent):
-        _write_turn_path(native=False)
+        _write_turn_path(payload, agent=agent, native=False)
         return None
     _remember_user_task(payload, agent=agent)
     root, prices = _orchestrator_context(payload, agent)
@@ -1137,7 +1396,7 @@ def prompt_route_output(
     if skill or child is None or root_cost is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
         # No delegated marker: the tool gate's guard only pays for a process start
         # on turns that actually carry the pinned owner.
-        _write_turn_path(native=True)
+        _write_turn_path(payload, agent=agent, native=True)
         if skill:
             # The user's installed skill owns the session's spawns this turn.
             return None
@@ -1152,7 +1411,7 @@ def prompt_route_output(
             skills.skill_entrypoint(skill_directory(), agent).read_text(encoding="utf-8")
         except (OSError, UnicodeError, ValueError):
             # An unreadable or corrupt skill never activates a half-trusted workflow.
-            _write_turn_path(native=True)
+            _write_turn_path(payload, agent=agent, native=True)
             return None
         workflow = _compact_workflow_context()
         delivery = _answer_delivery_context()
@@ -1160,7 +1419,7 @@ def prompt_route_output(
         workflow = active_context(agent)
         if workflow is None:
             # An unreadable or corrupt skill never activates a half-trusted workflow.
-            _write_turn_path(native=True)
+            _write_turn_path(payload, agent=agent, native=True)
             return None
         delivery = ""
     path = _session_file(payload, "pick")
@@ -1168,7 +1427,7 @@ def prompt_route_output(
         # No session identity to pin for, so the turn cannot carry a pinned owner:
         # it runs native like every other keystone failure, with the instruction that
         # supersedes the standing delegation guidance for the turn.
-        _write_turn_path(native=True)
+        _write_turn_path(payload, agent=agent, native=True)
         return _native_turn_output()
     try:
         path.write_text(
@@ -1179,9 +1438,9 @@ def prompt_route_output(
         )
     except OSError:
         # The pinned pick is the delegate turn's keystone: without it the turn runs native.
-        _write_turn_path(native=True)
+        _write_turn_path(payload, agent=agent, native=True)
         return _native_turn_output()
-    _write_turn_path(native=False)
+    _write_turn_path(payload, agent=agent, native=False)
     _mark_session(payload, "delegate")
     instruction = (
         PROMPT_DELEGATE_CONTEXT[agent]
@@ -1332,28 +1591,37 @@ def _delegating_turn(payload: dict, agent: str) -> bool:
     return isinstance(state, dict) and state.get("delegate") is True
 
 
-def _write_turn_path(*, native: bool) -> None:
-    """Record this turn's path for the mod and hooks; False clears it."""
+def _turn_marker(payload: dict, agent: str) -> Path | None:
+    if agent == AGENT_CODEX:
+        return _session_file(payload, "turn-native")
     try:
-        directory = session_env_path().parent
+        return session_env_path().parent / TURN_NATIVE_MARKER
     except RuntimeError:
+        return None
+
+
+def _write_turn_path(payload: dict, *, agent: str, native: bool) -> None:
+    """Record this conversation's path; Claude retains its mod-visible launch marker."""
+    marker = _turn_marker(payload, agent)
+    if marker is None:
         return
-    marker = directory / TURN_NATIVE_MARKER
     try:
         if native:
-            marker.write_text("1", encoding="utf-8")
+            _write_private_text(marker, "1")
         else:
             marker.unlink(missing_ok=True)
     except OSError:
         return
 
 
-def native_turn() -> bool:
-    """The current turn was routed to plain native work."""
+def native_turn(payload: dict, *, agent: str) -> bool:
+    """Whether this conversation's current turn was routed to native work."""
+    marker = _turn_marker(payload, agent)
+    if marker is None:
+        return False
     try:
-        marker = session_env_path().parent / TURN_NATIVE_MARKER
         return marker.read_text(encoding="utf-8").strip() == "1"
-    except (OSError, RuntimeError, UnicodeError):
+    except (OSError, UnicodeError):
         return False
 
 
@@ -1880,7 +2148,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             not skill
             and event == "SessionStart"
             and payload.get("source") == "compact"
-            and native_turn()
+            and native_turn(payload, agent=agent)
         ):
             # A compaction inside a native turn must not re-teach delegation: the turn-scoped
             # instruction supersedes the standing guidance again, over the compact workflow
