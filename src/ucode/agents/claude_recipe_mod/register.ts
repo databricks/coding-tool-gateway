@@ -19,9 +19,13 @@ export function withEntrypoint(headers: string | undefined, interactive: boolean
   const index = lines.findIndex((line) => /^user-agent\s*:/i.test(line));
   if (index < 0) return undefined;
   const value = lines[index].slice(lines[index].indexOf(':') + 1).trim();
-  const configuredVersion = /^ucode\/\S+ claude\/(\d[A-Za-z0-9._+-]*)(?=\s|$)/.exec(value)?.[1];
+  const configuredVersion = /^ucode\/\S+ claude\/(unknown|\d[A-Za-z0-9._+-]*)(?=\s|$)/.exec(value)?.[1];
   if (!configuredVersion || /(?:^|\s)claude-(?:cli|code)\//i.test(value)) return undefined;
-  const version = runningVersion && /^\d[A-Za-z0-9._+-]*$/.test(runningVersion) ? runningVersion : configuredVersion;
+  const validVersion = /^\d[A-Za-z0-9._+-]*$/;
+  const version = runningVersion && validVersion.test(runningVersion)
+    ? runningVersion
+    : validVersion.test(configuredVersion) ? configuredVersion : undefined;
+  if (!version) return undefined;
   const token = `claude-code/${version} (external, ${interactive ? 'cli' : 'sdk-cli'})`;
   const platform = /\s+\([^()]*;[^()]*\)$/.exec(value);
   lines[index] = platform

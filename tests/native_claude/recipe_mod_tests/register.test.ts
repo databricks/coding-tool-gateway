@@ -184,9 +184,23 @@ test('an admin User-Agent is left untouched', async ($, on) => {
 });
 
 test('an unknown Claude version leaves the User-Agent untouched', () => {
-  expect(withEntrypoint('User-Agent: ucode/1.2.3 claude/unknown (linux; x86_64)', true)).toBeUndefined();
+  const unknown = 'User-Agent: ucode/1.2.3 claude/unknown (linux; x86_64)';
+  expect(withEntrypoint(unknown, true)).toBeUndefined();
+  expect(withEntrypoint(unknown, false, 'invalid')).toBeUndefined();
   expect(withEntrypoint('User-Agent: ucode/1.2.3 (linux; x86_64)', false)).toBeUndefined();
   expect(withEntrypoint('X-Team: eng', true)).toBeUndefined();
+});
+
+test('a running version tags an unknown configured version in both modes', async ($, on) => {
+  const original = 'User-Agent: ucode/1.2.3 claude/unknown (macos 26.7; arm64)';
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: original }, '2.1.325');
+  for (const [interactive, entrypoint] of [[true, 'cli'], [false, 'sdk-cli']] as const) {
+    env.ANTHROPIC_CUSTOM_HEADERS = original;
+    await $.session.start({ ...start, isInteractive: interactive });
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+      `User-Agent: ucode/1.2.3 claude/unknown claude-code/2.1.325 (external, ${entrypoint}) (macos 26.7; arm64)`,
+    );
+  }
 });
 
 test('unknown interactivity never defaults to interactive', async ($, on) => {
