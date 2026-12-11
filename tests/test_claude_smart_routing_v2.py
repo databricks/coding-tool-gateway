@@ -2693,8 +2693,15 @@ class TestSubagentRouting:
 
         # Hooks persisted by earlier UG versions keep their PreToolUse response and notice.
         legacy = route(hook_output=True)
+        if orchestrator_enabled == "1":
+            # Roles-only registration: the mod applies the model at spawn, so the legacy
+            # hook leaves the call alone instead of writing a schema-invalid model id.
+            assert legacy is None
+            return
         hook = legacy["hookSpecificOutput"]
         assert hook["permissionDecision"] == "allow"
+        for notice in (legacy["systemMessage"], hook["permissionDecisionReason"]):
+            assert "[orchestrator on]" not in notice
         assert hook["updatedInput"] == {
             **payload["tool_input"],
             "subagent_type": routed_agent,
@@ -2702,7 +2709,6 @@ class TestSubagentRouting:
         for notice in (legacy["systemMessage"], hook["permissionDecisionReason"]):
             assert f"Subagent:{routed_agent}" in "".join(notice.split())
             assert requested_agent not in notice
-            assert ("[orchestrator on]" in notice) == (orchestrator_enabled == "1")
 
     @pytest.mark.parametrize("orchestration", ["0", "1"])
     def test_native_plugin_offers_roles_without_model_specific_agent_types(

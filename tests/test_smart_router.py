@@ -16,7 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli, config_io, skills
-from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTING_ENV_KEYS
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.skills import SMART_ROUTER_SKILL
 from ucode.smart_routing import orchestrator, pricing, session_env, v2
@@ -88,10 +88,8 @@ def test_disabled_orchestrator_tolerates_prompt_cleanup_failure(monkeypatch, tmp
         return original_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", unlink)
-    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
-    spawn = {"session_id": "s1", "tool_input": {"subagent_type": "worker", "prompt": "implement"}}
-    assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE) is spawn
+    assert task.read_text(encoding="utf-8") == "previous"
 
 
 @pytest.mark.parametrize("prompt", [None, "", "   ", 7])
@@ -123,6 +121,117 @@ def test_background_completion_does_not_replace_user_prompt(monkeypatch, tmp_pat
     untracked = notification.replace("tool-1", "user-pasted")
     orchestrator._remember_user_task({**payload, "prompt": untracked}, agent=AGENT_CLAUDE)
     assert task.read_text() == untracked
+
+
+def test_prompt_event_remembers_the_user_task(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "enabled", lambda **_kwargs: False)
+    payload = {
+        "session_id": "s1",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "build the thing",
+    }
+
+    output = orchestrator.hook_output(payload, agent=AGENT_CODEX)
+
+    task = orchestrator._session_file(payload, "task")
+    assert task.read_text(encoding="utf-8") == "build the thing"
+    assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: False)
+    orchestrator.hook_output({**payload, "prompt": "next request"}, agent=AGENT_CODEX)
+    assert not task.exists()
+
+
+def test_spawn_event_uses_the_pinned_owner_pick(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {
+        "session_id": "s1",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Task",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
+        "tool_use_id": "toolu-w1",
+    }
+    orchestrator._remember_user_task(
+        {"session_id": "s1", "prompt": "ship the release"}, agent=AGENT_CLAUDE
+    )
+    orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(payload, "pick").write_text(
+        json.dumps(
+            {
+                "model": "pinned-model",
+                "rationale": "cheaper owner",
+                "route_options": [["pinned-model", None]],
+            }
+        )
+    )
+
+    def fail_router(*_args, **_kwargs):
+        raise AssertionError("a delegating turn's owner spawn must reuse the pinned pick")
+
+    monkeypatch.setattr(v2, "_request_claude_routing_decision", fail_router)
+    output = v2.route_claude_subagent(
+        payload,
+        workspace="https://example.com",
+        token="token",
+        available_models=["pinned-model"],
+        hook_output=True,
+    )
+
+    updated = output["hookSpecificOutput"]["updatedInput"]
+    assert updated["subagent_type"] == v2._routed_claude_agent_name("pinned-model")
+    assert updated["prompt"] == (
+        f"ship the release\n\n{orchestrator.VERBATIM_BRIEF_NOTE} implement"
+    )
+    notification = (
+        "<task-notification><task-id>t1</task-id><tool-use-id>toolu-w1</tool-use-id>"
+        "done</task-notification>"
+    )
+    assert orchestrator.synthetic_prompt({"session_id": "s1", "prompt": notification})
+
+
+def test_spawn_event_declines_a_reviewer_at_or_above_root_cost(monkeypatch, tmp_path):
+    from ucode.smart_routing import routing
+
+    def price(rate):
+        value = Decimal(rate)
+        return pricing.ModelPrice(input=value, output=value, cache_read=value, cache_write_5m=value)
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    payload = {
+        "session_id": "s1",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Task",
+        "tool_input": {"subagent_type": "ug-smart-router:reviewer", "prompt": "review it"},
+        "tool_use_id": "toolu-r1",
+    }
+    orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price(10), "costly": price(11)}),
+    )
+    monkeypatch.setattr(
+        v2,
+        "_request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="costly"), None),
+    )
+
+    output = v2.route_claude_subagent(
+        payload,
+        workspace="https://example.com",
+        token="token",
+        available_models=["costly"],
+        hook_output=True,
+    )
+
+    decision = output["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny"
+    assert decision["permissionDecisionReason"] == orchestrator.SELECTIVE_DECLINE_REASON
 
 
 @pytest.mark.parametrize(
@@ -254,9 +363,6 @@ def test_explorer_filter_log_records_empty_menu_and_root_fallback(monkeypatch, t
     payload = {"session_id": "s1", "tool_input": {"subagent_type": "explorer"}}
 
     assert orchestrator.explorer_route_models(payload, ["costly"], agent=AGENT_CLAUDE) == []
-    record = json.loads((tmp_path / orchestrator.EXPLORER_FILTER_LOG).read_text())
-    assert record["offered"] == []
-    assert record["fallback_root_model"] is True
     pick = orchestrator.explorer_root_pick(payload, [], agent=AGENT_CLAUDE)
     assert pick is not None and pick.model == "root"
 

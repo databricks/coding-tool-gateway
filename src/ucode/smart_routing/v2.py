@@ -962,7 +962,18 @@ def route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
+    if hook_output and orchestrator.single_agent_registry():
+        # Without per-model agent definitions the legacy response could only name the
+        # model in updatedInput.model, which Claude's Agent schema rejects for full ids;
+        # the routing mod applies the model at spawn, so this hook leaves the call alone.
+        return None
     started = time.monotonic()
+    brief_input = payload.get("tool_input")
+    orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
+    payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
+    available_models = orchestrator.explorer_route_models(
+        payload, available_models, agent=AGENT_CLAUDE
+    )
     attribution = routing.attribution_headers(
         "claude",
         session_id=payload.get("session_id"),
@@ -977,16 +988,23 @@ def route_claude_subagent(
     route = routing.resolve_spawn_route(
         payload,
         is_spawn_agent=claude_routing.is_spawn_agent_tool,
-        decision_fn=lambda task: _request_claude_routing_decision(
-            workspace,
-            token,
-            task,
-            available_models,
-            provider,
-            attribution_headers=attribution,
-            policy_version=policy_version,
-            latest_user_instruction=user_instruction,
-            accept_subagent_effort=True,
+        decision_fn=lambda task: (
+            (pinned, None)
+            if (
+                pinned := orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE)
+                or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
+            )
+            else _request_claude_routing_decision(
+                workspace,
+                token,
+                task,
+                available_models,
+                provider,
+                attribution_headers=attribution,
+                policy_version=policy_version,
+                latest_user_instruction=user_instruction,
+                accept_subagent_effort=True,
+            )
         ),
         model_id_mapper=lambda model: model,
     )
@@ -999,22 +1017,31 @@ def route_claude_subagent(
             route.decision, reasoning_effort=_claude_effort(route.decision.reasoning_effort)
         ),
     )
+    decline = orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
     if audit_decision:
+        # A declined pick is still audited, marked, so the router call it cost is visible.
+        logged = (
+            replace(route.decision, rationale="(declined) " + route.decision.rationale)
+            if decline
+            else route.decision
+        )
         routing.write_decision_record(
             claude_routing.DECISIONS_PATH,
             payload,
             route.task,
-            route.decision,
+            logged,
             route.routed_model,
         )
         session_log.append_decision(
             AGENT_CLAUDE,
             payload,
             route.task,
-            route.decision,
+            logged,
             route.routed_model,
             routing_ms=routing_ms,
         )
+    if decline:
+        return orchestrator.deny_output(decline) if hook_output else {"deny": decline}
     if hook_output:
         updated_input = {
             **{key: value for key, value in route.tool_input.items() if key != "model"},
@@ -1047,6 +1074,11 @@ def route_claude_subagent(
     offered = [model for model, _ in route.decision.route_options]
     if routing.launches_as_bare_twin(route.routed_model, offered):
         output["requires_exact_launch"] = True
+    if payload.get("tool_input") is not brief_input and isinstance(
+        route.tool_input.get("prompt"), str
+    ):
+        # The spawn carries the brief with the user's task attached.
+        output["prompt"] = route.tool_input["prompt"]
     return output
 
 

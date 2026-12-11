@@ -1353,7 +1353,11 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
     event = payload.get("hook_event_name")
-    if event != "UserPromptSubmit" and not (
+    if event == "UserPromptSubmit":
+        if not synthetic_prompt(payload):
+            # A completion notice continues the turn; the user's request stays the task.
+            _remember_user_task(payload, agent=agent)
+    elif not (
         event == "SessionStart"
         and (
             payload.get("source") == "compact"
