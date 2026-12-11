@@ -17,7 +17,7 @@ import pytest
 
 from tests.test_copilot_app import CATALOG, FakeApp, seed
 from ucode import agents as agents_mod
-from ucode import databricks, state
+from ucode import databricks, github_cli, state
 from ucode.agents.desktop import copilot_app
 from ucode.agents.desktop import copilot_app_plugin as plugin
 from ucode.agents.desktop import setup as desktop_setup
@@ -31,6 +31,7 @@ STATE = {"workspace": WS, "profile": "dev"}
 _APP_VERSION = desktop_setup.copilot_app_version
 _APP_RUNTIME_VERSION = desktop_setup.copilot_app_runtime_version
 _MANAGED_BLOCKS = desktop_setup.copilot_app_managed_blocks
+_CAN_OFFER_GH_SIGN_IN = desktop_setup._can_offer_gh_sign_in
 
 
 @pytest.fixture(autouse=True)
@@ -49,6 +50,7 @@ def _app_home(tmp_path, monkeypatch):
         "ucode.databricks.databricks_cli_path", lambda: "/opt/databricks/bin/databricks"
     )
     monkeypatch.setattr(plugin, "UNLOAD_WAIT_S", 0)
+    monkeypatch.setattr(github_cli, "find", lambda: None)
     popen = Mock()
     monkeypatch.setattr("ucode.os_compatibility.subprocess_cross_os.popen", popen)
     yield
@@ -350,20 +352,30 @@ class TestSeatRelayRows:
         monkeypatch.setattr("ucode.agents.copilot.uses_seat_relay", lambda *a, **k: True)
         monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.124-3")
         monkeypatch.setattr(desktop_setup, "copilot_app_version", lambda: "1.7.0")
-        self.gh = GH
-        which = shutil.which
-        monkeypatch.setattr(
-            desktop_setup.shutil,
-            "which",
-            lambda name, *a, **k: self.gh if name == "gh" else which(name, *a, **k),
-        )
+        self.gh = (GH, (2, 99, 0))
+        monkeypatch.setattr(github_cli, "find", lambda: self.gh)
         self.gh_calls = []
         self.gh_result = SimpleNamespace(returncode=0, stdout="gho_not-printed\n", stderr="")
-
         self.gh_status = SimpleNamespace(returncode=0, stdout='{"hosts": {}}', stderr="")
+        self.interactive = False
+        monkeypatch.setattr(desktop_setup, "_can_offer_gh_sign_in", lambda: self.interactive)
+        self.answer = True
+        self.prompts = []
+
+        def prompt(question, *, default):
+            self.prompts.append((question, default))
+            return self.answer
+
+        monkeypatch.setattr("ucode.ui.prompt_yes_no_default", prompt)
+        self.on_login = lambda: None
 
         def run(argv, **kwargs):
             self.gh_calls.append(argv)
+            if argv[1:3] == ["auth", "login"]:
+                self.on_login()
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if argv[1:3] == ["auth", "switch"]:
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
             return self.gh_status if argv[2] == "status" else self.gh_result
 
         monkeypatch.setattr(desktop_setup.subprocess_cross_os, "run", run)
@@ -375,11 +387,18 @@ class TestSeatRelayRows:
     def _status(self):
         return desktop_setup.copilot_app_status(STATE, provider="copilot-seats", location=None)
 
+    def _seen_as_octo(self, capsys):
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+        self._record(models="seat", seat={"login": "Octo", "host": "github.com"})
+        capsys.readouterr()
+
     def test_configure_serves_the_relays_models_with_the_github_cli(self, capsys):
         desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
 
         config = _extension_config()
         assert config["ghPath"] == GH
+        assert config["ghDirs"] == github_cli.standard_dirs()
+        assert config["ghInstall"] == github_cli.install_hint()
         assert config["seatRelay"]["providerService"] == "copilot-seats"
         out = _out(capsys)
         assert (
@@ -390,26 +409,36 @@ class TestSeatRelayRows:
             "signs them in with the GitHub CLI's token for the GitHub account the app uses" in out
         )
         assert "marked (Copilot via Databricks)" in out
+        assert "When the app starts its next chat, ug's plugin checks" in out
         assert "can't use it yet" not in out
         assert "Use `ug copilot`" not in out
         assert "gho_" not in out
         assert self.gh_calls == []
 
-    def test_configure_without_the_github_cli_says_how_to_get_it(self, capsys):
+    def test_configure_without_the_github_cli_says_how_to_install_it(self, capsys, monkeypatch):
         self.gh = None
+        monkeypatch.setattr(github_cli, "current_os", lambda: desktop_setup.OS.MACOS)
 
         desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
 
         assert _extension_config()["ghPath"] is None
         out = _out(capsys)
         assert "only with the GitHub CLI (gh) signed in as the GitHub account the app uses" in out
-        assert "https://cli.github.com" in out
+        assert "Install it with `brew install gh`, run `gh auth login` as that account" in out
+        assert "then start a new chat in the app." in out
+
+    def test_configure_flags_a_gh_too_old_to_pick_the_account(self, capsys):
+        self.gh = (GH, (2, 39, 2))
+
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        assert f"The GitHub CLI at {GH} is 2.39.2, and picking the account needs 2.40" in _out(
+            capsys
+        )
 
     def test_configure_checks_gh_has_the_account_the_app_last_used(self, capsys):
-        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
-        self._record(models="seat", seat={"login": "Octo", "host": "github.com"})
+        self._seen_as_octo(capsys)
         self.gh_result = SimpleNamespace(returncode=1, stdout="", stderr="no account")
-        capsys.readouterr()
 
         desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
 
@@ -424,7 +453,67 @@ class TestSeatRelayRows:
         ]
         out = _out(capsys)
         assert "The GitHub CLI isn't signed in as Octo" in out
-        assert "Run `gh auth login --hostname github.com` as Octo." in out
+        assert "Run `gh auth login --hostname github.com` as Octo, then start a new chat" in out
+        assert self.prompts == []
+        assert not any(argv[1:3] == ["auth", "login"] for argv in self.gh_calls)
+
+    def test_configure_offers_to_sign_gh_in_and_keeps_its_active_account(self, capsys):
+        self._seen_as_octo(capsys)
+        self.interactive = True
+        self.gh_result = SimpleNamespace(returncode=1, stdout="", stderr="no account")
+        self.gh_status = SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({"hosts": {"github.com": [{"login": "work", "active": True}]}}),
+            stderr="",
+        )
+
+        def signed_in():
+            self.gh_result = SimpleNamespace(returncode=0, stdout="gho_x\n", stderr="")
+
+        self.on_login = signed_in
+
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        assert self.prompts == [("Sign the GitHub CLI in as Octo now?", True)]
+        assert [GH, "auth", "login", "--hostname", "github.com", "--web"] in self.gh_calls
+        assert self.gh_calls[-2] == [
+            GH,
+            "auth",
+            "switch",
+            "--hostname",
+            "github.com",
+            "--user",
+            "work",
+        ]
+        out = _out(capsys)
+        assert "The GitHub CLI is signed in as Octo." in out
+        assert "isn't signed in" not in out
+
+    def test_a_declined_or_failed_sign_in_still_says_what_to_do(self, capsys):
+        self._seen_as_octo(capsys)
+        self.interactive = True
+        self.gh_result = SimpleNamespace(returncode=1, stdout="", stderr="no account")
+        self.answer = False
+
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        assert not any(argv[1:3] == ["auth", "login"] for argv in self.gh_calls)
+        assert "The GitHub CLI isn't signed in as Octo" in _out(capsys)
+
+        self.answer = True
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        assert any(argv[1:3] == ["auth", "login"] for argv in self.gh_calls)
+        assert "The GitHub CLI isn't signed in as Octo" in _out(capsys)
+
+    def test_no_sign_in_offer_without_a_terminal_or_in_a_managed_run(self, monkeypatch):
+        monkeypatch.setattr(desktop_setup.sys.stdin, "isatty", lambda: True, raising=False)
+        monkeypatch.setattr(desktop_setup.sys.stdout, "isatty", lambda: True, raising=False)
+        monkeypatch.setattr("ucode.managed_config.mdm_os_requested", lambda: True)
+        assert _CAN_OFFER_GH_SIGN_IN() is False
+        monkeypatch.setattr("ucode.managed_config.mdm_os_requested", lambda: False)
+        monkeypatch.setattr(desktop_setup.sys.stdout, "isatty", lambda: False, raising=False)
+        assert _CAN_OFFER_GH_SIGN_IN() is False
 
     def test_an_older_extensions_recorded_refusal_no_longer_counts(self, capsys):
         desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
@@ -438,9 +527,8 @@ class TestSeatRelayRows:
             "plugin installed, models pending until the app's next chat (app 1.7.0)"
         )
 
-    def test_status_names_the_account_once_served(self):
-        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
-        self._record(models="seat", seat={"login": "Octo", "host": "github.com"})
+    def test_status_names_the_account_once_served(self, capsys):
+        self._seen_as_octo(capsys)
 
         result = self._status()
 
@@ -474,9 +562,8 @@ class TestSeatRelayRows:
             [GH, "auth", "token", "--hostname", "acme.ghe.com", "--user", "octo_acme"]
         ]
 
-    def test_status_accepts_gh_spelling_the_login_another_way(self):
-        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
-        self._record(models="seat", seat={"login": "Octo", "host": "github.com"})
+    def test_status_accepts_gh_spelling_the_login_another_way(self, capsys):
+        self._seen_as_octo(capsys)
         self.gh_result = SimpleNamespace(returncode=1, stdout="", stderr="no oauth token found")
         self.gh_status = SimpleNamespace(
             returncode=0,
@@ -496,26 +583,6 @@ class TestSeatRelayRows:
             "--json",
             "hosts",
         ]
-
-    def test_status_flags_a_gh_too_old_to_pick_the_account(self):
-        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
-        self._record(models="seat", seat={"login": "Octo", "host": "github.com"})
-        self.gh_result = SimpleNamespace(returncode=1, stdout="", stderr="unknown flag: --user")
-
-        (warning,) = self._status().warnings
-
-        assert "update it to 2.40 or later" in warning
-
-    def test_status_asks_to_configure_again_once_gh_is_installed(self):
-        self.gh = None
-        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
-        self.gh = GH
-
-        (warning,) = self._status().warnings
-
-        assert warning.endswith(
-            f"Run `ug configure --agents copilot` again, so ug's plugin finds {GH}."
-        )
 
     def test_revert_owns_the_seat_rows(self):
         # app-seat-github.mjs SEAT_PROVIDER_IDS; its node test pins the same ids.

@@ -12,6 +12,7 @@ import {
   SeatError,
   checkLogin,
   githubToken,
+  resolveGh,
   seatAccount,
   seatFailure,
   seatRows,
@@ -311,4 +312,26 @@ test("a gh that loses the account later is reported, and the session keeps its l
 test("the relay's model list failing says so", async () => {
   const options = serveOptions({ fetchImpl: fakeFetch({ modelsStatus: 403 }) });
   await assert.rejects(serveSeatModels(session(), options), { code: "models_failed", message: /answered 403 .*denied/ });
+});
+
+test("the recorded gh is used while it exists, else the first in gh's standard folders, else PATH's", () => {
+  const present = new Set(["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]);
+  const exists = (path) => present.has(path);
+  const config = { ghPath: "/usr/local/bin/gh", ghDirs: ["/opt/homebrew/bin", "/usr/local/bin"] };
+  assert.equal(resolveGh(config, { exists, platform: "darwin" }), "/usr/local/bin/gh");
+  assert.equal(resolveGh({ ...config, ghPath: "/gone/gh" }, { exists, platform: "darwin" }), "/opt/homebrew/bin/gh");
+  assert.equal(resolveGh({ ghPath: null, ghDirs: ["/opt/homebrew/bin"] }, { exists, platform: "darwin" }), "/opt/homebrew/bin/gh");
+  assert.equal(resolveGh({ ghDirs: ["C:\\Program Files\\GitHub CLI"] }, { exists: (path) => path.endsWith("gh.exe"), platform: "win32" }).endsWith("gh.exe"), true);
+  assert.equal(resolveGh({}, { exists }), "gh");
+});
+
+test("a missing gh is told the OS's install command, and every fix ends with a new chat", async () => {
+  const missing = async () => {
+    throw Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" });
+  };
+  await assert.rejects(githubToken(account, { run: missing, install: "Install it with `brew install gh`" }), (error) => {
+    assert.match(error.message, /isn't installed\. Install it with `brew install gh`, run `gh auth login --hostname github\.com` as Octo, then start a new chat\.$/);
+    return true;
+  });
+  await assert.rejects(githubToken(account, { run: fakeGh({}) }), { message: /then start a new chat\.$/ });
 });

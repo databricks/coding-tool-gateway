@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { createProviderSync } from "./app-runtime.mjs";
@@ -37,6 +37,9 @@ const LOOKUP_TIMEOUT_MS = 15_000;
 const PLACEHOLDER_KEY = "ug-placeholder-not-a-secret";
 // The runtime asks for 32K output tokens and fails a turn on a model that advertises fewer.
 const MIN_OUTPUT_TOKENS = 32_000;
+
+// Each chat starts the extension again, which asks gh again.
+const RETRY = "start a new chat";
 
 export class SeatError extends Error {
   constructor(code, message) {
@@ -128,7 +131,15 @@ async function ghLogin(account, gh, env, run) {
   }
 }
 
-export async function githubToken(account, { gh = "gh", env = process.env, run = runGh, fetchImpl = fetch, userAgent, checked = () => false } = {}) {
+// The gh configure found, or the first in gh's standard folders when it's gone or none was found,
+// so a gh installed after configure works; else whichever gh the app's PATH has.
+export function resolveGh(config, { exists = existsSync, platform = process.platform } = {}) {
+  const name = platform === "win32" ? "gh.exe" : "gh";
+  const candidates = [config.ghPath, ...(config.ghDirs ?? []).map((dir) => join(dir, name))];
+  return candidates.find((path) => typeof path === "string" && path && exists(path)) ?? "gh";
+}
+
+export async function githubToken(account, { gh = "gh", env = process.env, run = runGh, fetchImpl = fetch, userAgent, checked = () => false, install } = {}) {
   const signIn = `gh auth login --hostname ${account.host}`;
   const ask = (login) => run([gh, "auth", "token", "--hostname", account.host, "--user", login], env);
   let token;
@@ -143,18 +154,18 @@ export async function githubToken(account, { gh = "gh", env = process.env, run =
     if (error.code === "ENOENT") {
       throw new SeatError(
         "gh_missing",
-        `the GitHub CLI (gh) isn't installed. Install it from https://cli.github.com, run \`${signIn}\` as ${account.login}, then restart the GitHub Copilot app.`,
+        `the GitHub CLI (gh) isn't installed. ${install ?? "Install it from https://cli.github.com"}, run \`${signIn}\` as ${account.login}, then ${RETRY}.`,
       );
     }
     if (/unknown flag:? --user/.test(`${error.stderr ?? ""} ${error.message}`)) {
       throw new SeatError(
         "gh_outdated",
-        `this GitHub CLI can't pick the account to use (that needs gh 2.40 or later). Update gh, make sure it's signed in as ${account.login}, then restart the GitHub Copilot app.`,
+        `this GitHub CLI can't pick the account to use (that needs gh 2.40 or later). Update gh, make sure it's signed in as ${account.login}, then ${RETRY}.`,
       );
     }
     throw new SeatError(
       "gh_no_account",
-      `the GitHub CLI isn't signed in as ${account.login}, the account this app uses. Run \`${signIn}\` as ${account.login}, then restart the GitHub Copilot app.`,
+      `the GitHub CLI isn't signed in as ${account.login}, the account this app uses. Run \`${signIn}\` as ${account.login}, then ${RETRY}.`,
     );
   }
   if (!token) throw new SeatError("gh_no_account", `the GitHub CLI has no token for ${account.login}. Run \`${signIn}\`.`);
@@ -190,7 +201,7 @@ export async function checkLogin(account, token, { fetchImpl = fetch, userAgent 
   if (typeof login !== "string" || login.toLowerCase() !== account.login.toLowerCase()) {
     throw new SeatError(
       "gh_other_account",
-      `the GitHub CLI's token belongs to ${login ?? "another account"}, not ${account.login}, the account this app uses. Run \`${signIn}\` as ${account.login}, then restart the GitHub Copilot app.`,
+      `the GitHub CLI's token belongs to ${login ?? "another account"}, not ${account.login}, the account this app uses. Run \`${signIn}\` as ${account.login}, then ${RETRY}.`,
     );
   }
   return token;
@@ -430,13 +441,15 @@ async function serveAccount(session, account, { config, token, invalidate, state
   }
   const known = readChecked(stateDir, account);
   const lookup = {
-    gh: config.ghPath ?? "gh",
+    gh: resolveGh(config),
+    install: config.ghInstall,
     env: childEnv(config),
     run,
     fetchImpl,
     userAgent: relay.userAgent,
     checked: (value) => known !== null && tokenDigest(value) === known,
   };
+  debug("seat.gh", { path: lookup.gh, recorded: lookup.gh === config.ghPath });
   const databricks = token().catch((error) => {
     throw new SeatError("no_databricks_token", config.loginHint ?? String(error?.message ?? error));
   });

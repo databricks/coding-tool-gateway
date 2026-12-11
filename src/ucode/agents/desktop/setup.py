@@ -20,6 +20,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
+from ucode import github_cli
 from ucode.agents.copilot import (
     SYSTEM_AI_PREFIX,
     CopilotModel,
@@ -689,7 +690,9 @@ def copilot_app_plugin_config(
         owned_provider_ids=copilot_app.OWNED_PROVIDER_IDS,
         seat_relay=seat_relay,
         user_agent=ucode_user_agent(ug_version()) if seat_relay else None,
-        gh_path=shutil.which("gh") if seat_relay else None,
+        gh_path=github_cli.path() if seat_relay else None,
+        gh_dirs=tuple(github_cli.standard_dirs()) if seat_relay else (),
+        gh_install=github_cli.install_hint() if seat_relay else None,
     )
 
 
@@ -726,29 +729,60 @@ def _copilot_app_seat_rows(runtime: copilot_app_plugin.RuntimeState | None) -> b
     )
 
 
-def _copilot_app_gh_problem(
+# What fixes the GitHub CLI's sign-in for the app: each chat starts ug's plugin's extension again.
+_SEAT_RETRY = "start a new chat in the app"
+
+
+@dataclass(frozen=True)
+class _GhCheck:
+    """Whether the GitHub CLI can sign in the app's relayed models, as far as ug can tell with the
+    app closed. ``login`` is the GitHub account ug's plugin last saw in the app."""
+
+    problem: str | None = None
+    gh: str | None = None
+    login: str | None = None
+    host: str = "github.com"
+    missing_account: bool = False
+
+
+def _copilot_app_gh_check(
     runtime: copilot_app_plugin.RuntimeState | None, provider: str
-) -> str | None:
-    """Why the GitHub CLI can't sign in the app's GitHub Copilot models through ``provider``, as far
-    as ug can tell with the app closed: gh is missing, or isn't signed in as the GitHub account the
-    plugin last saw in the app. ug only checks that gh has a token for that account; it never
-    reads it."""
+) -> _GhCheck:
+    """gh is missing or too old, or isn't signed in as the account the plugin last saw in the app.
+    ug only checks that gh has a token for that account; it never reads it."""
     needs = (
         f"The GitHub Copilot app gets GitHub Copilot models through {provider} only with the "
         "GitHub CLI (gh) signed in as the GitHub account the app uses."
     )
-    gh = shutil.which("gh")
-    if gh is None:
-        return (
-            f"{needs} Install it from https://cli.github.com, run `gh auth login`, then run "
-            "`ug configure --agents copilot` again."
+    found = github_cli.find()
+    if found is None:
+        return _GhCheck(
+            f"{needs} {github_cli.install_hint()}, run `gh auth login` as that account, then "
+            f"{_SEAT_RETRY}."
         )
-    if not copilot_app_plugin.gh_path():
-        return f"{needs} Run `ug configure --agents copilot` again, so ug's plugin finds {gh}."
+    gh, version = found
+    if version is not None and version < github_cli.MIN_VERSION:
+        return _GhCheck(
+            f"{needs} The GitHub CLI at {gh} is {'.'.join(map(str, version))}, and picking the "
+            "account needs 2.40 or later. Update it.",
+            gh,
+        )
     login = runtime.seat_login if runtime else None
-    if not login:
-        return None
     host = (runtime.seat_host if runtime else None) or "github.com"
+    if not login or _gh_has_account(gh, host, login):
+        return _GhCheck(None, gh, login, host)
+    return _GhCheck(
+        f"The GitHub CLI isn't signed in as {login}, the GitHub account the GitHub Copilot app "
+        f"uses, so the app gets no GitHub Copilot models through {provider}. Run `gh auth login "
+        f"--hostname {host}` as {login}, then {_SEAT_RETRY}.",
+        gh,
+        login,
+        host,
+        missing_account=True,
+    )
+
+
+def _gh_has_account(gh: str, host: str, login: str) -> bool:
     try:
         done = subprocess_cross_os.run(
             [gh, "auth", "token", "--hostname", host, "--user", login],
@@ -757,24 +791,15 @@ def _copilot_app_gh_problem(
             timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
-        return None
-    if done.returncode == 0 or _gh_has_login(gh, host, login):
-        return None
-    if "unknown flag" in (done.stderr or ""):
-        return (
-            f"{needs} This gh can't pick the account to use; update it to 2.40 or later, signed "
-            f"in as {login}."
-        )
-    return (
-        f"The GitHub CLI isn't signed in as {login}, the GitHub account the GitHub Copilot app "
-        f"uses, so the app gets no GitHub Copilot models through {provider}. Run `gh auth login "
-        f"--hostname {host}` as {login}."
+        return False
+    return done.returncode == 0 or any(
+        account.casefold() == login.casefold() for account in _gh_accounts(gh, host)
     )
 
 
-def _gh_has_login(gh: str, host: str, login: str) -> bool:
-    """Whether gh has an account for ``login`` spelled another way: gh matches ``--user``
-    case-sensitively, and GitHub logins aren't. Its account list carries no tokens."""
+def _gh_accounts(gh: str, host: str, *, active: bool = False) -> list[str]:
+    """gh's logins on ``host`` (only its active one with ``active``), from its account list, which
+    carries no tokens. gh matches ``--user`` case-sensitively, and GitHub logins aren't."""
     try:
         done = subprocess_cross_os.run(
             [gh, "auth", "status", "--hostname", host, "--json", "hosts"],
@@ -784,11 +809,52 @@ def _gh_has_login(gh: str, host: str, login: str) -> bool:
         )
         accounts = json.loads(done.stdout).get("hosts", {}).get(host, [])
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
-        return False
-    return any(
-        isinstance(entry, dict) and str(entry.get("login", "")).casefold() == login.casefold()
+        return []
+    return [
+        entry["login"]
         for entry in accounts
-    )
+        if isinstance(entry, dict)
+        and isinstance(entry.get("login"), str)
+        and (not active or entry.get("active") is True)
+    ]
+
+
+def _can_offer_gh_sign_in() -> bool:
+    from ucode.managed_config import mdm_os_requested
+
+    if mdm_os_requested() or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return False
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _offer_gh_sign_in(check: _GhCheck) -> bool:
+    """Sign gh in as the app's account when the user agrees, and keep gh's active account."""
+    from ucode.ui import prompt_yes_no_default
+
+    if not (check.missing_account and check.gh and check.login) or not _can_offer_gh_sign_in():
+        return False
+    if not prompt_yes_no_default(f"Sign the GitHub CLI in as {check.login} now?", default=True):
+        return False
+    active = _gh_accounts(check.gh, check.host, active=True)
+    try:
+        subprocess_cross_os.run(
+            [check.gh, "auth", "login", "--hostname", check.host, "--web"], check=False
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print_warning(f"Couldn't run `gh auth login`: {exc}")
+        return False
+    # Signing in another account makes it gh's active one, which the user's other gh and git use.
+    if active and active[0].casefold() != check.login.casefold():
+        try:
+            subprocess_cross_os.run(
+                [check.gh, "auth", "switch", "--hostname", check.host, "--user", active[0]],
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return True
 
 
 def _uses_seat_relay(state: dict, provider: str) -> bool:
@@ -894,10 +960,20 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
             "the model picker -> Model > and choose one marked (Copilot via Databricks). Run `ug "
             "status` with the app open to check they arrived."
         )
-        if problem := _copilot_app_gh_problem(
-            _current_runtime_state(runtime, copilot_app_runtime_version()), provider
-        ):
-            print_warning(problem)
+        current = _current_runtime_state(runtime, copilot_app_runtime_version())
+        check = _copilot_app_gh_check(current, provider)
+        if _offer_gh_sign_in(check):
+            check = _copilot_app_gh_check(current, provider)
+            if not check.problem:
+                print_note(f"The GitHub CLI is signed in as {check.login}.")
+        if check.problem:
+            print_warning(check.problem)
+        elif not check.login:
+            print_note(
+                "When the app starts its next chat, ug's plugin checks that the GitHub CLI is "
+                "signed in as the GitHub account the app uses. If it isn't, the chat and `ug "
+                "status` say what to do."
+            )
         return
     if relayed and (refusal := _copilot_app_refusal(runtime, version, seat_relay=provider)):
         print_kv("GitHub Copilot app", "installed ug's plugin, but the app can't use it yet")
@@ -1122,7 +1198,7 @@ def _copilot_app_seat_status(
             f"{reason}"
         )
         return f"not through {provider}"
-    if problem := _copilot_app_gh_problem(runtime, provider):
+    if problem := _copilot_app_gh_check(runtime, provider).problem:
         warnings.append(problem)
     if runtime and runtime.models == "seat":
         login = f" as {runtime.seat_login}" if runtime.seat_login else ""

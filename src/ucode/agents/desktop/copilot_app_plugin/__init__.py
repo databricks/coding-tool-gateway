@@ -136,8 +136,11 @@ class PluginConfig:
     # ug's own User-Agent (`ucode/<v> (<platform>)`); the relay puts the runtime's product tokens
     # between the two, so the gateway attributes the call to Copilot at the runtime's version.
     user_agent: str | None = None
-    # The GitHub CLI the extension asks for the app's account's GitHub token, from app 1.6 on.
+    # The GitHub CLI the extension asks for the app's account's GitHub token, from app 1.6 on, and
+    # where it looks when that one is gone or none was found: the app's PATH is often minimal.
     gh_path: str | None = None
+    gh_dirs: tuple[str, ...] = ()
+    gh_install: str | None = None
 
 
 def copilot_settings_path() -> Path:
@@ -246,6 +249,8 @@ def extension_config(config: PluginConfig) -> dict:
         "pathDirs": list(config.path_dirs),
         "databricksPath": config.databricks_path,
         "ghPath": config.gh_path,
+        "ghDirs": list(config.gh_dirs),
+        "ghInstall": config.gh_install,
         "loginHint": _login_hint(config),
         "missingUgHint": _missing_ug_hint(config),
         "app": {
@@ -616,13 +621,6 @@ def seat_relay_provider(root: Path | None = None) -> str | None:
     relay = config.get("seatRelay") if config is not None else None
     service = relay.get("providerService") if isinstance(relay, dict) else None
     return service if isinstance(service, str) and service else None
-
-
-def gh_path(root: Path | None = None) -> str | None:
-    """The GitHub CLI the installed extension runs for the app's GitHub token, if configure found one."""
-    config = _read_extension_config(root or plugin_root())
-    path = config.get("ghPath") if config is not None else None
-    return path if isinstance(path, str) and path else None
 
 
 def remove_headers_provider(settings_path: Path | None = None) -> bool:
