@@ -1002,10 +1002,13 @@ class TestLaunchCodex:
     def test_app_server_launch_survives_unsafe_session_root(
         self, tmp_path, monkeypatch, native_catalog, metrics_recorder
     ):
-        def unsafe_root(*_args, **_kwargs):
-            raise PermissionError("unsafe session root")
-
-        monkeypatch.setattr(v2, "codex_app_server_session_directory", unsafe_root)
+        foreign_uid = tmp_path.stat().st_uid + 1
+        root = tmp_path / f"ug-codex-app-server-{foreign_uid}"
+        root.mkdir(mode=0o700)
+        sentinel = root / "keep"
+        sentinel.write_text("do not delete")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env.os, "getuid", lambda: foreign_uid, raising=False)
         monkeypatch.setattr(
             v2, "prune_stale_codex_app_server_sessions", lambda: pytest.fail("pruned")
         )
@@ -1021,6 +1024,7 @@ class TestLaunchCodex:
 
         assert result["launch_directories"] == [None]
         assert result["launch_owners"] == [None]
+        assert sentinel.read_text() == "do not delete"
         assert any("automatic cleanup" in warning.lower() for warning in result["warnings"])
         failures = [
             labels
