@@ -381,9 +381,9 @@ through its own flow. In `ISAAC_LAUNCH_MODE=omni`, the marker suppresses duplica
 automatic capture. Other launch modes ignore it. Neither form of the explicit
 off command opens a feedback prompt.
 
-The Codex CLI takes the same flag. With `ISAAC_LAUNCH_MODE=omni`,
-`ucode.cli codex --disable-smart-routing` keeps routing on unless the flag is passed, whether
-or not the feedback rule is on.
+With `ISAAC_LAUNCH_MODE=omni`, the Codex CLI command
+`ucode.cli codex --disable-smart-routing` keeps routing on unless
+`--feedback-collected` is supplied, whether or not the feedback rule is on.
 
 In sessions with `ISAAC_SMART_ROUTER_FEEDBACK` enabled, `/isaac-feedback` uses the native
 form, evidence capture, and background uploader. It remains available

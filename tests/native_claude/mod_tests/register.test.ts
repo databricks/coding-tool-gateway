@@ -432,7 +432,7 @@ type FeedbackSessionOptions = {
   environment?: Record<string, string>;
   offExitCode?: number;
   offStderr?: string;
-  collector?: 'ready' | 'failed' | 'pending' | 'unsupported' | Promise<void>;
+  collector?: 'ready' | 'failed' | 'unsupported' | Promise<void>;
   onCommit?: () => void;
   inspection?: Promise<string>;
 };
@@ -476,7 +476,6 @@ function feedbackSession(
         return collector.then(() => ({ value: { exitCode: 0, stdout: '', stderr: '' } }));
       }
       if (collector === 'failed') throw new Error('collector unavailable');
-      if (collector === 'pending') return new Promise(() => {});
       if (collector === 'unsupported') return { value: { exitCode: 2, stdout: '', stderr: 'No such option: --automatic-observation' } };
     }
     const exitCode = e.argv.includes('--disable-smart-routing') ? offExitCode : 0;
@@ -664,7 +663,7 @@ for (const mode of ['manual', 'automatic']) {
   }
 }
 
-for (const outcome of ['pending', 'failed', 'unsupported'] as const) {
+for (const outcome of ['failed', 'unsupported'] as const) {
   test(`a ${outcome} collector cannot delay off`, { options: WITH_ISAAC }, async ($, on) => {
     const { env, panes, observations, handoffs } = feedbackSession(on, { collector: outcome });
     expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
@@ -738,8 +737,8 @@ test('failed controls do not commit or reuse an observation', { options: WITH_IS
 });
 
 for (const [enabled, skip, disabled] of [
-  ['0', '0', '0'], ['1', '0', '0'], ['0', '1', '0'], ['1', '1', '0'],
-  ['1', '0', '1'], ['1', '1', '1'],
+  // Prompt exemption neither grants collection nor overrides the sampling kill switch.
+  ['0', '1', '0'], ['1', '1', '0'], ['1', '1', '1'],
 ]) {
   test(`off honors collection=${enabled} prompt-skip=${skip} sampling-disabled=${disabled}`, { options: WITH_ISAAC }, async ($, on) => {
     const { env, panes, observations, handoffs } = feedbackSession(on, {

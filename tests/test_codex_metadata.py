@@ -1045,10 +1045,15 @@ def test_native_tool_preparation_does_not_block_interrupts_or_other_frames(
 
 
 @pytest.mark.parametrize(
-    "delivery,error", [("submitted", False), ("unconfirmed", False), ("unconfirmed", True)]
+    "delivery,error,entry",
+    [
+        ("submitted", False, "inline"),
+        ("unconfirmed", False, "text"),
+        ("unconfirmed", True, "inline"),
+    ],
 )
 def test_manual_selection_delivery_notice_without_model_or_shell(
-    running_interposer, monkeypatch, delivery, error
+    running_interposer, monkeypatch, delivery, error, entry
 ):
     from ucode.smart_routing import feedback
 
@@ -1075,11 +1080,16 @@ def test_manual_selection_delivery_notice_without_model_or_shell(
         async with running_interposer(auto_picker=True) as (_, upstream, tui, controls):
             thread_id, _ = await register_auto_picker(upstream, tui)
             prompt = await open_auto_selection(upstream, tui, thread_id, "gpt-two", "high")
+            if entry == "text":
+                await answer_auto_prompt(upstream, tui, prompt, ["Provide a reason"])
+                prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+                assert prompt["params"]["questions"][0]["options"] is None
             await answer_auto_prompt(
                 upstream,
                 tui,
                 prompt,
-                ["Provide a reason", "user_note: I want a fixed manual model."],
+                (["Provide a reason"] if entry == "inline" else [])
+                + ["user_note: I want a fixed manual model."],
             )
             await ack_picker_requests(upstream, 2)
             updated = await asyncio.wait_for(tui.outgoing.get(), 2)
@@ -1219,7 +1229,20 @@ def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypat
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("ending", ["cancel", "interrupt", "completed", "disconnect", "error"])
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "cancel",
+        "interrupt",
+        "completed",
+        "disconnect",
+        "error",
+        "invalid_choice",
+        "invalid_note",
+        "multiple_notes",
+        "short",
+    ],
+)
 def test_native_selector_replies_stay_local_and_cancel_cleanly(
     running_interposer, monkeypatch, ending
 ):
@@ -1231,6 +1254,12 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
     monkeypatch.setattr(feedback, "prepare_codex_feedback", Mock(return_value=None))
     submit = Mock()
     monkeypatch.setattr(feedback, "submit_codex_feedback", submit)
+    invalid_answers = {
+        "invalid_choice": ["unknown"],
+        "invalid_note": ["Provide a reason", "invented text"],
+        "multiple_notes": ["Provide a reason", "user_note: first", "user_note: second"],
+        "short": ["Provide a reason", "user_note:   slow   "],
+    }
 
     async def run():
         async with running_interposer(auto_picker=True) as (task, upstream, tui, controls):
@@ -1271,7 +1300,11 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
                 # Finishing an inference turn must not dismiss the model picker.
                 assert tui.outgoing.empty()
             if ending != "interrupt":
-                result = {"answers": {question["id"]: {"answers": ["Cancel"]}}}
+                result = {
+                    "answers": {
+                        question["id"]: {"answers": invalid_answers.get(ending, ["Cancel"])}
+                    }
+                }
                 reply = (
                     {"id": prompt["id"], "result": result}
                     if ending != "error"
@@ -1283,7 +1316,7 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
                 "method": "serverRequest/resolved",
                 "params": {"threadId": thread_id, "requestId": prompt["id"]},
             }
-            if ending == "error":
+            if ending == "error" or ending in invalid_answers:
                 rollback = await asyncio.wait_for(upstream.outgoing.get(), 2)
                 assert rollback["params"] == {
                     "threadId": thread_id,
@@ -1293,7 +1326,14 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
                 upstream.incoming.put_nowait({"id": rollback["id"], "result": {}})
                 warning = await asyncio.wait_for(tui.outgoing.get(), 2)
                 assert warning["method"] == "warning"
-                assert "feedback prompt" in warning["params"]["message"]
+                expected = (
+                    "feedback prompt"
+                    if ending == "error"
+                    else "Reason too short (4/16 characters)"
+                    if ending == "short"
+                    else "Invalid feedback"
+                )
+                assert expected in warning["params"]["message"]
             updated = await asyncio.wait_for(tui.outgoing.get(), 2)
             assert updated["method"] == "thread/settings/updated"
             assert updated["params"]["threadSettings"]["model"] == AUTO_MODEL
@@ -1305,6 +1345,14 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
             tui.incoming.put_nowait(sentinel)
             assert await asyncio.wait_for(upstream.outgoing.get(), 2) == sentinel
             assert upstream.outgoing.empty()
+            assert tui.outgoing.empty(), "a rejected reason must not reopen the prompt"
+            if ending == "short":
+                retry = await open_auto_selection(upstream, tui, thread_id, "gpt-two", "high")
+                await answer_auto_prompt(upstream, tui, retry, ["Cancel"])
+                updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+                assert updated["params"]["threadSettings"]["model"] == AUTO_MODEL
+                submit.assert_not_called()
+                assert json.loads(controls.read_text()) == {}
 
     asyncio.run(run())
 

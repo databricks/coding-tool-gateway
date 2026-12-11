@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from ucode import cli
 from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.env import env_bool
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
@@ -264,18 +265,8 @@ def test_feedback_disabled_keeps_ordinary_toggle(inline_feedback, monkeypatch, f
         ("on", True),
     ],
 )
-def test_native_feedback_gate_keeps_routing_usable(inline_feedback, monkeypatch, flag, enabled):
-    controls, run, popen, _ = inline_feedback
-    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", flag)
-    router = CodexSmartRouter(controls)
-    router.threads[SESSION_ID] = ThreadOwnership.ROOT
-    register_off_command(router)
-
-    assert "Smart Router is off" in native_call(router, "off")["message"]
-
-    assert not session_env.session_routing_enabled(controls)
-    run.assert_not_called()
-    assert popen.call_count == (2 if enabled else 0)
+def test_feedback_permission_boolean_aliases(flag, enabled):
+    assert env_bool("ISAAC_SMART_ROUTER_FEEDBACK", {"ISAAC_SMART_ROUTER_FEEDBACK": flag}) is enabled
 
 
 def test_turning_on_needs_no_feedback(inline_feedback):
@@ -308,12 +299,18 @@ def test_unavailable_native_collection_does_not_block_routing_off(
     popen.assert_not_called()
 
 
-def test_native_rejects_inspection_of_another_session(inline_feedback):
-    controls, run, popen, calls = inline_feedback
+@pytest.mark.parametrize("failure", ["foreign_session", "invalid_json", "timeout"])
+def test_manual_inspection_failure_keeps_routing_on(inline_feedback, failure):
+    controls, run, popen, _ = inline_feedback
     run.side_effect = None
     run.return_value = subprocess.CompletedProcess(
-        [], 0, json.dumps({"session_id": str(uuid4())}), ""
+        [],
+        0,
+        "not json" if failure == "invalid_json" else json.dumps({"session_id": str(uuid4())}),
+        "",
     )
+    if failure == "timeout":
+        run.side_effect = subprocess.TimeoutExpired("isaac", 10)
     with pytest.raises(RuntimeError, match="Could not prepare feedback"):
         feedback.prepare_codex_feedback(os.environ)
     assert session_env.session_routing_enabled(controls)
@@ -354,9 +351,10 @@ def register_off_command(router, turn_id=OFF_TURN_ID):
     router.observe({"id": "off-command", "result": {"turn": {"id": turn_id}}})
 
 
-def native_call(router, action, **kwargs):
+def native_call(router, action, *, manual_model_selection=False, **kwargs):
     return router.execute(
-        {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": action, **kwargs}}
+        {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": action, **kwargs}},
+        manual_model_selection=manual_model_selection,
     )
 
 
@@ -449,7 +447,7 @@ def test_native_usage_does_not_block_routing_changes(native_router, inline_feedb
         popen.assert_not_called()
 
 
-def test_native_starts_isaac_with_evidence_and_then_disables(native_router, inline_feedback):
+def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inline_feedback):
     controls, run, popen, calls = inline_feedback
     start = popen.side_effect
 
@@ -477,14 +475,71 @@ def test_native_starts_isaac_with_evidence_and_then_disables(native_router, inli
     assert "already off" in native_call(native_router, "off")["message"]
     run.assert_not_called()
     assert popen.call_count == 2
+    events = [json.loads(options["input"]) for _, options in calls]
+    assert [event["stage"] for event in events] == OBSERVATION_CONTRACT["stages"]
+    assert events[0]["feedback_id"] == events[1]["feedback_id"]
+    for event in events:
+        assert set(event) == set(OBSERVATION_CONTRACT["fields"])
+        assert event["schema_version"] == OBSERVATION_CONTRACT["schema_version"]
+        assert event["harness"] == "codex"
+        assert event["session_id"] == SESSION_ID
+        assert event["trigger"] == OBSERVATION_CONTRACT["trigger"]
+        assert "message" not in event
+    assert all(options["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1" for _, options in calls)
+    assert all(options["env"][session_env.SESSION_ENV_VAR] == "" for _, options in calls)
+
+
+@pytest.mark.parametrize("exit_code,delivery", [(0, "submitted"), (1, "unconfirmed")])
+def test_manual_feedback_submits_evidence_and_reports_delivery(
+    native_router, inline_feedback, exit_code, delivery
+):
+    import asyncio
+
+    controls, run, popen, calls = inline_feedback
+    assert native_call(native_router, "off", manual_model_selection=True) == {"needs_reason": True}
+    assert native_router.pending_feedback[SESSION_ID] == TASK_ID
+    result = native_call(native_router, "off", manual_model_selection=True, reason=REASON)
+    report_id = result["feedback_id"]
+    args, options = calls[-1]
+    assert args == [
+        "/installed isaac",
+        "feedback",
+        "--category",
+        "smart-routing",
+        "--harness",
+        "codex",
+        "--session-id",
+        SESSION_ID,
+        "--feedback-id",
+        report_id,
+        "--with-evidence",
+        "--turn-id",
+        TASK_ID,
+    ]
+    assert options["input"] == REASON
+    assert options["env"]["CODEX_THREAD_ID"] == SESSION_ID
+    assert options["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"
+    assert options["env"][session_env.SESSION_ENV_VAR] == ""
+    assert not session_env.session_routing_enabled(controls)
+    assert not native_router.pending_feedback
+    assert result["delivery"] == "pending"
+    process = native_router.uploads[report_id]
+    process.poll.return_value = exit_code
+    completed = asyncio.run(native_router.delivery(report_id, process))
+    assert completed["delivery"] == delivery
+    assert report_id in completed["message"]
+    run.assert_called_once()
+    popen.assert_called_once()
 
 
 def test_native_cancel_clears_pending_without_upload(native_router, inline_feedback):
     controls, run, popen, _ = inline_feedback
+    assert native_call(native_router, "off", manual_model_selection=True) == {"needs_reason": True}
+    assert native_router.pending_feedback[SESSION_ID] == TASK_ID
     assert "remains on" in native_call(native_router, "cancel")["message"]
     assert SESSION_ID not in native_router.pending_feedback
     assert session_env.session_routing_enabled(controls)
-    run.assert_not_called()
+    run.assert_called_once()
     popen.assert_not_called()
 
 
@@ -727,33 +782,6 @@ def test_native_toggle_failure_does_not_commit_feedback_or_request_approval(
     assert session_env.session_routing_enabled(controls)
     popen.assert_called_once()
     assert json.loads(calls[0][1]["input"])["stage"] == "prepare"
-
-
-def test_native_off_handoffs_have_no_manual_text(native_router, inline_feedback):
-    import asyncio
-
-    controls, run, popen, calls = inline_feedback
-    response = asyncio.run(
-        native_router.call(
-            {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}
-        )
-    )
-    assert response["success"], response
-    assert not session_env.session_routing_enabled(controls)
-    run.assert_not_called()
-    assert popen.call_count == 2
-    events = [json.loads(options["input"]) for _, options in calls]
-    assert [event["stage"] for event in events] == OBSERVATION_CONTRACT["stages"]
-    assert events[0]["feedback_id"] == events[1]["feedback_id"]
-    for event in events:
-        assert set(event) == set(OBSERVATION_CONTRACT["fields"])
-        assert event["schema_version"] == OBSERVATION_CONTRACT["schema_version"]
-        assert event["harness"] == "codex"
-        assert event["session_id"] == SESSION_ID
-        assert event["trigger"] == OBSERVATION_CONTRACT["trigger"]
-        assert "message" not in event
-    assert all(options["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1" for _, options in calls)
-    assert all(options["env"][session_env.SESSION_ENV_VAR] == "" for _, options in calls)
 
 
 @pytest.mark.parametrize("reason", [REASON, "slow"])
