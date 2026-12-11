@@ -41,7 +41,7 @@ on:
         required: true
       vscode_version:
         description: Exact VS Code version, which pins its bundled Copilot Chat (required Linux lane; Windows runs in integration-advisory.yml)
-        default: 1.147.0
+        default: 1.148.0
         required: true
       dependency:
         description: Optional exact dependency for reproduction (e.g. tomlkit==0.14.0)
@@ -71,7 +71,7 @@ env:
   # The opencode and managed-opencode lanes install the pinned OpenCode CLI;
   # the vscode lane the pinned VS Code.
   OPENCODE_VERSION: ${{ inputs.opencode_version || '1.18.31' }}
-  VSCODE_VERSION: ${{ inputs.vscode_version || '1.147.0' }}
+  VSCODE_VERSION: ${{ inputs.vscode_version || '1.148.0' }}
   PACKAGE_INDEX: ${{ inputs.default_index || 'https://pypi.org/simple' }}
   NPM_REGISTRY: https://registry.npmjs.org
 
