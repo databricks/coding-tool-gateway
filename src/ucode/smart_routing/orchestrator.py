@@ -33,6 +33,10 @@ from ucode.constants import (
 )
 from ucode.os_compatibility.file_io_cross_os import replace_file
 from ucode.smart_routing.claude_routing import is_spawn_agent_tool
+from ucode.os_compatibility.file_lock_cross_os import (
+    acquire_exclusive_file_lock,
+    release_file_lock,
+)
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import (
@@ -1132,6 +1136,7 @@ _CHILD_MIX = (
     ("output", Decimal("0.05")),
 )
 EXPLORER_FILTER_LOG = "orchestrator-explorer-filter.jsonl"
+EXPLORER_FILTER_LOG_MAX_BYTES = 1024 * 1024
 # Explorers read heavily, so a candidate must cost at most this share of the root.
 EXPLORER_MAX_ROOT_SHARE = Decimal("0.20")
 
@@ -1154,18 +1159,30 @@ def blended_child_rate(price) -> Decimal | None:
 def _record_explorer_filter(payload: dict, offered: list[str], fallback: bool) -> None:
     try:
         path = session_env_path().parent / EXPLORER_FILTER_LOG
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(
-                json.dumps(
-                    {
-                        "session_id": payload.get("session_id"),
-                        "tool_use_id": payload.get("tool_use_id"),
-                        "offered": offered,
-                        "fallback_root_model": fallback,
-                    }
-                )
-                + "\n"
+        line = (
+            json.dumps(
+                {
+                    "session_id": payload.get("session_id"),
+                    "tool_use_id": payload.get("tool_use_id"),
+                    "offered": offered,
+                    "fallback_root_model": fallback,
+                }
             )
+            + "\n"
+        )
+        with path.with_name(path.name + ".lock").open("a", encoding="utf-8") as lock:
+            acquire_exclusive_file_lock(lock, timeout=0.1)
+            try:
+                if (
+                    path.is_file()
+                    and path.stat().st_size + len(line.encode("utf-8"))
+                    > EXPLORER_FILTER_LOG_MAX_BYTES
+                ):
+                    replace_file(str(path), path.with_name(path.name + ".1"))
+                with path.open("a", encoding="utf-8") as handle:
+                    handle.write(line)
+            finally:
+                release_file_lock(lock)
     except (OSError, RuntimeError, TypeError, ValueError):
         return
 

@@ -6,6 +6,7 @@ import errno
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -64,6 +65,37 @@ def start_session(
     # The skill uses this interpreter with -m ucode.cli, independent of the tool's PATH.
     target[SESSION_PYTHON_ENV_VAR] = sys.executable
     return path
+
+
+_CODEX_APP_SERVER_PID_FILE = ".codex-app-server.pid"
+
+
+def prune_stale_codex_app_server_sessions() -> None:
+    """Remove only owned exec-session directories whose recorded process has exited."""
+    for directory in Path(tempfile.gettempdir()).glob("ug-session-env-*"):
+        marker = directory / _CODEX_APP_SERVER_PID_FILE
+        try:
+            if directory.is_symlink() or marker.is_symlink():
+                continue
+            info = directory.stat()
+            if info.st_uid != os.getuid():
+                continue
+            pid = int(marker.read_text(encoding="utf-8"))
+            if pid <= 1:
+                continue
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            try:
+                shutil.rmtree(directory)
+            except FileNotFoundError:
+                pass
+        except (OSError, ValueError, OverflowError):
+            continue
+
+
+def mark_codex_app_server_session(controls: Path) -> None:
+    """Record the PID that survives the app-server exec."""
+    atomic_write_json(controls.parent / _CODEX_APP_SERVER_PID_FILE, os.getpid())
 
 
 def session_env_path(env: Mapping[str, str] | None = None) -> Path:
