@@ -19,7 +19,7 @@ from controls import (
     model_option_label,
 )
 from desktop_session import DesktopExited, DesktopSession
-from diagnostics import ProbeStopped, record_prompt_failure, redact
+from diagnostics import ProbeStopped, capture_connector_trace, record_prompt_failure, redact
 from terminal import PROBE_TIMEOUT_SECONDS, VM_STARTUP_TIMEOUT_SECONDS, VM_WARMUP_TIMEOUT_SECONDS
 
 from ucode.os_compatibility import subprocess_cross_os as process
@@ -818,6 +818,9 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
     global EVIDENCE, STARTUP_DEADLINE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
+    started_ms = int(datetime.now(UTC).timestamp() * 1000)
+    if mcp_state is not None:
+        started_ms = mcp_state.setdefault("traceStartedMs", started_ms)
     baseline_evidence = EVIDENCE
     if capability != "inference":
         EVIDENCE = baseline_evidence / capability
@@ -1158,6 +1161,15 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             runtime.clear()
         report["error"] = str(exc)
         report["responseAsserted"] = False
+        if capability == "mcp" and str(exc).startswith(
+            "web_search connector did not connect within the task deadline"
+        ):
+            try:
+                capture_connector_trace(Path.home() / ".ucode/mcp-proxy", EVIDENCE, started_ms)
+            except ProbeStopped:
+                raise
+            except (OSError, ValueError, TypeError, RecursionError):
+                report["connectorTraceCapture"] = "unavailable"
         print("Cowork probe error: " + redact(str(exc)), flush=True)
     finally:
         STARTUP_DEADLINE = None

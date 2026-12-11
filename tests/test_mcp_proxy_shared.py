@@ -12,6 +12,7 @@ import io
 import json
 import os
 import queue
+import runpy
 import shlex
 import signal
 import socket
@@ -703,6 +704,32 @@ def test_backend_logs_session_scoped_transport_events_without_secrets(clients, p
     backend_text = (endpoint.parent / "backend.log").read_text(encoding="utf-8")
     assert "component-bearer" not in text + backend_text
     assert "sensitive-query" not in text + backend_text
+
+
+def test_connector_artifact_captures_a_real_proxy_connection_failure(clients, tmp_path):
+    diagnostics = runpy.run_path(
+        str(Path(__file__).parents[1] / "scripts/cowork-inference/macos/diagnostics.py")
+    )
+    started_ms = int(time.time() * 1000) - 1
+    client = clients("http://127.0.0.1:1/unreachable")
+    client.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    assert client.process.wait(timeout=8) == 2
+    root = tmp_path / ".ucode/mcp-proxy"
+    (trace,) = root.glob("*/transport.log")
+    _wait_for_diagnostic_events(
+        trace,
+        lambda events: (
+            any(event.get("phase", "").endswith("connect_tcp.failed") for event in events)
+            and any(event["event"] == "session_end" for event in events)
+        ),
+        time.monotonic() + 8,
+    )
+    diagnostics["capture_connector_trace"](root, tmp_path, started_ms)
+    artifact = (tmp_path / "connector-trace.json").read_text()
+    events = json.loads(artifact)["events"]
+    assert any(event.get("phase", "").endswith("connect_tcp.failed") for event in events)
+    assert any(event["event"] == "session_end" for event in events)
+    assert "component-bearer" not in artifact
 
 
 def test_backend_fetches_external_bearer_for_each_request(clients, peer, bearer_helper):

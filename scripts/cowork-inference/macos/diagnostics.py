@@ -3,6 +3,7 @@ import os
 import platform
 import re
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
 
 
@@ -67,6 +68,116 @@ COUNT_FIELDS = ("windows", "nodes", "sheets", "textAreas", "appPid")
 def ci_identifier(name, pattern):
     value = os.environ.get(name, "")
     return value if re.fullmatch(pattern, value) else None
+
+
+def capture_connector_trace(root, evidence, started_ms):
+    """Retain bounded proxy lifecycle metadata when connector readiness fails."""
+    paths = sorted(islice(root.glob("*/transport.log*"), 33))
+    events = []
+    sources = {}
+    unreadable = 0
+    truncated = len(paths) > 32
+    for path in paths[:32]:
+        source = sources.setdefault(path.parent, len(sources))
+        try:
+            with path.open("rb") as stream:
+                size = path.stat().st_size
+                truncated |= size > 200_000
+                stream.seek(max(0, size - 200_000))
+                lines = stream.read(200_000).decode("utf-8", errors="replace").splitlines()
+        except OSError:
+            unreadable += 1
+            continue
+        for line in lines:
+            if not line.startswith("mcp-diagnostic "):
+                continue
+            try:
+                event = json.loads(line.removeprefix("mcp-diagnostic "))
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(event, dict) or type(event.get("timestamp_ms")) is not int:
+                continue
+            if (
+                not started_ms <= event["timestamp_ms"] <= int(datetime.now(UTC).timestamp() * 1000)
+                or not isinstance(event.get("event"), str)
+                or event["event"]
+                not in {
+                    "session_start",
+                    "session_end",
+                    "session_error",
+                    "request_start",
+                    "transport",
+                    "diagnostic_dropped",
+                }
+            ):
+                continue
+            safe = {
+                "source": source,
+                "timestamp_ms": event["timestamp_ms"],
+                "event": event["event"],
+            }
+            for key in ("session_id", "request_id"):
+                value = event.get(key)
+                if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{16}|backend", value):
+                    safe[key] = value
+            for key in ("elapsed_ms", "status", "dropped_count"):
+                value = event.get(key)
+                if type(value) is int and 0 <= value <= 86_400_000:
+                    safe[key] = value
+            if event.get("method") in ("GET", "POST", "DELETE", "OTHER"):
+                safe["method"] = event["method"]
+            phase = event.get("phase")
+            if isinstance(phase, str) and re.fullmatch(
+                r"(?:connection|http11|http2)\."
+                r"(?:connect_tcp|start_tls|send_request_headers|send_request_body|"
+                r"receive_response_headers|receive_response_body|response_closed)\."
+                r"(?:started|complete|failed)",
+                phase,
+            ):
+                safe["phase"] = phase
+            error_type = event.get("error_type")
+            if isinstance(error_type, str):
+                safe["error_type"] = (
+                    error_type
+                    if error_type
+                    in {
+                        "ProxyAuthError",
+                        "ConnectError",
+                        "ConnectTimeout",
+                        "ReadTimeout",
+                        "RemoteProtocolError",
+                        "ConnectionError",
+                        "TimeoutError",
+                        "RuntimeError",
+                        "ValueError",
+                        "CancelledError",
+                    }
+                    else "other"
+                )
+            events.append(safe)
+            if len(events) == 512:
+                break
+        if len(events) == 512:
+            break
+    result = {
+        "event": "connector_readiness_failure",
+        "connector": "web_search",
+        # Proxy traces have session IDs but do not identify the Desktop connector.
+        "traceConnector": None,
+        "at": datetime.now(UTC).isoformat(),
+        "runId": ci_identifier("GITHUB_RUN_ID", r"\d{1,32}"),
+        "runAttempt": ci_identifier("GITHUB_RUN_ATTEMPT", r"\d{1,8}"),
+        "job": ci_identifier("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
+        "commit": ci_identifier("GITHUB_SHA", r"[0-9a-f]{40}"),
+        "jobUrl": None,
+        "pythonVersion": platform.python_version(),
+        "windowStartMs": started_ms,
+        "filesObserved": len(paths),
+        "filesUnreadable": unreadable,
+        "truncated": truncated or len(events) == 512,
+        "events": events,
+    }
+    (evidence / "connector-trace.json").write_text(json.dumps(result), encoding="utf-8")
 
 
 def record_prompt_failure(output, evidence, base_evidence, capability):
