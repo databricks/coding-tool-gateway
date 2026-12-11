@@ -48,6 +48,14 @@ The configure journey also generates the real routing plugin from a saved manage
 Retained-hook cases cover changed hosts, workspace IDs, selected profiles and missing profiles,
 plus failed MCP/skill refreshes, requiring no authentication for stale bindings. Startup
 auth/cache failures suppress orchestration until successful validation and still permit retries.
+Profile-edit component coverage replaces generated candidates, labels and source headers
+from the active Desktop profile, validates changes before child selection, and preserves
+explicit off. Prompt/compaction hooks suppress stale orchestration without network calls.
+Empty, rejected and timed-out inventories stay off after profile restoration; explicit on
+or a new session can validate again. Automatic recovery is outside this change.
+Explicit on authentication failures leave persisted controls off for OAuth and PAT;
+child routing stays disabled until a later explicit on succeeds.
+These are controlled component/native-host checks; live Desktop/gateway verification is pending.
 The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
 HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
 
