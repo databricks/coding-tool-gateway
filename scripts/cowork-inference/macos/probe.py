@@ -95,7 +95,7 @@ def ui(*args, wait_until_enabled=True, timeout=45):
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        if STARTUP_DEADLINE is not None:
+        if STARTUP_DEADLINE is not None and args[0] != "snapshot":
             raise SetupReadinessError("Desktop setup Accessibility call timed out") from None
         raise
     if result.returncode:
@@ -991,6 +991,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
         STARTUP_DEADLINE = startup_deadline
         ui_recoveries = 0
         for attempt in range(1, VM_STARTUP_ATTEMPTS + 1):
+            STARTUP_DEADLINE = startup_deadline
             if owns_launch and time.monotonic() >= startup_deadline:
                 raise RuntimeError("Cowork VM startup budget expired before launch")
             if owns_launch:
@@ -1043,10 +1044,15 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         raise RuntimeError("Cowork VM startup budget expired before readiness")
                     import tasks
 
+                    STARTUP_DEADLINE = min(
+                        time.monotonic() + VM_WARMUP_TIMEOUT_SECONDS,
+                        startup_deadline + VM_WARMUP_TIMEOUT_SECONDS,
+                    )
                     save(
                         "vm-warmup-ui.json",
                         wait_for("Claude finished the response", timeout=VM_WARMUP_TIMEOUT_SECONDS),
                     )
+                    STARTUP_DEADLINE = None
                     if capability != "mcp":
                         snapshot = tasks.new_task(sys.modules[__name__])
                 report["vmStartupAttempts"] = attempt if owns_launch else 0
@@ -1459,12 +1465,19 @@ def finish_desktop_session():
             "status"
         ) == "available" and "startup_complete" in summary.get("eventTypes", [])
         if not evidence_available:
-            failure = RuntimeError(
+            evidence_error = RuntimeError(
                 "VM startup evidence is unavailable or incomplete during final cleanup"
             )
-            report["vmEvidenceError"] = str(failure)
+            failure = failure or evidence_error
+            report["vmEvidenceError"] = str(evidence_error)
         elif error := vm_startup_cleanup_error(summary):
-            failure = failure or DesktopHealthError(error)
+            known_health_failure = bool(
+                {"guest_vsock_timeout", "startup_failed", "auto_reinstall"}
+                & set(summary.get("eventTypes", []))
+            )
+            failure = failure or (
+                DesktopHealthError(error) if known_health_failure else RuntimeError(error)
+            )
             report.setdefault("error", error)
     softened = False
     if (

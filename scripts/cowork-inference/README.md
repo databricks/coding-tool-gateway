@@ -209,13 +209,18 @@ first test task, and its reply does not satisfy any functional assertion.
 MCP checks wait for a new `web_search` connection from the current Desktop launch and
 recheck VM health after connector readiness, before preparing or opening the functional MCP
 task. Every launch, including one started by another check, saves its connector log checkpoint
-before Desktop starts. Warm-up work may repeat, but the functional task is never replayed.
+before Desktop starts. After VM readiness, warm-up completion gets its separate 240-second
+allowance, capped at startup's absolute deadline plus 240 seconds. A warm-up retry still needs
+remaining startup time; functional work starts only after warm-up completes and is never
+replayed. The probe-wide alarm continues to bound the full journey.
 A native guest connection timeout or startup failure permits up to five total launch attempts
 within a 1,500-second startup budget. Each retry waits for automatic recovery to
 exit (up to 30 seconds), stops remaining Desktop processes, and takes a fresh log checkpoint.
 Pre-functional navigation readiness timeouts can also restart Desktop, at most twice inside
 those same launch/startup caps, after confirmed shutdown. Sidebar expansion is pressed once;
-its transition has a separate bounded wait clipped to the startup deadline. Authentication,
+its transition has a separate bounded wait clipped to the startup deadline. Snapshot subprocess
+timeouts keep polling within that wait's remaining time; only exhausted readiness waits or
+timed-out setup actions request a relaunch. Authentication,
 configuration, unknown UI errors, missing/rotated evidence, exhausted startup budgets and
 functional assertion failures are not retried. Attempt timelines, failed UI snapshots and
 redacted native logs are retained.
@@ -231,7 +236,10 @@ when the workflow confirms that exact check already failed in non-strict quarant
 the correlated result still proves idle work, current-launch VM evidence is available and
 contains startup completion, and shutdown/state clearing both succeed. The saved checkpoint
 survives a dead-process load error; missing, rotated, unreadable or incomplete VM evidence
-never qualifies for quarantine softening.
+never qualifies for quarantine softening. A healthy stop still requires an ordered shutdown
+marker; missing that marker alone is an evidence failure, not a terminal VM-health failure.
+Known pre-stop Desktop death or explicit guest-vsock/startup/reinstall failure remains eligible
+only under the failed-check and trustworthy-evidence conditions above.
 A late crash after a passed check remains a failure, including a check on the quarantine list.
 Unknown provenance and diagnostic/stop/clear/restore failures remain fatal.
 Interrupted, unfinished, unknown or unhealthy work clears the handoff

@@ -3241,8 +3241,10 @@ reopen is bounded to once without command replay; invalid output, inference, unr
 and repeated loss still fail. Native macOS verification is outstanding.
 
 Desktop startup/cleanup follow-up component coverage checks delayed sidebar transitions under
-startup deadlines, bounded setup-only relaunch without replaying functional work, and correlated
-failed-check quarantine handling at finalization. Passed-check crashes and cleanup/evidence
+startup deadlines, separate warm-up completion time, snapshot polling before relaunch,
+bounded setup-only relaunch without replaying functional work, and correlated
+failed-check quarantine handling at finalization. Missing shutdown markers after healthy stops,
+passed-check crashes and cleanup/evidence
 failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeout budget, and
 DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
 valid empty lists and bound independent cleanup steps. These Linux component checks do not

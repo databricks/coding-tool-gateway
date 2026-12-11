@@ -1008,7 +1008,9 @@ def test_new_task_recovers_a_stale_sidebar_press_without_replaying_it(harness, t
 
 
 @pytest.mark.parametrize("recovers", [True, False])
-def test_accessibility_timeout_uses_remaining_wait_budget(harness, monkeypatch, recovers):
+@pytest.mark.parametrize("startup", [True, False])
+def test_accessibility_timeout_uses_remaining_wait_budget(harness, monkeypatch, recovers, startup):
+    monkeypatch.setattr(harness.probe, "STARTUP_DEADLINE", 60 if startup else None)
     now = 0
     calls = []
     snapshot = json.dumps([["AXButton", "Ready", "", "", "", "1", "0"]])
@@ -5203,6 +5205,9 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
         (1, "ui", 2, True),
         (5, "ui", 3, False),
         (1, "ui-cleanup", 1, False),
+        (0, "late-warmup", 1, True),
+        (0, "late-warmup-timeout", 1, False),
+        (0, "warmup-recovery", 2, True),
     ],
 )
 @pytest.mark.parametrize("combined", [False, True])
@@ -5251,7 +5256,14 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
             clock[0] += harness.probe.VM_STARTUP_TIMEOUT_SECONDS
         return subprocess.CompletedProcess(args, 1 if args[0] == "/usr/bin/pgrep" else 0)
 
+    real_wait_for = harness.probe.wait_for
+
     def wait_for(label, **_kwargs):
+        if (
+            failure in {"late-warmup", "late-warmup-timeout", "warmup-recovery"}
+            and label == "Claude finished the response"
+        ):
+            return real_wait_for(label, **_kwargs)
         if failure in {"ui", "ui-cleanup"} and len(launches) <= failed_starts:
             raise harness.probe.SetupReadinessError("Desktop navigation not ready")
         if failure == "accessibility":
@@ -5261,6 +5273,13 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
         return "[]"
 
     def ui(action, *args, **_kwargs):
+        if action == "snapshot" and (
+            (failure == "late-warmup" and clock[0] >= 1600)
+            or (failure == "warmup-recovery" and len(launches) == 2)
+        ):
+            return json.dumps(
+                [["AXStaticText", "Claude finished the response", "", "", "", "1", "0"]]
+            )
         if action == "type":
             pending_prompt[0] = args[-1]
             if args[-1] != harness.probe.VM_WARMUP_PROMPT:
@@ -5270,6 +5289,8 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
                 )
                 assert len(launches) > failed_starts
                 assert failure != "missing-readiness"
+                if failure == "late-warmup":
+                    assert harness.probe.STARTUP_DEADLINE is None
                 submissions.append(len(launches))
                 if failure == "task":
                     raise RuntimeError("functional task failed")
@@ -5279,6 +5300,8 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
             and pending_prompt[0] == harness.probe.VM_WARMUP_PROMPT
         ):
             warmups.append(len(launches))
+            if failure in {"late-warmup", "late-warmup-timeout"}:
+                clock[0] = 1480
             if failure == "cold-download":
                 clock[0] += 400 if len(launches) == 1 else 210
             marker = "Startup failed" if len(launches) <= failed_starts else "Startup complete"
@@ -5349,6 +5372,12 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
     assert report["responseAsserted"] is succeeds
     if succeeds:
         assert report["vmStartupAttempts"] == expected_launches
+    if failure in {"late-warmup", "late-warmup-timeout"}:
+        assert clock[0] == (1600 if succeeds else 1720)
+        assert (
+            clock[0]
+            <= harness.probe.VM_STARTUP_TIMEOUT_SECONDS + harness.probe.VM_WARMUP_TIMEOUT_SECONDS
+        )
     if failure == "task":
         assert report["error"] == "functional task failed"
     for path in harness.probe.EVIDENCE.glob("*.log"):
@@ -6032,6 +6061,7 @@ def test_slow_sidebar_transition_gets_time_without_repressing_toggle(
     [
         "quarantined",
         "health",
+        "missing-shutdown",
         "passed",
         "required",
         "strict",
@@ -6101,7 +6131,9 @@ def test_finalizer_preserves_only_correlated_failed_quarantine_after_safe_cleanu
     def native(args, **kwargs):
         if args[0] == "/bin/ps":
             return subprocess.CompletedProcess(
-                args, int(case != "health" or stopped[0]), stdout=desktop_session.DESKTOP_EXECUTABLE
+                args,
+                int(case not in {"health", "missing-shutdown"} or stopped[0]),
+                stdout=desktop_session.DESKTOP_EXECUTABLE,
             )
         if args[0] == "/usr/bin/pkill":
             if case == "stop":
@@ -6150,8 +6182,17 @@ def test_finalizer_preserves_only_correlated_failed_quarantine_after_safe_cleanu
         assert cleanup["vmStartupAfterCleanup"]["status"] == "available"
         assert log_reads
     else:
-        with pytest.raises((RuntimeError, OSError, ValueError)):
+        with pytest.raises((RuntimeError, OSError, ValueError)) as raised:
             harness.probe.finish_desktop_session()
+        if case.endswith("-vm-log"):
+            assert "Shared Desktop exited" in str(raised.value)
+        if case == "missing-shutdown":
+            cleanup = json.loads(
+                (harness.probe.EVIDENCE / "desktop-session-cleanup.json").read_text()
+            )
+            assert cleanup["quarantinePreserved"] is False
+            assert cleanup["vmStartupAfterCleanup"]["status"] == "available"
+            assert "shutdown_started" not in cleanup["vmStartupAfterCleanup"]["eventTypes"]
     if case.endswith("-vm-log"):
         cleanup = json.loads((harness.probe.EVIDENCE / "desktop-session-cleanup.json").read_text())
         assert cleanup["quarantinePreserved"] is False
