@@ -30,7 +30,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
-import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts';
+import { isRoutingEnabled, reviewableSpawn } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
@@ -409,19 +409,6 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
     }
   }
   return current;
-}
-
-async function reviewableSpawn($: EngineInterface): Promise<boolean> {
-  try {
-    return canReviewRewrittenSpawn({
-      serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
-      nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
-      telemetry: await $.env.get('DISABLE_TELEMETRY'),
-      doNotTrack: await $.env.get('DO_NOT_TRACK'),
-    });
-  } catch {
-    return false;
-  }
 }
 
 async function readSessionEnvironment($: EngineInterface): Promise<Environment> {
@@ -1024,7 +1011,7 @@ export function register(on: On, options: PluginOptions): void {
     // The stream router takes the few calls it needs, as the validator follows `$` no further.
     const routing = {
       session: {id: () => $.session.id(), model: () => $.session.model()},
-      reviewableSpawn: () => reviewableSpawn($),
+      reviewableSpawn: () => reviewableSpawn($.env),
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
@@ -1601,7 +1588,7 @@ export function register(on: On, options: PluginOptions): void {
     return {text: enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
   });
   registerStatusBand(on, auto, options);
-  registerSubagentRouting(on, options, auto?.models.map(row => row.autoModel));
+  registerSubagentRouting(on, options, auto);
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
     await completeBackgroundWait($, backgroundWait, e.agentId, e.isAborted).catch(() => {});
@@ -2231,23 +2218,30 @@ function flush($: EngineInterface): Promise<void> {
   return flushing;
 }
 
+const rootPublications = new Map<string, Promise<void>>();
+
 // Record the selected root through UG using the same session key the gates read.
 async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker): Promise<void> {
   try {
-    // $.session.model() reports the synthetic picker alias under Auto; the serving
-    // main model is what root-dependent routing and pricing need on record.
-    const model = await savingsMainModel($, auto);
-    if (!model) return;
-    const payload = JSON.stringify({ session_id: await $.session.id() });
-    const python = (await $.env.get('UCODE_SMART_ROUTER_PYTHON')) || 'python3';
-    // The record only touches a local session file, so the /model path never waits on
-    // the interpreter startup; a failure is logged, not silently dropped.
-    void $.process.run(
-      [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
-      { stdin: payload, timeoutMs: 5000 },
-    ).catch(() => {
-      $.ui.log('Smart Router could not record the orchestrator root model.');
+    const session = await $.session.id();
+    const previous = rootPublications.get(session) ?? Promise.resolve();
+    const publication = previous.then(async () => {
+      try {
+        const model = await savingsMainModel($, auto);
+        const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
+        if (!model || !python) return;
+        const result = await $.process.run(
+          [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
+          { stdin: JSON.stringify({ session_id: session }), timeoutMs: 5000 },
+        );
+        if (result.exitCode !== 0) $.ui.log('Smart Router could not record the orchestrator root model.');
+      } catch {
+        $.ui.log('Smart Router could not record the orchestrator root model.');
+      }
     });
+    rootPublications.set(session, publication);
+    try { await publication; }
+    finally { if (rootPublications.get(session) === publication) rootPublications.delete(session); }
   } catch {}
 }
 

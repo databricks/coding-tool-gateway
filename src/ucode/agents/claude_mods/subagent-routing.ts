@@ -1,6 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
-import { matchesAutoModel } from './auto-model.ts'
-import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts'
+import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
+import { isRoutingEnabled, reviewableSpawn } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
 export type ExplanationModel = {
@@ -35,18 +35,6 @@ export const claudeEffort = (value: unknown): string | undefined =>
 // A routed brief only prepends the user's task to the parent's own assignment, so one that
 // drops that assignment or outgrows the cap is not a brief and the spawn keeps its prompt.
 const MAX_BRIEF_CHARS = 200_000
-async function reviewableSpawn($: any): Promise<boolean> {
-  try {
-    return canReviewRewrittenSpawn({
-      serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
-      nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
-      telemetry: await $.env.get('DISABLE_TELEMETRY'),
-      doNotTrack: await $.env.get('DO_NOT_TRACK'),
-    })
-  } catch {
-    return false
-  }
-}
 const routedBrief = (brief: unknown, original: unknown): string | undefined =>
   typeof brief === 'string' && brief && brief.length <= MAX_BRIEF_CHARS
     && typeof original === 'string' && original.trim() !== ''
@@ -362,7 +350,7 @@ const card = ($: any, e: any, record: RoutingRecord) => {
   })
 }
 
-const routing: { options?: PluginOptions; autoModels?: readonly string[] } = {}
+const routing: { options?: PluginOptions; autoModels?: readonly string[]; auto?: AutoPicker } = {}
 const names = new Map<string, string>()
 const unusedNames = [...ANIMALS]
 // Calls waiting on the router, by when routing started, shown with a spinner and timer.
@@ -426,7 +414,9 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
-  const selected = autoModels ? await $.session.model() : ''
+  let selected = ''
+  try { selected = await $.session.model() } catch {}
+  const rootModel = selected ? (routing.auto ? autoTarget(routing.auto, selected) ?? (selected.startsWith('ug-auto-') ? null : selected) : selected) : null
   if (autoModels && (
     !autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()
   )) return
@@ -467,7 +457,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
     const session_id = await $.session.id()
     sessionId = session_id
     const result = await $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel }),
       timeoutMs: 35000,
     })
     if (result.exitCode !== 0) throw new Error('Router command failed')
@@ -583,12 +573,13 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
 export const registerSubagentRouting = (
   on: On,
   options: PluginOptions,
-  autoModels?: readonly string[],
+  auto?: AutoPicker,
 ): void => {
   routedModels.reset()
   const showModel = options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
   routing.options = options
-  routing.autoModels = autoModels
+  routing.auto = auto
+  routing.autoModels = auto?.models.map(row => row.autoModel)
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
@@ -613,7 +604,7 @@ export const registerSubagentRouting = (
       discardBrief(record)
       return { deny: denied }
     }
-    const brief = record?.prompt && (await reviewableSpawn($)) ? routedBrief(record.prompt, e.prompt) : undefined
+    const brief = record?.prompt && (await reviewableSpawn($.env)) ? routedBrief(record.prompt, e.prompt) : undefined
     if (!brief) discardBrief(record)
     let result
     try {

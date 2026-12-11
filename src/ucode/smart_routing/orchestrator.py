@@ -923,6 +923,11 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
         return
     if synthetic_prompt(payload):
         return
+    for kind in ("delegated", "pick"):
+        previous = _session_file(payload, kind)
+        if previous is not None:
+            with suppress(OSError):
+                previous.unlink(missing_ok=True)
     try:
         _write_private_text(path, prompt)
     except OSError:
@@ -945,6 +950,18 @@ def note_spawn(payload: object, *, agent: str) -> None:
     """Remember an orchestrated spawn's tool_use_id so its completion notice is recognised."""
     if not isinstance(payload, dict) or payload.get("agent_id") or not _orchestrating(agent):
         return
+    tool_input = payload.get("tool_input")
+    role = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
+    if (
+        agent == AGENT_CLAUDE
+        and role in ("ug-smart-router:worker", "ug-smart-router:reviewer")
+        and not installed_skill_active(payload)
+        and not caller_agents_active(payload)
+    ):
+        marker = _delegation_marker(payload)
+        if marker is not None:
+            with suppress(OSError, RuntimeError):
+                atomic_write_json(marker, {"delegate": True}, create_parent=False)
     tool_use_id = payload.get("tool_use_id")
     path = _session_file(payload, "spawned-tool-uses")
     if not isinstance(tool_use_id, str) or not tool_use_id or path is None:
@@ -991,7 +1008,8 @@ def _orchestrating(agent: str) -> bool:
     from ucode.smart_routing import session_env as controls
 
     try:
-        environment = controls.effective_environment(agent=agent)
+        controls.session_env_path()
+        environment = controls.effective_environment(agent=agent, strict=True)
     except (OSError, RuntimeError, UnicodeError, ValueError):
         return False
     return environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) == "1"
@@ -999,7 +1017,7 @@ def _orchestrating(agent: str) -> bool:
 
 def _delegating_turn(payload: dict, agent: str) -> bool:
     """This turn was routed to a delegated owner while the orchestrator is on."""
-    if not _orchestrating(agent):
+    if not _orchestrating(agent) or (agent == AGENT_CLAUDE and caller_agents_active(payload)):
         return False
     marker = _delegation_marker(payload)
     try:
@@ -1065,6 +1083,30 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
     )
 
 
+def record_owner_pick(payload: dict, decision: RoutingDecision, *, agent: str) -> None:
+    """Pin the first successfully routed UG owner in this turn."""
+    tool_input = payload.get("tool_input")
+    if (
+        not isinstance(tool_input, dict)
+        or tool_input.get("subagent_type") != "ug-smart-router:worker"
+        or not _delegating_turn(payload, agent)
+    ):
+        return
+    path = _session_file(payload, "pick")
+    if path is None or path.is_file():
+        return
+    with suppress(OSError, RuntimeError):
+        atomic_write_json(
+            path,
+            {
+                "model": decision.model,
+                "rationale": decision.rationale,
+                "route_options": decision.route_options,
+            },
+            create_parent=False,
+        )
+
+
 def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
     """The spawn payload with the current request prepended to the root's short note.
 
@@ -1103,8 +1145,10 @@ def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
     note = tool_input[field].strip()
     if not task or task in note:
         return payload
-    from ucode.smart_routing import routing
+    from ucode.smart_routing import claude_routing, routing
 
+    if agent == AGENT_CLAUDE and (claude_routing.latest_user_instruction(payload) != task):
+        return payload
     if routing.plaintext_string(note) is None:
         # An encrypted assignment must reach the child exactly as addressed; prepending
         # the task would break the token match the child relies on.
@@ -1170,9 +1214,51 @@ def _record_explorer_filter(payload: dict, offered: list[str], fallback: bool) -
         return
 
 
-_SPAWN_ROLE_RE = re.compile(
-    r"""\b(?:subagent_type|agent_type)\\?["']?\s*[:=]\s*\\?["']([\w:.-]+)"""
+_SCRIPT_TOKENS = re.compile(
+    r"""(?P<comment>//[^\n]*|/\*[\s\S]*?\*/)"""
+    r"""|(?P<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)"""
+    r"""|(?P<name>[A-Za-z_$][\w$]*)|(?P<symbol>[{}\[\](),:=])"""
 )
+
+
+def _script_spawn_roles(text: str) -> list[str]:
+    tokens = [
+        (match.lastgroup, match.group())
+        for match in _SCRIPT_TOKENS.finditer(text)
+        if match.lastgroup != "comment"
+    ]
+    roles = []
+    for index, token in enumerate(tokens):
+        if token != ("name", "spawn_agent") or [
+            value for _, value in tokens[index + 1 : index + 3]
+        ] != ["(", "{"]:
+            continue
+        stack = ["{"]
+        for position in range(index + 3, len(tokens)):
+            kind, value = tokens[position]
+            if value in ("{", "[", "("):
+                stack.append(value)
+            elif value in ("}", "]", ")"):
+                if not stack or {"}": "{", "]": "[", ")": "("}[value] != stack.pop():
+                    break
+                if not stack:
+                    break
+            elif (
+                len(stack) == 1
+                and kind in ("name", "string")
+                and value.strip("\"'") in ("agent_type", "subagent_type")
+            ):
+                if (
+                    position
+                    and tokens[position - 1][1] in ("{", ",")
+                    and len(tokens) > position + 2
+                ):
+                    separator, role = tokens[position + 1], tokens[position + 2]
+                    if separator[1] == ":" and role[0] == "string":
+                        name = role[1][1:-1]
+                        if re.fullmatch(r"[\w:.-]+", name):
+                            roles.append(name.rsplit(":", 1)[-1].lower())
+    return roles
 
 
 def spawn_roles(payload: dict) -> list[str]:
@@ -1193,7 +1279,7 @@ def spawn_roles(payload: dict) -> list[str]:
         text = tool_input if isinstance(tool_input, str) else json.dumps(tool_input)
     except (TypeError, ValueError):
         return []
-    return [match.rsplit(":", 1)[-1].strip().lower() for match in _SPAWN_ROLE_RE.findall(text)]
+    return _script_spawn_roles(text)
 
 
 def _keeps_routed_model(payload: dict) -> bool:
@@ -1259,7 +1345,14 @@ def explorer_root_pick(payload: dict, models: list[str], *, agent: str) -> Routi
 
 
 def _session_root_model(payload: dict, agent: str) -> str:
-    """The session's current root model: the mod's switch record, else the launcher's."""
+    """The native current selection, or the recorded/launch model for older callers."""
+    if "root_model" in payload:
+        selected = payload["root_model"]
+        if not isinstance(selected, str) or not selected.strip():
+            return ""
+        from ucode.agents.claude import resolve_picker_model_id
+
+        return resolve_picker_model_id(selected.strip(), dict(os.environ))
     path = _session_file(payload, "root-model")
     if path is not None and path.is_file():
         try:

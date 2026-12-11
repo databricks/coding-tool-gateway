@@ -20,3 +20,16 @@ export function canReviewRewrittenSpawn(guard: ReviewGuard | undefined): boolean
     && !guard.telemetry
     && !['1', 'true', 'yes', 'on'].includes(`${guard.doNotTrack ?? ''}`.toLowerCase().trim());
 }
+
+export async function reviewableSpawn(env: { get: (name: string) => Promise<unknown> }): Promise<boolean> {
+  try {
+    return canReviewRewrittenSpawn({
+      serverReview: await env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
+      nonessentialTraffic: await env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
+      telemetry: await env.get('DISABLE_TELEMETRY'),
+      doNotTrack: await env.get('DO_NOT_TRACK'),
+    });
+  } catch {
+    return false;
+  }
+}

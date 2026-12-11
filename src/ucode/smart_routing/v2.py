@@ -447,7 +447,7 @@ def _claude_mod_launch_options(
         "logsCommand": [],
         "orchestratorInstructions": (
             orchestrator.CLAUDE_AGENT_DESCRIPTION
-            if orchestrator.enabled(source, agent=AGENT_CLAUDE)
+            if orchestrator.feature_enabled(source, agent=AGENT_CLAUDE)
             else ""
         ),
         # The native mod cannot read the transcript, so it reads this record the hooks keep.
@@ -1013,6 +1013,15 @@ def route_claude_subagent(
     )
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None:
+        if claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
+            fallback = (
+                routing.explicit_spawn_model(brief_input.get("model"))
+                if isinstance(brief_input, dict)
+                else None
+            ) or orchestrator._session_root_model(payload, AGENT_CLAUDE)
+            decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
+            if decline:
+                return orchestrator.deny_output(decline) if hook_output else {"deny": decline}
         return None
     route = replace(
         route,
@@ -1021,24 +1030,36 @@ def route_claude_subagent(
         ),
     )
     decline = orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
+    if not decline:
+        orchestrator.record_owner_pick(payload, route.decision, agent=AGENT_CLAUDE)
     if audit_decision:
+        audit_task = (
+            routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
+        )
         # A declined pick is still audited, marked, so the router call it cost is visible.
         logged = (
             replace(route.decision, rationale="(declined) " + route.decision.rationale)
             if decline
             else route.decision
         )
+        if payload.get("tool_input") is not brief_input:
+            logged = replace(
+                logged,
+                rationale="(declined)" if decline else "",
+                raw_rationale=None,
+                explanation=None,
+            )
         routing.write_decision_record(
             claude_routing.DECISIONS_PATH,
             payload,
-            route.task,
+            audit_task or "",
             logged,
             route.routed_model,
         )
         session_log.append_decision(
             AGENT_CLAUDE,
             payload,
-            route.task,
+            audit_task or "",
             logged,
             route.routed_model,
             routing_ms=routing_ms,

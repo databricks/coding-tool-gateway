@@ -1827,7 +1827,10 @@ class TestV2Launch:
             expected_overrides[auto["model"]] = "system.ai.claude-opus-4-8"
         assert settings["modelOverrides"] == expected_overrides
         assert captured["plugin_models"] == ({"sonnet"} if auto_picker else set())
-        assert captured["argv"][3:5] == ["--model", "opus"]
+        if auto_picker:
+            assert captured["argv"][3:5] == ["--system-prompt-snapshot", "off"]
+        model_index = 5 if auto_picker else 3
+        assert captured["argv"][model_index : model_index + 2] == ["--model", "opus"]
         assert captured["argv"].count("--agents") == 1
         assert captured["argv"].count("--plugin-dir") == 2
         assert captured["argv"][-len(caller_args) :] == caller_args
@@ -1978,6 +1981,7 @@ class TestV2Launch:
         assert exc.value.code == 0
         assert managed.read_bytes() == before
         options = captured["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]
+        assert options["orchestratorInstructions"] == orchestrator.CLAUDE_AGENT_DESCRIPTION
         auto = json.loads(options["autoPicker"])
         assert auto["mainModel"] == models[0]
         assert auto["model"] == auto_variant(rows[0])
@@ -4147,8 +4151,11 @@ def test_explicit_root_is_included_in_price_refresh(tmp_path, monkeypatch, model
     assert "system.ai.gpt-6-luna" in refresh.call_args.args[2]
 
 
-def test_legacy_hook_leaves_single_registry_spawns_to_the_mod(monkeypatch):
+def test_legacy_hook_leaves_single_registry_spawns_to_the_mod(monkeypatch, tmp_path):
     """Claude's Agent schema accepts only family aliases in updatedInput.model."""
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
     monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
     calls = []
