@@ -440,6 +440,8 @@ def test_registers_roles_only_and_routes_the_model_at_spawn(monkeypatch, tmp_pat
             path.read_bytes()
             == (orchestrator.skill_directory() / "agents" / path.name).read_bytes()
         )
+
+
 # --- Prompt-time route (hook path) ---
 
 
@@ -499,6 +501,20 @@ def test_an_expensive_or_unpriced_pick_runs_the_turn_native(monkeypatch, agent):
     assert orchestrator.native_turn()
 
 
+def test_a_sessionless_prompt_cannot_pin_and_runs_native(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    output = orchestrator.prompt_route_output(
+        {"hook_event_name": "UserPromptSubmit", "prompt": "fix the parser"},
+        "databricks-glm-5-3-flash",
+        "r",
+        agent=AGENT_CLAUDE,
+    )
+    # With no session identity there is no pick to pin, so the turn is native, not a
+    # standing-delegation turn with no pin.
+    assert output is None
+    assert orchestrator.native_turn()
+
+
 def test_a_session_disabled_orchestrator_routes_no_prompt(monkeypatch):
     _feature_on(monkeypatch)
     orchestrator._write_turn_path(native=True)
@@ -532,6 +548,7 @@ def test_a_failed_pick_write_marks_the_turn_native(monkeypatch, tmp_path):
     assert not orchestrator._delegating_turn(_route_payload("fail-s1"), AGENT_CLAUDE)
 
 
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 @pytest.mark.parametrize(
     "opt_out",
     [
@@ -541,17 +558,22 @@ def test_a_failed_pick_write_marks_the_turn_native(monkeypatch, tmp_path):
         {"DO_NOT_TRACK": " yes "},
     ],
 )
-def test_the_delegate_instruction_promises_only_an_attachable_brief(monkeypatch, opt_out):
-    _routed_session(monkeypatch, AGENT_CLAUDE)
+def test_the_delegate_instruction_promises_only_an_attachable_brief(monkeypatch, agent, opt_out):
+    _routed_session(monkeypatch, agent)
     for name, value in opt_out.items():
         monkeypatch.setenv(name, value)
     output = orchestrator.prompt_route_output(
-        _route_payload("brief-s1"), "databricks-glm-5-3-flash", "r", agent=AGENT_CLAUDE
+        _route_payload("brief-s1"), "databricks-glm-5-3-flash", "r", agent=agent
     )
 
     context = output["hookSpecificOutput"]["additionalContext"]
-    assert "attaches the task verbatim" not in context
-    assert "preserved in your own prompt" in context
+    if agent == AGENT_CLAUDE:
+        assert "attaches the task verbatim" not in context
+        assert "preserved in your own prompt" in context
+    else:
+        # The review and telemetry flags gate only the Claude mod's brief rewrite; a
+        # Codex spawn composes its brief unconditionally.
+        assert "attaches the task verbatim" in context
 
 
 def test_a_claude_delegate_turn_fits_the_additional_context_limit(monkeypatch, tmp_path):
@@ -625,8 +647,8 @@ def test_a_spawn_completion_notice_is_recognised_and_keeps_the_turn(monkeypatch)
         "session_id": "notice-s1",
         "prompt": _notice_prompt("toolu_1"),
     }
-    spawned = orchestrator._session_file(payload, "spawned-tool-uses")
-    spawned.write_text("toolu_0 toolu_1", encoding="utf-8")
+    for tool_use_id in ("toolu_0", "toolu_1"):
+        orchestrator.note_spawn({**payload, "tool_use_id": tool_use_id}, agent=AGENT_CLAUDE)
 
     assert orchestrator.synthetic_prompt(payload) is True
     # A notice for a spawn this session never routed, or plain user text, is a new prompt.
@@ -670,56 +692,34 @@ def test_duplicate_prompt_hooks_claim_once_and_a_held_replay_reclaims(monkeypatc
 
 def test_reset_turn_clears_stale_claims_and_held_prompt_state(monkeypatch):
     _feature_on(monkeypatch)
-    session = "reset-s1"
     previous = {
         "hook_event_name": "UserPromptSubmit",
-        "session_id": session,
+        "session_id": "reset-s1",
         "prompt": "first request",
         "turn_id": "turn-1",
     }
     current = {
         "hook_event_name": "UserPromptSubmit",
-        "session_id": session,
+        "session_id": "reset-s1",
         "prompt": "second request",
         "turn_id": "turn-2",
     }
-    controls = orchestrator.session_env_path().parent
-    suffix = hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
-    old = orchestrator._prompt_claim_digest(previous)[:16]
-    for name in (
-        f"orchestrator-prompt-routed-{old}-{suffix}",
-        f"orchestrator-prompt-held-{old}-{suffix}",
-        f"orchestrator-prompt-held-pick-{old}-{suffix}",
-    ):
-        (controls / name).write_text("x", encoding="utf-8")
+    for prompt in (previous, current):
+        assert orchestrator.prompt_route_claim(prompt, agent=AGENT_CLAUDE) is True
+        orchestrator.record_held_prompt_pick(prompt, "databricks-glm-5-3-flash")
+        orchestrator.allow_prompt_route_replay(prompt)
     orchestrator._mark_session(previous, "delegate")
-    pick = orchestrator._session_file(previous, "pick")
-    assert pick is not None
-    pick.write_text("{}", encoding="utf-8")
 
     orchestrator.reset_turn(current)
 
-    for name in (
-        f"orchestrator-prompt-routed-{old}-{suffix}",
-        f"orchestrator-prompt-held-{old}-{suffix}",
-        f"orchestrator-prompt-held-pick-{old}-{suffix}",
-    ):
-        assert not (controls / name).exists()
-    assert not pick.exists()
+    # The previous prompt's claim and held state are gone: its recorded pick is
+    # unreadable, and a fresh hook for it claims again instead of being deduplicated.
+    assert orchestrator.held_prompt_pick(previous) is None
+    assert orchestrator.prompt_route_claim(previous, agent=AGENT_CLAUDE) is True
     assert not orchestrator._delegating_turn(previous, AGENT_CLAUDE)
     # The current prompt's claim and held state survive its own reset: a duplicate hook
-    # for this event may still arrive, and a held replay reuses its recorded pick.
-    now = orchestrator._prompt_claim_digest(current)[:16]
-    for name in (
-        f"orchestrator-prompt-routed-{now}-{suffix}",
-        f"orchestrator-prompt-held-{now}-{suffix}",
-        f"orchestrator-prompt-held-pick-{now}-{suffix}",
-    ):
-        (controls / name).write_text("x", encoding="utf-8")
-    orchestrator.reset_turn(current)
-    for name in (
-        f"orchestrator-prompt-routed-{now}-{suffix}",
-        f"orchestrator-prompt-held-{now}-{suffix}",
-        f"orchestrator-prompt-held-pick-{now}-{suffix}",
-    ):
-        assert (controls / name).exists()
+    # is still deduplicated after one held replay reclaims, and the replay reuses the
+    # recorded pick instead of paying for a second router call.
+    assert orchestrator.held_prompt_pick(current) == "databricks-glm-5-3-flash"
+    assert orchestrator.prompt_route_claim(current, agent=AGENT_CLAUDE) is True
+    assert orchestrator.prompt_route_claim(current, agent=AGENT_CLAUDE) is False
