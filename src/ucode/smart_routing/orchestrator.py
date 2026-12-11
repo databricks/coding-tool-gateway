@@ -147,7 +147,7 @@ SELECTIVE_DECLINE_REASON = (
 
 # The roles an orchestrated Claude session registers; the routing mod applies the
 # router's model to any of them at spawn, so no per-model agent definitions are registered.
-SINGLE_REGISTRY_ROLES = frozenset({"worker", "reviewer", "explorer"})
+SINGLE_REGISTRY_ROLES = frozenset({"worker", "reviewer", "explorer", "researcher", "tester"})
 
 
 def single_agent_registry() -> bool:
