@@ -2769,11 +2769,12 @@ def launch(
         threading.Thread(target=relay[0].serve_forever, daemon=True).start()
         port = relay[0].server_address[1]
         provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
-    # The configured default for the gateway's spend comparison; the caller's `-m` only
-    # when nothing is configured, since the session then starts on it.
+    # The same configured default the routed launch resolves — managed default, then the
+    # config layers, then ug's own catalog pin; the caller's `-m` only when nothing is
+    # configured, since the session then starts on it.
     default_model = (
-        profile_doc.get("model")
-        or _smart_routing_config_model(state)
+        _smart_routing_config_model(state)
+        or profile_doc.get("model")
         or smart_routing_v2.codex_caller_model(tool_args)
     )
     if default_model:

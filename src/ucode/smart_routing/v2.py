@@ -1579,22 +1579,18 @@ def set_codex_default_model(config: dict, model: str) -> None:
 def codex_caller_model(tool_args: list[str]) -> str | None:
     """The caller's ``-m``/``--model`` in any form Codex accepts before ``--``, attached
     ``-mfoo``/``-m=foo`` included. The session starts on it when nothing is configured;
-    the shared reader stays untouched so other agents' option clusters keep their meaning."""
-    model: str | None = None
+    the shared reader covers the separated and ``=`` forms, so only the attached short
+    forms are scanned here and other agents' option clusters keep their meaning."""
+    # Imported here: ucode.agents reads this module at import time, so a top-level import cycles.
+    from ucode.agents.args import explicit_model_arg_value
+
+    model = explicit_model_arg_value(tool_args)
     index = 0
     while index < len(tool_args):
         arg = tool_args[index]
         if arg == "--":
             break
-        if arg in {"--model", "-m"}:
-            if index + 1 < len(tool_args) and not tool_args[index + 1].startswith("-"):
-                model = tool_args[index + 1]
-                index += 1
-        elif arg.startswith("--model="):
-            value = arg.partition("=")[2]
-            if value:
-                model = value
-        elif arg.startswith("-m") and len(arg) > 2 and not arg.startswith("--"):
+        if arg.startswith("-m") and len(arg) > 2 and not arg.startswith("--"):
             # Attached short form; Codex drops one leading "=" from the attached value.
             value = arg[2:].removeprefix("=")
             if value:

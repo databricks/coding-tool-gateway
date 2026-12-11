@@ -476,6 +476,9 @@ class TestLaunchCodex:
         codex.launch({"workspace": WS}, [], options=LaunchOptions(launch_smart_routing=True))
 
         assert calls[0]["start_model"] == expected
+        # The routed metadata resolves from the same configured default; with none, the
+        # catalog fallback only lands in start_model.
+        assert calls[0]["configured_model"] == (None if expected == "gpt-5.6-luna" else expected)
         for path, content in ((managed_path, managed), (profile_path, profile), (user_path, user)):
             if content is not None:
                 assert path.read_text() == content

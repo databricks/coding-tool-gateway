@@ -1194,8 +1194,8 @@ class TestCodexLaunch:
         [
             ('model = "gpt-profile"', None, ["exec", "hi"], "gpt-profile"),
             (None, None, ["--search"], None),
-            # A managed default fills what the profile layer leaves open, the way the
-            # routed start model resolves it.
+            # The managed default wins over the profile layer, as on the routed path.
+            ('model = "gpt-profile"', "gpt-managed", ["exec", "hi"], "gpt-managed"),
             (None, "gpt-managed", ["exec", "hi"], "gpt-managed"),
             # A configured default wins over any caller model choice.
             ('model = "gpt-profile"', None, ["-m", "gpt-caller"], "gpt-profile"),
@@ -1209,6 +1209,7 @@ class TestCodexLaunch:
         ids=[
             "profile-model-exec",
             "no-model",
+            "managed-beats-profile",
             "managed-default",
             "default-beats-caller-model",
             "caller-model-fallback",
