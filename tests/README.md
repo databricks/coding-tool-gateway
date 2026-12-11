@@ -37,6 +37,8 @@ plus failed MCP/skill refreshes, requiring no authentication for stale bindings.
 auth/cache failures suppress orchestration until successful validation and still permit retries.
 Profile-edit coverage replaces cached routing candidates, labels and source headers without
 regenerating the plugin, revalidates changed candidates, and preserves session off.
+Prompt and compaction hooks reuse the last session verdict after further profile edits;
+empty profiles return disabled controls/context without authentication or failure reports.
 The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
 HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
 

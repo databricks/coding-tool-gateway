@@ -366,6 +366,9 @@ check disables routing and automatic orchestration for that session; prompt and 
 hooks return disabled context. The saved setting stays on, so another session can validate
 independently. These context hooks read the cached verdict without authenticating or
 contacting the router again.
+Profile edits keep the last session verdict for these context hooks. Child routing
+validates changed candidates before selection. An empty profile disables routing;
+restore its models and use `/smart-router on` to enable that task again.
 Automatic orchestration requires a successful cached validation result. If startup
 authentication or local cache publication fails, normal work continues without automatic
 orchestration; a later child-routing request can retry.
