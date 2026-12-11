@@ -757,7 +757,10 @@ def select_route(
             "Discarded routing explanation: invalid schema or offered-model identities"
         )
     reasoning_effort = _router_reasoning_effort(params)
-    if reasoning_effort is not None and not env_bool(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR):
+    if reasoning_effort is not None and (
+        not env_bool(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR)
+        or any(harness != "codex" for _, harness in offered_routes)
+    ):
         reasoning_effort = None
     return (
         RoutingDecision(
