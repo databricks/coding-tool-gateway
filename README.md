@@ -836,9 +836,11 @@ Existing subagents keep running with their original attribution; new children,
 including descendants spawned by an old child, get the latest state through the
 spawn hook. Repeating the current state leaves session controls unchanged.
 
-Backend attribution uses JSON in `x-codex-turn-metadata`. Every routed launch adds
-`smart_router_recipe_name`; main turns add `smart_router_state` (`on` or `off`),
-except under a routed `ug codex app-server`, which has no interposer.
+Backend attribution uses JSON in `x-codex-turn-metadata`. A `ug codex` launch that
+resolves a starting model adds `default_model` (the model the session starts on, fixed at
+launch as a static `-c` entry — a native `/model` switch never rewrites it); every routed
+launch also adds `smart_router_recipe_name`. Main turns add `smart_router_state` (`on` or
+`off`), except under a routed `ug codex app-server`, which has no interposer.
 The hook stamps child task names with `__sr_on` or `__sr_off`, which Codex places in
 `agent_name`. Parse only the final path segment: `/root/old__sr_on/new__sr_off`
 means off for that grandchild. A child's marker takes precedence over main state.
