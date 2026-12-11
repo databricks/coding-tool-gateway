@@ -119,7 +119,13 @@ from ucode.smart_routing.session_env import (
 )
 from ucode.ug_headers import ug_headers
 from ucode.ui import print_note, print_warning
-from ucode.workspace import state_workspace_key
+from ucode.workspace import (
+    SELECTOR_HEADER_NAMES,
+    split_workspace_key,
+    state_workspace_key,
+    workspace_headers,
+    workspace_key,
+)
 
 LEGACY_STATE_KEY = "smart_routing_enabled"
 
@@ -969,13 +975,17 @@ def route_claude_subagent(
     """
     started = time.monotonic()
     brief_input = payload.get("tool_input")
+    cache_host, cache_workspace_id = split_workspace_key(workspace)
+    cache_workspace_id = cache_workspace_id or workspace_headers(cache_host).get(
+        SELECTOR_HEADER_NAMES[1]
+    )
+    payload = {**payload, "_orchestrator_workspace": workspace_key(cache_host, cache_workspace_id)}
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
-    if hook_output and orchestrator._orchestrating(AGENT_CLAUDE):
-        # Without per-model agent definitions the legacy response could only name the
-        # model in updatedInput.model, which Claude's Agent schema rejects for full ids;
-        # the routing mod applies the model at spawn, so this hook leaves the call alone.
-        # Session controls decide: a user who turns the orchestrator off keeps this hook.
+    if hook_output and orchestrator.mod_route_recorded(payload):
+        # A matching native mod attempt already handled this tool call.
         return None
+    if not hook_output:
+        orchestrator.note_mod_route(payload)
     payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
     owner_task_sha256 = orchestrator.owner_task_digest(payload)
     available_models = orchestrator.explorer_route_models(
@@ -992,27 +1002,34 @@ def route_claude_subagent(
     # only read when the policy layer is opted into.
     policy_version = routing.configured_policy_version()
     user_instruction = claude_routing.latest_user_instruction(payload) if policy_version else None
+    routing_attempted = False
+    routing_failure: str | None = None
+
+    def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
+        nonlocal routing_attempted, routing_failure
+        pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE)
+        if pinned is None:
+            pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
+        if pinned is not None:
+            return pinned, None
+        routing_attempted = True
+        decision, routing_failure = _request_claude_routing_decision(
+            workspace,
+            token,
+            task,
+            available_models,
+            provider,
+            attribution_headers=attribution,
+            policy_version=policy_version,
+            latest_user_instruction=user_instruction,
+            accept_subagent_effort=True,
+        )
+        return decision, routing_failure
+
     route = routing.resolve_spawn_route(
         payload,
         is_spawn_agent=claude_routing.is_spawn_agent_tool,
-        decision_fn=lambda task: (
-            (pinned, None)
-            if (
-                pinned := orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE)
-                or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
-            )
-            else _request_claude_routing_decision(
-                workspace,
-                token,
-                task,
-                available_models,
-                provider,
-                attribution_headers=attribution,
-                policy_version=policy_version,
-                latest_user_instruction=user_instruction,
-                accept_subagent_effort=True,
-            )
-        ),
+        decision_fn=select_spawn,
         model_id_mapper=lambda model: model,
     )
     routing_ms = round((time.monotonic() - started) * 1000)
@@ -1023,17 +1040,20 @@ def route_claude_subagent(
                 if isinstance(brief_input, dict)
                 else None
             ) or orchestrator._session_root_model(payload, AGENT_CLAUDE)
-            decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
             if (
-                not decline
-                and isinstance(brief_input, dict)
-                and not routing.explicit_spawn_model(brief_input.get("model"))
-                and routing.spawn_assignment(brief_input) is not None
+                routing_attempted
                 and "reviewer" in orchestrator.spawn_roles(payload)
                 and not orchestrator.installed_skill_active(payload)
                 and orchestrator._delegating_turn(payload, AGENT_CLAUDE)
             ):
-                decline = orchestrator.UNPRICED_REVIEW_REASON
+                failure = (routing_failure or "").lower()
+                decline = (
+                    orchestrator.REVIEW_ROUTER_TIMEOUT_REASON
+                    if "timed out" in failure or "timeout" in failure
+                    else orchestrator.REVIEW_ROUTER_FAILURE_REASON
+                )
+            else:
+                decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
             if decline:
                 return orchestrator.deny_output(decline) if hook_output else {"deny": decline}
             tool_input = payload.get("tool_input")

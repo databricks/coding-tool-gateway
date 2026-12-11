@@ -2684,6 +2684,8 @@ class TestSubagentRouting:
             ),
         )
         payload = {
+            "session_id": "s1",
+            "tool_use_id": "mod-tool",
             "tool_name": "Agent",
             "tool_input": {
                 "description": "Create a proof file",
@@ -2706,6 +2708,8 @@ class TestSubagentRouting:
         assert requested_agent not in json.dumps(output)
 
         # Hooks persisted by earlier UG versions keep their PreToolUse response and notice.
+        if orchestrator_enabled == "0":
+            payload["tool_use_id"] = "independent-legacy-tool"
         legacy = route(hook_output=True)
         if orchestrator_enabled == "1":
             # Roles-only registration: the mod applies the model at spawn, so the legacy
@@ -4169,13 +4173,17 @@ def test_legacy_hook_leaves_single_registry_spawns_to_the_mod(monkeypatch, tmp_p
             calls.append(1) or (routing.RoutingDecision(model="system.ai.claude-sonnet-5"), None)
         ),
     )
-    payload = {"tool_name": "Agent", "tool_input": {"prompt": "Inspect the parser"}}
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "mod-tool",
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "Inspect the parser"},
+    }
     kwargs = {"workspace": "https://example.com", "token": "t"}
     kwargs["available_models"] = ["system.ai.claude-sonnet-5"]
-    assert v2.route_claude_subagent(payload, hook_output=True, **kwargs) is None
-    assert calls == []
-    # The mod path still routes the same spawn.
     assert v2.route_claude_subagent(payload, **kwargs)["model"] == "system.ai.claude-sonnet-5"
+    assert v2.route_claude_subagent(payload, hook_output=True, **kwargs) is None
+    assert len(calls) == 1
 
 
 def test_managed_family_target_overrides_private_root_in_price_refresh(tmp_path, monkeypatch):

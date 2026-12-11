@@ -47,11 +47,12 @@ async function reviewableSpawn($: any): Promise<boolean> {
     return false
   }
 }
-const routedBrief = (brief: unknown, original: unknown): string | undefined =>
-  typeof brief === 'string' && brief && brief.length <= MAX_BRIEF_CHARS
-    && typeof original === 'string' && original.trim() !== ''
-    && brief.includes(original.trim())
-    ? brief : undefined
+const routedBrief = (brief: unknown, original: unknown): string | undefined => {
+  if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
+      || typeof original !== 'string' || !original.trim()) return undefined
+  const suffix = `\n\nParent note: ${original.trim()}`
+  return brief.endsWith(suffix) && brief.slice(0, -suffix.length).trim() ? brief : undefined
+}
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
 export const safeText = (value: unknown, limit: number): string | undefined => {

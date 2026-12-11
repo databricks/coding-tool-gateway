@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import itertools
 import json
+import logging
 import os
 import re
 import shlex
@@ -148,6 +149,14 @@ SELECTIVE_DECLINE_REASON = (
 UNPRICED_REVIEW_REASON = (
     "Smart Router prices are unavailable for this reviewer comparison, so handle this task "
     "yourself: do the whole task directly here and do not delegate it again."
+)
+REVIEW_ROUTER_TIMEOUT_REASON = (
+    "Smart Router timed out before selecting a reviewer; the fallback would use this session's "
+    "root model. Review the task in this session."
+)
+REVIEW_ROUTER_FAILURE_REASON = (
+    "Smart Router could not select a reviewer; the fallback would use this session's root model. "
+    "Review the task in this session."
 )
 
 
@@ -862,6 +871,12 @@ def _claude_resume_note(payload: Mapping[str, Any]) -> str:
     return f"Resume epoch: {hashlib.sha256(epoch).hexdigest()[:12]}.\n"
 
 
+def _log_state_failure(operation: str, error: Exception) -> None:
+    logging.getLogger(__name__).warning(
+        "Smart Router orchestrator %s failed (%s)", operation, type(error).__name__
+    )
+
+
 def _session_file(payload: dict, kind: str) -> Path | None:
     session = payload.get("session_id")
     if not isinstance(session, str) or not session:
@@ -880,7 +895,36 @@ def _delegation_marker(payload: dict) -> Path | None:
     return _session_file(payload, "delegated")
 
 
+def _mod_route_marker(payload: dict) -> Path | None:
+    tool_id = payload.get("tool_use_id")
+    if not isinstance(tool_id, str) or not tool_id:
+        return None
+    digest = hashlib.sha256(tool_id.encode("utf-8")).hexdigest()[:32]
+    return _session_file(payload, f"mod-route-{digest}")
+
+
+def note_mod_route(payload: dict) -> None:
+    marker = _mod_route_marker(payload)
+    if marker is not None:
+        try:
+            marker.touch(mode=0o600, exist_ok=True)
+        except OSError as error:
+            _log_state_failure("mod marker write", error)
+
+
+def mod_route_recorded(payload: dict) -> bool:
+    marker = _mod_route_marker(payload)
+    return marker is not None and marker.is_file()
+
+
 _ASSIGNMENT_FIELDS = ("prompt", "description", "message")
+
+
+def _remove_state_file(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        _log_state_failure("state cleanup", error)
 
 
 def _write_private_text(path: Path, text: str) -> None:
@@ -894,8 +938,7 @@ def _write_private_text(path: Path, text: str) -> None:
         replace_file(str(temporary), path)
     finally:
         if temporary is not None:
-            with suppress(OSError):
-                temporary.unlink(missing_ok=True)
+            _remove_state_file(temporary)
 
 
 def _remember_user_task(payload: dict, *, agent: str) -> None:
@@ -908,19 +951,18 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
         return
     prompt = payload.get("prompt")
     if not _orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
-        with suppress(OSError):
-            path.unlink(missing_ok=True)
+        _remove_state_file(path)
         return
     if synthetic_prompt(payload):
         return
     for kind in ("delegated", "pick"):
         previous = _session_file(payload, kind)
         if previous is not None:
-            with suppress(OSError):
-                previous.unlink(missing_ok=True)
+            _remove_state_file(previous)
     try:
         _write_private_text(path, prompt)
-    except OSError:
+    except OSError as error:
+        _log_state_failure("task write", error)
         return
 
 
@@ -950,8 +992,10 @@ def note_spawn(payload: object, *, agent: str) -> None:
     ):
         marker = _delegation_marker(payload)
         if marker is not None:
-            with suppress(OSError, RuntimeError):
+            try:
                 atomic_write_json(marker, {"delegate": True}, create_parent=False)
+            except (OSError, RuntimeError) as error:
+                _log_state_failure("delegation marker write", error)
     tool_use_id = payload.get("tool_use_id")
     path = _session_file(payload, "spawned-tool-uses")
     if not isinstance(tool_use_id, str) or not tool_use_id or path is None:
@@ -959,7 +1003,8 @@ def note_spawn(payload: object, *, agent: str) -> None:
     try:
         with path.open("a", encoding="utf-8") as handle:
             handle.write(tool_use_id + "\n")
-    except OSError:
+    except OSError as error:
+        _log_state_failure("spawn tracking write", error)
         return
 
 
@@ -1000,7 +1045,13 @@ def _orchestrating(agent: str) -> bool:
     try:
         controls.session_env_path()
         environment = controls.effective_environment(agent=agent, strict=True)
-    except (OSError, RuntimeError, UnicodeError, ValueError):
+    except RuntimeError as error:
+        logging.getLogger(__name__).debug(
+            "Smart Router session controls unavailable (%s)", type(error).__name__
+        )
+        return False
+    except (OSError, UnicodeError, ValueError) as error:
+        _log_state_failure("session controls read", error)
         return False
     return environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) == "1"
 
@@ -1010,11 +1061,14 @@ def _delegating_turn(payload: dict, agent: str) -> bool:
     if not _orchestrating(agent) or (agent == AGENT_CLAUDE and caller_agents_active(payload)):
         return False
     marker = _delegation_marker(payload)
+    if marker is None:
+        return False
     try:
-        state = (
-            json.loads(marker.read_text(encoding="utf-8")) if marker and marker.is_file() else {}
-        )
-    except (OSError, UnicodeError, ValueError):
+        state = json.loads(marker.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeError, ValueError) as error:
+        _log_state_failure("delegation marker read", error)
         return False
     return isinstance(state, dict) and state.get("delegate") is True
 
@@ -1025,7 +1079,10 @@ def owner_task_digest(payload: dict) -> str | None:
         return None
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        _log_state_failure("task identity read", error)
         return None
 
 
@@ -1047,7 +1104,7 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
     if not _delegating_turn(payload, agent):
         return None
     path = _session_file(payload, "pick")
-    if path is None or not path.is_file():
+    if path is None:
         return None
     try:
         pick = json.loads(path.read_text(encoding="utf-8"))
@@ -1086,8 +1143,10 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
                 return None
             parsed_options.append((name, hint))
         route_options = tuple(parsed_options)
-    except (OSError, UnicodeError, ValueError, TypeError):
-        # A malformed pick still routes: the spawn falls back to its own routing.
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError, ValueError, TypeError) as error:
+        _log_state_failure("owner pin read", error)
         return None
     return routing.RoutingDecision(
         model=model, rationale=str(pick.get("rationale") or ""), route_options=route_options
@@ -1129,12 +1188,12 @@ def record_owner_pick(
         except FileExistsError:
             return pinned_pick(payload, agent=agent)
         return decision
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, TypeError, ValueError) as error:
+        _log_state_failure("owner pin write", error)
         return None
     finally:
         if temporary is not None:
-            with suppress(OSError):
-                temporary.unlink(missing_ok=True)
+            _remove_state_file(temporary)
 
 
 def _latest_full_claude_request(payload: dict) -> str | None:
@@ -1152,7 +1211,10 @@ def _latest_full_claude_request(payload: dict) -> str | None:
             end = handle.tell()
             handle.seek(max(0, end - claude_routing.TRANSCRIPT_TAIL_BYTES))
             tail = handle.read().decode("utf-8", errors="replace")
-    except OSError:
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        _log_state_failure("transcript read", error)
         return None
     for line in reversed(tail.splitlines()):
         text = claude_routing._user_message_text(line)
@@ -1190,10 +1252,11 @@ def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
         return payload
     if _is_explorer_spawn(payload):
         return payload
+    fields = ("prompt",) if agent == AGENT_CLAUDE else _ASSIGNMENT_FIELDS
     field = next(
         (
             name
-            for name in _ASSIGNMENT_FIELDS
+            for name in fields
             if isinstance(tool_input.get(name), str) and tool_input[name].strip()
         ),
         None,
@@ -1203,7 +1266,10 @@ def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
         return payload
     try:
         task = path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeError):
+    except FileNotFoundError:
+        return payload
+    except (OSError, UnicodeError) as error:
+        _log_state_failure("task read", error)
         return payload
     note = tool_input[field].strip()
     if not task or task in note:
@@ -1273,7 +1339,8 @@ def _record_explorer_filter(payload: dict, offered: list[str], fallback: bool) -
                 )
                 + "\n"
             )
-    except (OSError, RuntimeError, TypeError, ValueError):
+    except (OSError, RuntimeError, TypeError, ValueError) as error:
+        _log_state_failure("explorer filter log", error)
         return
 
 
@@ -1415,36 +1482,47 @@ def _session_root_model(payload: dict, agent: str) -> str:
 
         return resolve_picker_model_id(selected.strip(), dict(os.environ))
     path = _session_file(payload, "root-model")
-    if path is not None and path.is_file():
+    if path is not None:
         try:
             model = path.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeError):
+        except FileNotFoundError:
+            model = ""
+        except (OSError, UnicodeError) as error:
+            _log_state_failure("root record read", error)
             model = ""
         if model:
             return model
     try:
         source = effective_environment(None, agent=agent)
-    except (OSError, RuntimeError, UnicodeError, ValueError):
+    except (OSError, RuntimeError, UnicodeError, ValueError) as error:
+        _log_state_failure("root environment read", error)
         return ""
     return source.get(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "").strip()
 
 
-def _orchestrator_context(payload: dict, agent: str) -> tuple[str, dict]:
-    """(the session's root model, its live prices) the delegation gates compare against.
+def _price_cache_path(payload: dict, agent: str) -> Path | None:
+    from ucode.smart_routing import pricing
 
-    The mod's current selection wins, followed by its switch record and the launch model.
-    A missing cache leaves successfully routed reviewers on their selected model; an
-    incomplete comparison against an available cache is unpriced.
-    """
+    try:
+        source = effective_environment(None, agent=agent)
+        configured = source.get(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, "").strip()
+        if configured:
+            return Path(configured)
+        workspace = payload.get("_orchestrator_workspace")
+        if isinstance(workspace, str) and workspace.strip():
+            return pricing.price_cache_path(session_env_path().parent, workspace)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return None
+    return None
+
+
+def _orchestrator_context(payload: dict, agent: str) -> tuple[str, dict]:
+    """The live root model and available prices for this session."""
     from ucode.smart_routing import pricing
 
     root = _session_root_model(payload, agent)
-    try:
-        source = effective_environment(None, agent=agent)
-    except (OSError, RuntimeError, UnicodeError, ValueError):
-        return root, {}
-    cache = source.get(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, "").strip()
-    prices = pricing.read_price_cache(Path(cache)) if cache else {}
+    cache = _price_cache_path(payload, agent)
+    prices = pricing.read_price_cache(cache) if cache is not None else {}
     return root, {key: _quantized_price(price) for key, price in (prices or {}).items()}
 
 
@@ -1484,6 +1562,8 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     if not _delegating_turn(payload, agent):
         return None
     root, prices = _orchestrator_context(payload, agent)
+    if not root:
+        return None
     if agent == AGENT_CLAUDE:
         from ucode.agents.claude import resolve_picker_model_id
 
@@ -1491,13 +1571,8 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None else None
     if child is None or root_cost is None:
-        if not prices:
-            try:
-                source = effective_environment(None, agent=agent)
-            except (OSError, RuntimeError, UnicodeError, ValueError):
-                return UNPRICED_REVIEW_REASON
-            if source.get(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, "").strip():
-                return None
+        if not prices and _price_cache_path(payload, agent) is not None:
+            return None
         return UNPRICED_REVIEW_REASON
     if child < root_cost:
         return None
@@ -1652,7 +1727,8 @@ def main() -> None:
         return
     try:
         output = hook_output(payload, agent=args.agent)
-    except Exception:  # noqa: BLE001 - a broken hook must never block the agent
+    except Exception as error:  # noqa: BLE001 - a broken hook must never block the agent
+        _log_state_failure("hook", error)
         return
     if output is not None:
         print(json.dumps(output))

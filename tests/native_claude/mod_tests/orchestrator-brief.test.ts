@@ -339,3 +339,24 @@ test('unresolved Auto aliases are never used as serving roots', () => {
   expect(servingRootModel('ug-auto-unknown')).toBe(null);
   expect(servingRootModel('real', auto)).toBe('real');
 });
+
+test('a brief must end with the complete delimited parent assignment', async () => {
+  const handlers: Record<string, any> = {};
+  const capture = ((event: string, ...args: any[]) => {
+    if (event === 'tool.call') handlers[event] = args.at(-1);
+  }) as any;
+  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
+  const engine = {
+    session: { id: async () => 'session-1', model: async () => 'root' },
+    env: { get: async () => undefined },
+    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'sonnet', rationale: '', prompt: 'please fix it elsewhere\n\nParent note: unrelated',
+    }) }) },
+    clock: { now: () => 0, every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  let forwarded: any;
+  await handlers['tool.call'](engine, { tool:'Agent', tool_use_id:'boundary', prompt:'fix it', subagent_type:'worker' },
+    async (event: any) => { forwarded = event; return { result: 'ok' }; });
+  expect(forwarded.prompt).toBe('fix it');
+});
