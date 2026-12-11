@@ -1239,6 +1239,7 @@ def finish_async_route(
     agent: str,
     nonce: str,
     route_options=(),
+    reasoning_effort: str | None = None,
 ) -> None:
     """Apply the decision (as the synchronous route would) and record its context.
 
@@ -1254,7 +1255,12 @@ def finish_async_route(
         if route_lost(payload) or state is None or state.get("nonce") != nonce:
             return
         output = prompt_route_output(
-            payload, model, rationale, agent=agent, route_options=route_options
+            payload,
+            model,
+            rationale,
+            agent=agent,
+            route_options=route_options,
+            reasoning_effort=reasoning_effort,
         )
         context = ((output or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
         _write_session_pending(path, payload, {"nonce": nonce, "done": True, "context": context})
@@ -1414,7 +1420,13 @@ def _record_codex_prompt_root(payload: dict, agent: str) -> None:
 # the decision synchronously here, and returns any turn instruction as this event's
 # additionalContext; the spawn route hook reads the pinned pick instead of re-routing.
 def prompt_route_output(
-    payload: dict, model: str | None, rationale: str, *, agent: str, route_options=()
+    payload: dict,
+    model: str | None,
+    rationale: str,
+    *,
+    agent: str,
+    route_options=(),
+    reasoning_effort: str | None = None,
 ):
     """Act on this prompt's routing decision for the turn it answers.
 
@@ -1496,7 +1508,14 @@ def prompt_route_output(
     try:
         path.write_text(
             json.dumps(
-                {"model": model, "rationale": rationale, "route_options": list(route_options)}
+                {
+                    "model": model,
+                    "rationale": rationale,
+                    "route_options": list(route_options),
+                    "reasoning_effort": reasoning_effort
+                    if isinstance(reasoning_effort, str) and reasoning_effort
+                    else None,
+                }
             ),
             encoding="utf-8",
         )
@@ -1839,8 +1858,12 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
     except (OSError, UnicodeError, ValueError, TypeError):
         # A malformed pick still routes: the spawn falls back to its own routing.
         return None
+    effort = pick.get("reasoning_effort")
     return routing.RoutingDecision(
-        model=model, rationale=str(pick.get("rationale") or ""), route_options=route_options
+        model=model,
+        rationale=str(pick.get("rationale") or ""),
+        route_options=route_options,
+        reasoning_effort=effort if isinstance(effort, str) and effort else None,
     )
 
 
@@ -2327,6 +2350,13 @@ def record_codex_first_prompt_decision(
 _FIRST_PROMPT_DECISION_EXTERNAL = "orchestrator-first-prompt-decision-external"
 
 
+def _legacy_first_prompt_decision_path() -> Path | None:
+    """The unscoped handoff slot a routing-file client predating the contract uses."""
+    with suppress(RuntimeError):
+        return session_env_path().parent / _FIRST_PROMPT_DECISION_EXTERNAL
+    return None
+
+
 def _external_first_prompt_decision_path(payload: dict) -> Path | None:
     """The conversation-scoped handoff slot this payload's session reads."""
     session = payload.get("session_id")
@@ -2349,17 +2379,21 @@ def record_external_first_prompt_decision(
     The app-server client's helper is the launch's first-prompt router for one
     conversation, so its selection — including a failed one — is that conversation's
     handoff: the prompt hook reuses it instead of selecting the same prompt a second
-    time. A helper without a conversation identity cannot be scoped, so it publishes
-    nothing rather than hand one conversation another's decision.
+    time. A helper without a conversation identity — a routing-file client predating the
+    versioned contract — keeps one routing owner through the legacy single handoff.
     """
-    if not _orchestrating(AGENT_CODEX) or not isinstance(conversation, str) or not conversation:
+    if not _orchestrating(AGENT_CODEX):
         return
-    with suppress(RuntimeError):
-        path = session_env_path().parent / (
-            _FIRST_PROMPT_DECISION_EXTERNAL
-            + "-"
-            + hashlib.sha256(conversation.encode("utf-8")).hexdigest()[:16]
-        )
+    if isinstance(conversation, str) and conversation:
+        with suppress(RuntimeError):
+            path = session_env_path().parent / (
+                _FIRST_PROMPT_DECISION_EXTERNAL
+                + "-"
+                + hashlib.sha256(conversation.encode("utf-8")).hexdigest()[:16]
+            )
+    else:
+        with suppress(RuntimeError):
+            path = session_env_path().parent / _FIRST_PROMPT_DECISION_EXTERNAL
     state = {
         "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "model": decision.model if decision else None,
@@ -2398,18 +2432,23 @@ def take_codex_first_prompt_decision(payload: dict) -> dict | None:
                 session_scoped.unlink()
                 if _first_prompt_decision_matches(state, prompt):
                     return state
-    external = _external_first_prompt_decision_path(payload)
-    if external is None:
-        return None
-    with suppress(OSError, RuntimeError, UnicodeError, ValueError), _route_lock(external):
-        try:
-            state = json.loads(external.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        # Another conversation's or another prompt's handoff stays where it is.
-        if _first_prompt_decision_matches(state, prompt):
-            external.unlink()
-            return state
+    for external in (
+        _external_first_prompt_decision_path(payload),
+        # The legacy single handoff predates the versioned contract: a client that
+        # supplies no conversation keeps one routing owner through it.
+        _legacy_first_prompt_decision_path(),
+    ):
+        if external is None:
+            continue
+        with suppress(OSError, RuntimeError, UnicodeError, ValueError), _route_lock(external):
+            try:
+                state = json.loads(external.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
+            # Another conversation's or another prompt's handoff stays where it is.
+            if _first_prompt_decision_matches(state, prompt):
+                external.unlink()
+                return state
     return None
 
 

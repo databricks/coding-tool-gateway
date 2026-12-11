@@ -820,7 +820,10 @@ class TestLaunchCodex:
         routing = json.loads(routing_file.read_text())
         if os.name != "nt":
             assert routing_file.stat().st_mode & 0o777 == 0o600
-        assert routing["version"] == 1
+        assert routing["version"] == codex_first_prompt_util.ROUTING_FILE_VERSION == 2
+        # The versioned client contract names the conversation identity a capable
+        # client sets before running the command.
+        assert routing["conversationEnv"] == codex_first_prompt_util.CONVERSATION_ENV_VAR
         assert routing["command"] == [
             sys.executable,
             "-P",

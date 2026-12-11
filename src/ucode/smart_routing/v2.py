@@ -857,6 +857,7 @@ def request_claude_routing_decision(
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
     accept_subagent_effort: bool = False,
+    timeout: float = CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
     route_options = _claude_route_options(model_ids)
     if not route_options:
@@ -878,7 +879,7 @@ def request_claude_routing_decision(
         **({"accept_reasoning_effort": True} if effort_enabled else {}),
         router_name=routing.configured_router_name(),
         provider=provider,
-        timeout=CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
+        timeout=timeout,
         attribution_headers=attribution_headers,
         policy_version=policy_version,
         latest_user_instruction=latest_user_instruction,

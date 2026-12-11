@@ -3909,20 +3909,26 @@ def _orchestrator_prompt_route(
         decision.rationale if decision else "",
         agent=agent,
         route_options=decision.route_options if decision else (),
+        reasoning_effort=decision.reasoning_effort if decision else None,
     )
     if output is not None:
         sys.stdout.write(json.dumps(output))
 
 
 def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provider):
-    """The router's pick for this prompt, or None when no pick can be made."""
+    """The router's pick for this prompt, or None when no pick can be made.
+
+    Authentication and routing share one absolute deadline: the request gets only the
+    budget the refresh left, and a deadline the refresh already exhausted emits the
+    turn's native outcome without a request at all.
+    """
     prompt = payload.get("prompt")
-    token = (
-        _router_hook_token(host, profile, use_pat, time.monotonic() + PROMPT_HOOK_TIMEOUT_S - 2.0)
-        if host
-        else None
-    )
+    deadline = time.monotonic() + PROMPT_HOOK_TIMEOUT_S - 2.0
+    token = _router_hook_token(host, profile, use_pat, deadline) if host else None
     if not (host and token and isinstance(prompt, str) and prompt.strip()):
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
         return None
     from ucode.smart_routing import routing
 
@@ -3938,6 +3944,7 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
             provider,
             policy_version=policy_version,
             latest_user_instruction=latest_user_instruction,
+            timeout=min(smart_routing_v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S, remaining),
         )
         return decision
     from ucode.smart_routing.codex_routing import request_routing_decision
@@ -3950,6 +3957,7 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
         **({"provider": provider} if provider else {}),
         policy_version=policy_version,
         latest_user_instruction=latest_user_instruction,
+        timeout=remaining,
     )
     return decision
 
@@ -3981,6 +3989,7 @@ def _async_prompt_route_body(payload, agent, host, profile, use_pat, models, pro
         agent=agent,
         nonce=nonce,
         route_options=decision.route_options if decision else (),
+        reasoning_effort=decision.reasoning_effort if decision else None,
     )
 
 

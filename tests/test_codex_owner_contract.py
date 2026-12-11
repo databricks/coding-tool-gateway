@@ -2323,9 +2323,13 @@ def test_external_handoffs_are_scoped_to_their_conversation(monkeypatch):
     assert mismatched is None
     matched = orchestrator.take_codex_first_prompt_decision({**own, "prompt": "Second task"})
     assert matched is not None and matched["model"] == "system.ai.glm-5-3-flash"
-    # A helper without a conversation identity cannot be scoped, so it publishes nothing.
+    # A helper without a conversation identity keeps one routing owner: the legacy
+    # single handoff, which a matching prompt consumes wherever it runs.
     orchestrator.record_external_first_prompt_decision("Fix it", decision, conversation=None)
-    assert orchestrator.take_codex_first_prompt_decision({**own, "prompt": "Fix it"}) is None
+    legacy = orchestrator.take_codex_first_prompt_decision(
+        {**own, "session_id": "thread-c", "prompt": "Fix it"}
+    )
+    assert legacy is not None and legacy["model"] == "system.ai.glm-5-3-flash"
 
 
 def test_an_enabled_codex_launch_registers_prompt_hooks_despite_disabled_inherited_controls(
@@ -2455,3 +2459,95 @@ def test_the_explorer_root_fallback_needs_no_credentials(monkeypatch):
     assert refresh.call_count == 0
     assert route.call_count == 1
     assert route.call_args.kwargs["token"] == ""
+
+
+# --- Reviewer follow-ups (round 3): one shared prompt deadline, routed effort in
+# --- the pin, and compatibility with identity-less routing-file clients.
+
+
+def test_slow_authentication_leaves_the_request_only_the_leftover_budget(monkeypatch):
+    """Authentication and routing share one absolute deadline."""
+    import time
+
+    from ucode import cli
+    from ucode.smart_routing import codex_routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def slow_successful_auth(*args, **kwargs):
+        clock[0] += 32.5  # succeeds just inside the hook deadline
+        return "t"
+
+    monkeypatch.setattr(cli, "_router_hook_token", slow_successful_auth)
+    seen = {}
+
+    def slow_routing(workspace, token, task, models, **kwargs):
+        seen.update(kwargs)
+        clock[0] += 16.0  # the request would run past the hook's own timeout
+        return None, None
+
+    monkeypatch.setattr(codex_routing, "request_routing_decision", slow_routing)
+    decision = cli._prompt_route_decision(
+        {"prompt": "fix it"}, AGENT_CODEX, "https://w", None, False, ["m"], None
+    )
+    assert decision is None
+    assert seen["timeout"] == pytest.approx(0.5)  # only the leftover budget
+
+
+def test_an_exhausted_deadline_emits_no_routing_request(monkeypatch):
+    """A deadline the authentication consumed leaves the turn its native outcome."""
+    import time
+
+    from ucode import cli
+    from ucode.smart_routing import codex_routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def exhaustive_auth(*args, **kwargs):
+        clock[0] += 33.5  # the refresh used the whole deadline
+        return "t"
+
+    monkeypatch.setattr(cli, "_router_hook_token", exhaustive_auth)
+
+    def no_request(*args, **kwargs):
+        raise AssertionError("the deadline was already exhausted")
+
+    monkeypatch.setattr(codex_routing, "request_routing_decision", no_request)
+    assert (
+        cli._prompt_route_decision(
+            {"prompt": "fix it"}, AGENT_CODEX, "https://w", None, False, ["m"], None
+        )
+        is None
+    )
+
+
+def test_a_prompt_decision_effort_reaches_the_pinned_owner_spawn(monkeypatch):
+    """The routed effort rides the pin, and an explicit spawn effort still wins."""
+    from ucode.smart_routing import codex_routing
+
+    _async_session(monkeypatch)
+    prompt = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."}
+    delegated = orchestrator.prompt_route_output(
+        prompt, "system.ai.glm-5-3-flash", "cheap", agent=AGENT_CODEX, reasoning_effort="high"
+    )
+    assert delegated is not None
+    owner = {
+        "session_id": CODEX_ROOT_PROMPT_PAYLOAD["session_id"],
+        "tool_name": "collaboration.spawn_agent",
+        "tool_use_id": "spawn-owner",
+        "tool_input": {"task_name": "worker", "message": "Do the task."},
+    }
+    routed = codex_routing.route_pre_tool_use(
+        owner, workspace="https://w", token="", available_models=["system.ai.glm-5-3-flash"]
+    )
+    assert routed["hookSpecificOutput"]["updatedInput"]["reasoning_effort"] == "high"
+    # A spawn that already carries an explicit effort keeps it.
+    explicit = {**owner, "tool_input": {**owner["tool_input"], "reasoning_effort": "low"}}
+    explicit_routed = codex_routing.route_pre_tool_use(
+        explicit, workspace="https://w", token="", available_models=["system.ai.glm-5-3-flash"]
+    )
+    assert explicit_routed["hookSpecificOutput"]["updatedInput"]["reasoning_effort"] == "low"
