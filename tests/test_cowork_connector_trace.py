@@ -6,7 +6,6 @@ from pathlib import Path
 
 from ucode.mcp_proxy_daemon import _log_diagnostic
 
-
 DIAGNOSTICS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos/diagnostics.py"
 capture_connector_trace = runpy.run_path(str(DIAGNOSTICS))["capture_connector_trace"]
 
