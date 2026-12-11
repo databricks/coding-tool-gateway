@@ -1969,76 +1969,29 @@ Codex version tests cover one longer probe after an inconclusive cached result. 
 versions can pass that probe; old, unparseable, or repeatedly timed-out versions still fail
 the smart-routing gate. Plain launches retain their existing version rules.
 
-`test_smart_router.py` exercises the installed skill commands and session controls.
-Codex uses `ug_smart_router`, a session-bound native tool; older sessions without the
-tool use the CLI toggle. Disabling routing sets every registered flag to `0`.
-Read/write failures leave the saved controls unchanged.
-CLI cases retain the existing reason requirement, Omni exemption and prompt-skip
-behavior without collecting observations.
+`test_smart_router.py` covers session controls and the unchanged CLI reason,
+Omni and prompt-skip rules. `test_smart_router_feedback.py` covers native command
+authorization, session binding, pre-switch context, prepare/commit correlation,
+duplicate off commands, failed or concurrent control writes, and collection
+opt-outs. Explicit native off requires no reason; manual model selection retains
+its form and delivery handling.
 
-`test_smart_router_feedback.py` checks native root identity, exact command
-permission, original routing context and the hidden Isaac observation handoff.
-A native explicit off needs no reason or form. It queues pre-switch context, changes the
-controls and confirms the same feedback ID after success. A failed switch never
-confirms; missing Isaac, queue failures and upload failures cannot prevent off.
-Repeated off calls collect nothing. Re-enabling then switching off creates a new
-ID even when file timestamps and inode numbers repeat. Both handoffs retain the
-same native session/run and routing snapshot.
+`test_codex_metadata.py` covers the interposer's forwarding and ownership checks,
+interrupts, manual-picker cancellation and stale replies, and overlapping manual
+deliveries. Caller-owned tools remain untouched. These are component checks with
+controlled transcript inspection and upload boundaries.
 
-`ISAAC_SMART_ROUTER_FEEDBACK` controls evidence collection. The prompt-only
-`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` exemption does not suppress
-automatic observations from explicit off commands. The model picker retains its
-manual-feedback path. Isaac applies the sampling audience and capture limits.
-An Omni `--feedback-collected` marker skips an additional automatic report when
-its existing UI already submitted manual feedback. The Codex CLI still requires
-that marker in Omni to keep its model menu synchronized; plain off leaves routing
-on and directs the user to the menu. Other native off commands do not require it.
-Changing Omni's UI is a separate change.
+`native_claude/mod_tests/register.test.ts` covers native off without a form,
+pending or failed collection, saved routing controls, resumed sessions, and
+preserved manual feedback. The native and Python handoffs share
+`fixtures/routing_off_observation.json`. `native_claude/test_mod.py` runs the pinned
+Claude binary with the real, unchanged Python CLI in direct and Omni launch modes,
+with and without a launch prompt exemption. Off must update persisted/live routing
+without changing the parent session's feedback settings.
 
-Caller-owned same-name tools and unrelated calls/replies continue to pass through.
-Codex permits off only for a correlated native turn that explicitly selected the
-Smart Router skill and contained the exact off command. A command is consumed
-once; quoted text, model-provided reasons, child threads and unrelated turns do
-not authorize it. Native concurrent-off coverage rejects confirmation when another
-control write wins. `test_codex_metadata.py` checks the real interposer's forwarding,
-control state, interrupt handling and preserved manual model-selection form.
-Selector transport checks exercise the real manual model-picker flow with
-controlled transcript inspection and upload. Cancel, interrupts, disconnects,
-invalid replies and stale replies preserve the original model and routing state;
-an inference turn completing does not dismiss the picker. These are component checks.
-Manual model-selection delivery tests hold uploads and UI notifications pending:
-the model switch finishes independently, each report retains its own completion,
-and failures surface as unconfirmed delivery without another model or shell call.
-
-`mod_tests/register.test.ts` runs the Claude command through native event handlers.
-It checks that off queues the observation before changing controls, confirms only
-success, opens no feedback pane and still completes when dispatch fails. Manual
-`/isaac-feedback` and `/model` forms remain covered separately.
-Confirmation belongs to the successful control operation, independently of its
-reply text. A failed off after a successful off/on cycle cannot reuse that success.
-Delayed-collector cases require off to finish and dispatch the commit while
-preparation remains pending or fails, with the same feedback ID and pre-switch
-routing context. The native and Python payloads share a JSON contract fixture.
-Saved-control cases model a CLI toggle with stale parent-process flags: saved OFF
-suppresses both handoffs, while saved ON still captures the pre-switch context.
-Manual and automatic feedback reject nonbinary saved flags, retaining the controls
-path for Isaac's verification; valid binary values and string policy versions are frozen.
-Resumed-session coverage requires both handoffs before off returns, even when
-target inspection would stall. Isaac selects the prior task from its captured
-transcript; an unobserved prompt leaves correlation metadata null. A later prompt
-cannot change the dispatched observation. Control-write failures retain the CLI's
-actionable error and send no commit.
-`native_claude/test_mod.py` runs the module in the pinned native Claude binary.
-Its native off journey executes the unchanged Python CLI with and without a
-launch prompt exemption, then checks persisted/live routing and unchanged session
-feedback settings. The native control subprocess supplies the prompt-only exemption;
-collection and model-picker policy do not change.
-Claude 2.1.290 validation also guards against passing the engine object across
-module imports. Codex handoffs leave task lookup to Isaac rather than
-using the off-command turn as the task. Manual target inspection rejects a
-different native session.
-These checks make no model calls; the receiving-side fixture suite lives with
-Isaac's feedback pipeline.
+These checks make no model calls and do not establish live delivery or deployed
+analysis. Receiving-side fixture coverage belongs to Isaac's feedback pipeline;
+live acceptance requires checking the report's trace and context after delivery.
 
 `test_integration_evidence.py` checks that the Codex approval driver accepts only the
 exact local command. Other commands or environments are rejected, and an incomplete

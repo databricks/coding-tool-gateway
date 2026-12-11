@@ -905,51 +905,15 @@ TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
 See the [Smart Router feedback coverage](../README.md) for bypass behavior and component-test limits.
 
-Explicit `/smart-router off` has component coverage in
-`../test_smart_router_feedback.py`, `../test_codex_metadata.py` and the native
-Claude module tests. These check root identity, correlated command authorization,
-pre-switch context, one feedback ID across prepare/commit, failed switches,
-permissions and collection failures without a form or upload wait. Manual
-model-selection feedback retains its existing form and delivery handling.
-Component selector checks cover Cancel, interrupts, disconnects, invalid and stale
-replies, and an inference turn completing while the manual picker remains open.
-The Omni Codex CLI retains its menu-state guard, including when feedback is
-disabled; a marked menu action and a repeated off still succeed. These are
-component checks, not an Omni UI synchronization test.
-The CLI cases in `../test_smart_router.py` retain the original reason validation
-and exemptions without invoking a collector. A native component journey in
-`../native_claude/test_mod.py` runs the unchanged Python CLI with and without the
-launch prompt exemption. It requires persisted/live routing to turn off while
-the parent session's feedback settings remain unchanged; it makes no model calls.
-Native off confirms collection from successful controls, not reply wording;
-component coverage rejects a failed off borrowing a prior off/on cycle's success.
-Native Claude component cases hold preparation pending while off completes, then
-require the background commit to retain the same feedback ID and routing snapshot
-while preparation remains pending or fails. They do not establish live Isaac delivery.
-Saved-control component cases require native off to honor an earlier CLI toggle
-despite stale parent-process flags, avoiding duplicate capture after off and
-preserving capture after re-enable. The controls-file reads use fixture data.
-Manual and automatic feedback cases retain invalid binary controls for Isaac's
-verification, while freezing valid flags and string policy versions in the handoff.
-Resumed-session component coverage requires both handoffs before off returns,
-without waiting for target inspection; Isaac selects the prior task from its
-captured transcript. Control failures retain their actionable CLI error. Native
-Codex cases cover a failed write and a concurrent off suppressing confirmation.
-These are component checks, not a live resumed Isaac session.
-Prompt-skip cases retain automatic capture when evidence collection is enabled
-and continue to suppress capture when evidence collection is disabled.
+Native routing-off component tests cover session/command binding,
+prepare/commit correlation, saved controls, duplicate events, collection failures,
+and preserved manual-picker behavior. The native Claude/real CLI cases also check
+the subprocess-only prompt exemption in direct and Omni launches.
 
-Manual model-picker component tests retain successful, unconfirmed and failed
-delivery coverage. Pending uploads and slow native notifications leave model
-switches usable and preserve both reports without starting model or shell work.
-These checks do not establish live upload delivery.
-
-Live acceptance of the automatic observation still requires an approved session
-running the matching UG and Isaac changes. Trigger off, open its feedback ID on
-the receiving side and verify the native trace, expected context, empty manual
-text and analysis eligibility. Component tests and synthetic signed-upload
-fixtures do not establish this live result. No rollout change is part of these
-checks.
+Live acceptance requires an approved session running the matching UG and Isaac
+changes. Trigger off, open its feedback ID on the receiving side, and verify the
+native trace, surrounding context, empty manual text and analysis eligibility.
+Component tests and synthetic signed-upload fixtures do not establish this result.
 
 The live skill-toggle and metadata journeys require completed native results,
 actual controls, and completed root answers; shell approval dialogs fail the journey.

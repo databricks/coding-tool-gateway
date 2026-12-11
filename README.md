@@ -820,33 +820,19 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` don't turn routing off. Without it, UG recognizes the launch only when
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
-Claude's native `/smart-router off` and Codex's native `$smart-router off` require
-no feedback text and do not wait for an upload. Set `ISAAC_SMART_ROUTER_FEEDBACK` to `1`,
-`true`, `yes`, or `on` (case-insensitive, ignoring surrounding whitespace) to enable
-the background handoff. Isaac still requires its existing sampling audience, evidence
-permissions and launch opt-in. Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before
-launch to disable automatic collection. An Omni `--feedback-collected` handoff
-does not create a duplicate observation. Isaac selects the preceding task from
-the captured session, excluding routing commands.
+Claude's native `/smart-router off` and Codex's native `$smart-router off` need
+no feedback text or upload wait. When `ISAAC_SMART_ROUTER_FEEDBACK` is enabled,
+they hand off session context to `isaac feedback --automatic-observation`, subject
+to Isaac's collection permissions, sampling audience and launch opt-in. Install
+a supporting Isaac release for collection; capture failures never prevent off.
+Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before launch to disable automatic capture.
 
-Before enabling the background handoff, install an Isaac version that supports
-`isaac feedback --automatic-observation`. Older Isaac versions still allow
-routing to turn off, but do not capture these observations. Capture is best
-effort: a client exit before handoff or a failed collector can leave no report.
-
-`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips the feedback prompt when
-leaving Auto through the model picker. The picker retains its manual-feedback
-path and emits no automatic observation. Older clients also used this flag to skip
-feedback on explicit off commands. Direct CLI toggles retain their existing reason
-validation and prompt exemption; they do not collect automatic observations.
-For automatic capture on native off, use
-`ISAAC_FEEDBACK_SAMPLING_DISABLED=1` to opt out of automatic capture; the prompt-skip
-flag alone does not disable that capture. The default for the prompt-skip flag is `0`:
-unset or any value other than exactly `1` keeps the model-picker feedback prompt.
-Manual `/isaac-feedback` remains available. This setting and
-`ISAAC_SMART_ROUTER_FEEDBACK` are independent of routing presets and session
-on/off flags. Omnigent's Codex CLI menu-state marker remains required so its
-model menu stays synchronized.
+The model picker and direct CLI retain their existing feedback rules.
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips their feedback requirement;
+unset or any other value preserves it. This flag does not disable native automatic
+capture or manual `/isaac-feedback`. Feedback settings remain independent of
+routing presets and on/off flags. Omnigent's Codex CLI still requires its
+menu-state marker; an already-collected marker prevents duplicate capture.
 
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next
