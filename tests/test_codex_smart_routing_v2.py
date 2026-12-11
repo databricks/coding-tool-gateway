@@ -892,7 +892,9 @@ class TestLaunchCodex:
         monkeypatch.setattr(v2, "custom_catalog_path", lambda: catalogs.get(catalog_source))
         session_env_path = tmp_path / "launch" / "env.json"
         session_env_path.parent.mkdir()
-        monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: session_env_path)
+        monkeypatch.setattr(
+            v2, "_prepare_smart_router_session", lambda _agent, **_kwargs: session_env_path
+        )
         monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
 
         warnings = []
@@ -962,20 +964,44 @@ class TestLaunchCodex:
             "warnings": warnings,
         }
 
+    def test_pruning_without_posix_user_ids_preserves_existing_sessions(
+        self, tmp_path, monkeypatch
+    ):
+        session = tmp_path / "ug-session-env-existing"
+        session.mkdir()
+        (session / ".codex-app-server.pid").write_text("424242")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env, "os", SimpleNamespace())
+
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert session.exists()
+
     def test_app_server_launch_prunes_only_dead_marked_sessions(
         self, tmp_path, monkeypatch, native_catalog
     ):
-        dead = tmp_path / "ug-session-env-dead"
-        live = tmp_path / "ug-session-env-live"
-        unmarked = tmp_path / "ug-session-env-unmarked"
-        for directory in (dead, live, unmarked):
+        owner_uid = tmp_path.stat().st_uid
+        root = tmp_path / f"ug-codex-app-server-{owner_uid}"
+        root.mkdir(mode=0o700)
+        dead = root / "ug-session-env-dead"
+        live = root / "ug-session-env-live"
+        unmarked = root / "ug-session-env-unmarked"
+        outside = tmp_path / "ug-session-env-outside"
+        for directory in (dead, live, unmarked, outside):
             directory.mkdir(mode=0o700)
             (directory / "orchestrator-task-example").write_text("private prompt")
         (dead / ".codex-app-server.pid").write_text("424242")
         (live / ".codex-app-server.pid").write_text("424243")
+        (outside / ".codex-app-server.pid").write_text("424242")
         monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
-        owner_uid = dead.stat().st_uid
         monkeypatch.setattr(session_env.os, "getuid", lambda: owner_uid, raising=False)
+        original_glob = Path.glob
+
+        def scoped_glob(directory, pattern):
+            assert directory != tmp_path, "must not scan the shared temp root"
+            return original_glob(directory, pattern)
+
+        monkeypatch.setattr(Path, "glob", scoped_glob)
 
         def check_process(pid, _signal):
             if pid == 424242:
@@ -996,6 +1022,7 @@ class TestLaunchCodex:
         assert not dead.exists()
         assert (live / "orchestrator-task-example").read_text() == "private prompt"
         assert (unmarked / "orchestrator-task-example").read_text() == "private prompt"
+        assert (outside / "orchestrator-task-example").read_text() == "private prompt"
         assert result["launch_owners"] == [str(os.getpid())]
 
     @pytest.mark.parametrize(
