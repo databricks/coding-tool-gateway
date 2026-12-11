@@ -6,7 +6,9 @@ import time
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
-GuestBootObserver = runpy.run_path(str(SCRIPTS / "guest_boot.py"))["GuestBootObserver"]
+GUEST_BOOT = runpy.run_path(str(SCRIPTS / "guest_boot.py"))
+GuestBootObserver = GUEST_BOOT["GuestBootObserver"]
+TIMELINE_LIMIT = GUEST_BOOT["TIMELINE_LIMIT"]
 
 
 def test_guest_boot_observer_retains_only_new_milestones_after_log_removal(tmp_path):
@@ -107,10 +109,17 @@ def test_guest_boot_timeline_is_bounded(tmp_path):
     log = tmp_path / "coworkd.log"
     output = tmp_path / "guest-boot.json"
     observer = GuestBootObserver(log, output, "inference-file")
-    log.write_bytes(b"[coworkd] starting coworkd\n" * 1000)
+    marker = b"[coworkd] starting coworkd\n"
+    log.write_bytes(marker * TIMELINE_LIMIT)
     observer.observe()
     result = json.loads(output.read_text())
-    assert 0 < len(result["timeline"]) < 1000
+    assert len(result["timeline"]) == TIMELINE_LIMIT
+    assert not result.get("timelineTruncated")
+    with log.open("ab") as stream:
+        stream.write(marker)
+    observer.observe()
+    result = json.loads(output.read_text())
+    assert len(result["timeline"]) == TIMELINE_LIMIT
     assert result["timelineTruncated"] is True
 
 
