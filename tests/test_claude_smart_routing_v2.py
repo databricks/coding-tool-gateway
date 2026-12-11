@@ -1069,16 +1069,16 @@ class TestFirstPromptHook:
 
         assert claude_pty.first_prompt_hook_output(held)["decision"] == "block"
         assert claude_pty.first_prompt_hook_output(replay) is None
-        # Claude discards a blocked prompt's context, so a once per session injection would be lost.
-        assert replay_context == held_context
-        context = replay_context["hookSpecificOutput"]["additionalContext"]
-        assert "Smart Router Orchestrator is on for this session" in context
-        assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
+        # Prompt routing owns both events; the standing hook must not compete with it.
+        assert held_context is None
+        assert replay_context is None
 
     @requires_pty
     def test_orchestrator_prompt_route_survives_first_prompt_hold(
         self, tmp_path, monkeypatch, capsys
     ):
+        from ucode import cli
+
         monkeypatch.setenv(
             "SMART_ROUTER_CONFIG_VERSION", config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY
         )
@@ -1086,13 +1086,24 @@ class TestFirstPromptHook:
         session_env.start_session(controls)
         for key, value in controls.items():
             monkeypatch.setenv(key, value)
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        monkeypatch.setenv("UCODE_ORCHESTRATOR_ROOT_MODEL", "databricks-claude-opus-5-5")
+        _launch_price_cache(monkeypatch)
         socket_path = tmp_path / "first.sock"
-        stop = threading.Event()
-        ready = threading.Event()
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        transcript = tmp_path / "transcript.jsonl"
+        transcript.write_text("{}\n", encoding="utf-8")
+        stop, ready = threading.Event(), threading.Event()
+        calls = []
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _prompt: claude_pty.FirstPromptRoute(
-                model="sonnet", display_model="sonnet", rationale="Selected for a narrow task."
+            lambda prompt: (
+                calls.append(prompt)
+                or claude_pty.FirstPromptRoute(
+                    model="system.ai.gpt-6-luna",
+                    display_model="gpt-6-luna",
+                    rationale="Narrow task",
+                )
             ),
             lambda _prompt, _model: None,
             stop,
@@ -1102,17 +1113,12 @@ class TestFirstPromptHook:
             "hook_event_name": "UserPromptSubmit",
             "session_id": "s1",
             "prompt": "fix the parser",
+            "transcript_path": str(transcript),
         }
-        from ucode import cli
-
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-        monkeypatch.setenv("UCODE_ORCHESTRATOR_ROOT_MODEL", "databricks-claude-opus-5-5")
-        _launch_price_cache(monkeypatch)
-        monkeypatch.setattr(cli, "_router_hook_token", lambda *args: "t")
         monkeypatch.setattr(
-            v2,
-            "request_claude_routing_decision",
-            lambda *args, **kwargs: (routing.RoutingDecision(model="system.ai.gpt-6-luna"), None),
+            cli,
+            "_prompt_route_decision",
+            lambda *_args: pytest.fail("the held prompt routed twice"),
         )
         route_args = {
             "host": "https://w",
@@ -1121,28 +1127,22 @@ class TestFirstPromptHook:
             "models": ["system.ai.gpt-6-luna"],
             "provider": None,
         }
-
-        def route_prompt() -> dict:
-            cli._orchestrator_prompt_route(payload, agent=AGENT_CLAUDE, **route_args)
-            return json.loads(capsys.readouterr().out)
-
         try:
             assert ready.wait(5)
+            cli._orchestrator_prompt_route(payload, agent=AGENT_CLAUDE, **route_args)
+            assert capsys.readouterr().out == ""
             held = claude_pty.request_first_prompt_route(socket_path, payload)
-            held_route = route_prompt()
             replay = claude_pty.request_first_prompt_route(socket_path, payload)
-            replay_route = route_prompt()
+            cli._orchestrator_prompt_route(payload, agent=AGENT_CLAUDE, **route_args)
+            replay_route = json.loads(capsys.readouterr().out)
         finally:
             stop.set()
 
+        assert calls == ["fix the parser"]
         assert claude_pty.first_prompt_hook_output(held)["decision"] == "block"
         assert claude_pty.first_prompt_hook_output(replay) is None
-        # Claude discards a blocked prompt's context, so the route-orch-prompt hook must
-        # deliver the delegate instruction again on the replayed prompt, not once per session.
-        assert replay_route == held_route
         context = replay_route["hookSpecificOutput"]["additionalContext"]
         assert context.startswith(orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE])
-        # The delegate instruction carries the compact workflow and its source pointer.
         assert orchestrator.COMPACT_WORKFLOW in context
         assert "Full workflow file:" in context
 

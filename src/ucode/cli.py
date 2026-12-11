@@ -4007,7 +4007,11 @@ def codex_router_hook_cmd(
         # When matched is None the harness didn't report the subagent model —
         # the PreToolUse hook already injected the routed model, so emit nothing.
         return
-    from ucode.smart_routing.codex_hooks import ROUTE_DELIVER_EVENT, ROUTE_ORCH_PROMPT_EVENT
+    from ucode.smart_routing.codex_hooks import (
+        ROUTE_DELIVER_EVENT,
+        ROUTE_ORCH_PROMPT_EVENT,
+        ROUTING_HOOK_TIMEOUT_SECONDS,
+    )
 
     if event == ROUTE_DELIVER_EVENT:
         from ucode.smart_routing import orchestrator
@@ -4043,7 +4047,7 @@ def codex_router_hook_cmd(
         routed_ready = True
         # The spawn hook runs under its own 35 s timeout; the wait, the token fetch,
         # and the router call share it, with 2 s left to emit the result.
-        hook_deadline = time.monotonic() + 35.0 - 2.0
+        hook_deadline = time.monotonic() + ROUTING_HOOK_TIMEOUT_SECONDS - 2.0
         if (
             orchestrator.async_route_enabled(AGENT_CODEX)
             and not payload.get("agent_id")

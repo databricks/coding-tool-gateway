@@ -11,6 +11,7 @@ from ucode.smart_routing import hooks
 from ucode.workspace import workspace_id_args
 
 ROUTING_HOOK_COMMAND_MARKER = "codex-router-hook"
+ROUTING_HOOK_TIMEOUT_SECONDS = 35
 # One routing decision per user prompt, before the root's first call.
 ROUTE_ORCH_PROMPT_EVENT = "route-orch-prompt"
 # Hands a late prompt-time decision to the root on its next tool call.
@@ -170,7 +171,7 @@ def _routing_command_hook(argv: list[str], *, status: str | None = None) -> dict
         "type": "command",
         "command": shlex.join(argv),
         "command_windows": subprocess.list2cmdline(argv),
-        "timeout": 35,
+        "timeout": ROUTING_HOOK_TIMEOUT_SECONDS,
     }
     if status:
         hook["statusMessage"] = status

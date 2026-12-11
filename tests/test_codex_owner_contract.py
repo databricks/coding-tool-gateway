@@ -357,7 +357,7 @@ def test_hook_main_fails_open_on_a_malformed_payload(monkeypatch, capsys):
 
 
 def _feature_on(monkeypatch) -> None:
-    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    _enable_orchestration(monkeypatch, version=config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
 
 
@@ -1244,6 +1244,29 @@ def test_codex_first_prompt_hook_reuses_interposer_decision(monkeypatch, capsys,
     assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
 
 
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_subagent_only_overrides_full_routing_for_prompt_hook(monkeypatch, agent):
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V1)
+    assert not orchestrator.prompt_route_active(agent)
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_registered_prompt_hooks_do_not_overwrite_native_turn(monkeypatch, agent):
+    _enable_orchestration(monkeypatch, version=config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    _priced_root(monkeypatch, agent)
+    payload = _route_payload("combined-native")
+    root = orchestrator._session_root_model(payload, agent)
+    routed = orchestrator.prompt_route_output(payload, root, "native", agent=agent)
+    assert routed["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
+    standing = orchestrator.hook_output(payload, agent=agent)
+    assert (
+        standing is None
+        or orchestrator.NATIVE_TURN_INSTRUCTION
+        in standing["hookSpecificOutput"]["additionalContext"]
+    )
+
+
 def test_codex_first_prompt_handoff_is_scoped_and_single_use(monkeypatch):
     from ucode.smart_routing import routing
 
@@ -1704,6 +1727,16 @@ def test_a_decision_delivered_before_the_spawn_wait_ends_keeps_its_pin(monkeypat
     orchestrator.finish_async_route(payload, None, "", agent=AGENT_CODEX, nonce=nonce)
     assert orchestrator.settle_route(payload) is not None  # delivered and consumed
     assert orchestrator.discard_route_after_wait(payload) is True
+
+
+def test_spawn_route_uses_the_registered_hook_timeout(monkeypatch):
+    from ucode.smart_routing import codex_hooks
+
+    _async_session(monkeypatch)
+    monkeypatch.setattr(codex_hooks, "ROUTING_HOOK_TIMEOUT_SECONDS", 30, raising=False)
+    monkeypatch.setattr(orchestrator.time, "monotonic", lambda: 1000.0)
+    _, route = _invoke_spawn_hook(monkeypatch, _ROOT_SPAWN)
+    assert route.call_args.kwargs["timeout"] == 28.0
 
 
 @pytest.mark.parametrize(("spent", "routes"), [(34.0, False), (30.0, True)])

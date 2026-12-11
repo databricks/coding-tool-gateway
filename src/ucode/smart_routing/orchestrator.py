@@ -29,7 +29,6 @@ from ucode.constants import (
     AGENT_CODEX,
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
-    ENABLE_SMART_ROUTING_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
 )
@@ -39,7 +38,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
     release_file_lock,
 )
 from ucode.smart_routing.claude_routing import is_spawn_agent_tool
-from ucode.smart_routing.config import resolve_environment
+from ucode.smart_routing.config import first_prompt_routing_enabled, resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import (
     effective_environment,
@@ -2120,7 +2119,7 @@ def prompt_route_active(agent: str) -> bool:
         return False
     if environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) != "1":
         return False
-    return environment.get(ENABLE_SMART_ROUTING_ENV_VAR) == "1"
+    return first_prompt_routing_enabled(environment, agent=agent)
 
 
 def hook_output(payload: object, *, agent: str) -> dict | None:
@@ -2157,6 +2156,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         if context is None:
             return None
         remind = True
+        yielding = skill
         if agent == AGENT_CLAUDE:
             if skill:
                 context = INSTALLED_SKILL_CONTEXT
@@ -2164,11 +2164,20 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             elif caller_agents_active(payload):
                 context = CALLER_AGENTS_CONTEXT
                 remind = False
+                yielding = True
             elif event == "UserPromptSubmit" and _prompt_targets_caller_agent(payload):
                 # A prompt names the caller's agent before any spawn is recorded; the
                 # turn-scoped notice claims no session state the next prompt retracts.
                 context = CALLER_AGENT_MENTION_CONTEXT
                 remind = False
+                yielding = True
+        if (
+            event == "UserPromptSubmit"
+            and not yielding
+            and not synthetic_prompt(payload)
+            and prompt_route_active(agent)
+        ):
+            return None
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.
             context = f"{_answer_delivery_context()}\n\n{context}"
