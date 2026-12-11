@@ -5,13 +5,50 @@ import {
 import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 
-// Writes the launch's smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`, which Claude's
-// security default denies to the user-tier session mod. Flags are re-read every turn step,
-// so a `/smart-router` toggle reaches the next request. ug owns the recipe field and
-// `default_model`; every other field is preserved.
-// The launch model is read once, at session start — routing off included — and kept for
-// reloads, so neither a `/model` switch nor a plugin reload changes it. Every ug launch
-// sends it; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts out.
+// Writes the launch's smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`, which Claude's security
+// default reserves to policy-tier mods and denies to the user-tier session mod. ug installs it
+// beside ug-headers as the organization's mod and lists it with it in the managed prepend tier.
+// A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
+// the flags on every turn step, so the next request carries it whatever the order of the mods.
+// Only the recipe and launch-model fields in the request body are managed; other fields and
+// unrouted bodies are left untouched. The mod also tags Claude's entrypoint for published
+// configurations, which enable the recipe mod without the launch-header mod.
+
+// Preserve Claude's entrypoint for gateway interaction-mode parsing.
+export function withEntrypoint(headers: string | undefined, interactive: boolean | undefined, runningVersion?: string): string | undefined {
+  if (headers === undefined || typeof interactive !== 'boolean') return undefined;
+  const lines = headers.split(/\r?\n/);
+  const index = lines.findIndex((line) => /^user-agent\s*:/i.test(line));
+  if (index < 0) return undefined;
+  const value = lines[index].slice(lines[index].indexOf(':') + 1).trim();
+  const configuredVersion = /^ucode\/\S+ claude\/(unknown|\d[A-Za-z0-9._+-]*)(?=\s|$)/.exec(value)?.[1];
+  if (!configuredVersion) return undefined;
+  const owned = /(?:^|\s)claude-code\/\S+ \(external, (?:cli|sdk-cli)\)(?=\s|$)/.exec(value);
+  const remaining = owned ? value.slice(0, owned.index) + value.slice(owned.index + owned[0].length) : value;
+  if (/(?:^|\s)claude-(?:cli|code)\//i.test(remaining)) return undefined;
+  const validVersion = /^\d[A-Za-z0-9._+-]*$/;
+  const version = [runningVersion, configuredVersion].find((v) => v !== undefined && validVersion.test(v));
+  if (!version) return undefined;
+  const token = `claude-code/${version} (external, ${interactive ? 'cli' : 'sdk-cli'})`;
+  const insertAt = /\s+\([^()]*;[^()]*\)$/.exec(value)?.index ?? value.length;
+  const tagged = owned
+    ? `${value.slice(0, owned.index)} ${token}${value.slice(owned.index + owned[0].length)}`
+    : `${value.slice(0, insertAt)} ${token}${value.slice(insertAt)}`;
+  if (tagged === value) return undefined;
+  lines[index] = `User-Agent: ${tagged}`;
+  return lines.join(headers.includes('\r\n') ? '\r\n' : '\n');
+}
+
+async function applyEntrypoint($: EngineInterface, interactive: boolean | undefined, version: string | undefined): Promise<void> {
+  try {
+    const headers = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
+    const tagged = withEntrypoint(headers, interactive, version);
+    if (tagged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
+  } catch {
+    // Attribution is best-effort; never block the recipe or the turn.
+  }
+}
+
 interface LaunchModel { value?: string; read?: boolean; gate?: boolean }
 
 // One stable ring key — the store is a persistent per-plugin file — keeps the newest
@@ -159,6 +196,8 @@ export function register(on: On): void {
   const children = new Map<string, Record<string, unknown>>();
   let currentMainTurn: string | undefined;
   let coworkInitialized = false;
+  let interactive: boolean | undefined;
+  let runningVersion: string | undefined;
   on('env.set', {name: 'SMART_ROUTER_NAME'}, async ($, e, next) => {
     const result = await next(e);
     // Cowork can load its module after session.start and after the policy's first turn.step.
@@ -184,6 +223,13 @@ export function register(on: On): void {
   });
 
   on('session.start', async ($, e, next) => {
+    interactive = typeof e.isInteractive === 'boolean' ? e.isInteractive : undefined;
+    try {
+      runningVersion = (await $.session.version()).version;
+    } catch {
+      runningVersion = undefined;
+    }
+    await applyEntrypoint($, interactive, runningVersion);
     // The gate is a launch property with no mid-session writer (unlike the routing flags),
     // so it is read once here, ahead of apply's early returns, together with the model.
     // The report is on by default; only an explicit false value opts out.
@@ -211,12 +257,16 @@ export function register(on: On): void {
         } else {
           await captureLaunchModel($, launch);
         }
-        // Read-modify-write is not atomic: two simultaneous starts can drop a snapshot,
-        // and that session then falls back to a plain capture on reload.
-        await $.store.set(LAUNCH_MODEL_KEY, JSON.stringify(
-          [{id, model: launch.value ?? ''}, ...snapshots.filter(snapshot => snapshot.id !== id)]
-            .slice(0, LAUNCH_MODEL_KEEP),
-        ));
+        // An unchanged newest entry skips the write: the ring is already correct, and the
+        // non-atomic read-modify-write (two simultaneous starts can drop a snapshot, which
+        // then falls back to a plain capture on reload) is not even attempted.
+        const model = launch.value ?? '';
+        if (snapshots[0]?.id !== id || snapshots[0].model !== model) {
+          await $.store.set(LAUNCH_MODEL_KEY, JSON.stringify(
+            [{id, model}, ...snapshots.filter(snapshot => snapshot.id !== id)]
+              .slice(0, LAUNCH_MODEL_KEEP),
+          ));
+        }
       } catch {
         // A store that cannot answer still starts the session: capture plainly.
         await captureLaunchModel($, launch);
@@ -228,6 +278,7 @@ export function register(on: On): void {
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the
   // recipe again before each one.
   on('turn.step', async function* ($, e, next) {
+    await applyEntrypoint($, interactive, runningVersion);
     if (!e.agentId) currentMainTurn = e.turnId;
     if (await isCowork($)) {
       coworkInitialized = true;

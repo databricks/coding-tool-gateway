@@ -344,7 +344,7 @@ model the session would have used. The mod reads the model once, at session star
   snapshot of the session's first launch; the reload guarantee covers the 8 most recent
   sessions.
 
-The managed mod files changed, so run `ug configure` once after upgrading.
+The managed mod files changed, so run bare or `--global` `ug configure` once after upgrading (`--user` and `UG_SKIP_OS_SETTINGS=1` runs don't install the recipe mod).
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running

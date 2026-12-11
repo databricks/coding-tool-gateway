@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ucode.agents import claude_auto
+from ucode.agents import claude, claude_auto
 from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import config, route_validation, routing, v2
 
@@ -81,6 +81,15 @@ def test_the_mods_auto_alias_matches_claude_auto():
     assert model and prefix
     assert model.group(1) == claude_auto.AUTO_MODEL
     assert prefix.group(1) == claude_auto.AUTO_PREFIX
+
+
+def test_the_mods_marker_matches_the_launch_constant():
+    """The recipe mod reads the launch marker by name; a rename of the Python constant must
+    not silently disable it."""
+    register = (
+        Path(v2.__file__).parents[1] / "agents" / "claude_recipe_mod" / "register.ts"
+    ).read_text(encoding="utf-8")
+    assert re.search(rf"env\.get\('{claude.CLAUDE_LAUNCH_MODEL_ENV_VAR}'\)", register)
 
 
 def test_native_subagent_statusline_command(tmp_path):

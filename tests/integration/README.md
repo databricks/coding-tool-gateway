@@ -284,9 +284,19 @@ after reconfigure removes UG's ordinary discovery picker. Ordinary launches, oth
 an internal Auto flag alone, routing disabled, and print mode keep their existing catalog path.
 The live journey retains saved-model restart, successful inference, and no-router assertions.
 
-Comment-triggered `/integration-test` runs require authorization and a successful shared
-Security Scan for the same pinned PR commit before CI secrets are supplied. The gate verifies
-that the scan came from main's `workflow_run` producer for the matching CI request. The gate, runner
+Comment-triggered `/integration-test <sha>` runs require the full 40-character reviewed SHA
+to exactly match the current PR head, member authorization, and a successful shared
+Security Scan for the same pinned PR commit before CI secrets are supplied.
+For fork PRs, authorization also requires GitHub's repository `pushed_at` to precede the
+comment's `created_at`. A push to any fork branch, equal timestamps, missing or malformed
+times, and API failures refuse the run. Same-repo reruns do not use this repository-wide check.
+The timestamp cases run the real Bash with synthetic GitHub CLI responses.
+`../test_integration_secrets.py` checks that the fork caller passes only the integration
+suite's 13 used secret entries and that integration passes only four to Cowork. It also
+checks reusable-workflow declarations. This does not validate credential permissions or expiry.
+The scanner recognizes the forwarded Codex OAuth token name. Budget-secret checks keep
+runner-job environment assertions separate from reusable-workflow secret maps.
+The gate verifies that the scan came from main's `workflow_run` producer for the matching CI request. The gate, runner
 selection and failure-reporting component tests are documented in the [main test guide](../README.md).
 The guide also covers trusted PR authors' event-based polling bypass, which does not apply to comments.
 These checks do not exercise live GitHub comment delivery, event/API freshness or credentialed runs.
@@ -2637,10 +2647,12 @@ comment removes the label and reruns the gate; manually adding the label does no
 The separate comment-triggered `/ug-review` workflow runs the pinned Open Code Review
 action through the Databricks gateway's Anthropic route. Adding `ug-review` or `code-review` also
 requests review on in-repository PRs. Members can request reviews on any PR; GitHub-classified
-`CONTRIBUTOR`s can request them on their own PR. `/integration-test` uses the same policy
-and runs PR code with CI secrets, explicitly trusting prior contributors. First-time
-contributors still need a member. `../test_comment_command_authorization.py` covers the job
-conditions with synthetic events, including integration commands with or without a SHA,
+`CONTRIBUTOR`s can request them on their own PR. `/integration-test <sha>` requires a member
+or owner and the full 40-character reviewed head SHA because it runs PR code with CI secrets.
+`../test_comment_command_authorization.py` covers the job
+conditions with synthetic events, including bare and SHA-bearing commands whose syntax is
+then checked by the authorization step. `../test_integration_contract.py` executes that
+Bash step with synthetic GitHub CLI responses to check full-SHA approval and rejection,
 not live GitHub delivery or contributor classification.
 `../test_ug_review_bot.py` covers gateway authentication,
 OIDC-authenticated npm-proxy configuration and credential cleanup, and the workflow

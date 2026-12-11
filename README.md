@@ -340,8 +340,8 @@ though a static-Auto launch that pins no model omits the field, since its saved 
 lives with the routing mod. Set `UG_CLAUDE_SEND_DEFAULT_MODEL=0` to turn the report off
 for a launch. The report is written by the managed recipe mod, which bare and `--global`
 `ug configure` runs (and a managed run) install; a machine whose `ug configure` ran with
-`--user` or `UG_SKIP_OS_SETTINGS=1` goes without it, so run `ug configure` once after
-upgrading.
+`--user` or `UG_SKIP_OS_SETTINGS=1` goes without it, so run bare or `--global` `ug configure`
+once after upgrading.
 
 ### TLS certificates behind an inspection proxy
 
