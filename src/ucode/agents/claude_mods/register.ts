@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, registerSubagentRouting, rememberSessionUserPrompt, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -880,6 +880,12 @@ export function register(on: On, options: PluginOptions): void {
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
     await waitForRootPublication($, rootPublication.pending);
+    // Real user turns are what the router's briefs quote as the task, so the mod keeps
+    // the latest one to pin a routed brief to text this session's user wrote; meta,
+    // command and slash prompts keep the previous real request, as the task file does.
+    if (!e.isMeta && !e.command && str(e.text)?.trim() && !e.text.trimStart().startsWith('/')) {
+      rememberSessionUserPrompt(e.text);
+    }
     await savingsPromptSubmit($, e, auto);
     return next(e);
   });

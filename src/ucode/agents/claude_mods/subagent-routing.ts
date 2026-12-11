@@ -34,14 +34,18 @@ export const claudeEffort = (value: unknown): string | undefined =>
   typeof value === 'string' && CLAUDE_EFFORT_LEVELS.includes(value) ? value : undefined
 const MAX_BRIEF_CHARS = 200_000
 export const VERBATIM_BRIEF_NOTE = 'Parent note:'
-const MAX_BRIEF_TASK_CHARS = 100_000
+// The task must be the user's own request as recorded by this session's prompt events.
+let sessionUserPrompt: string | undefined
+export function rememberSessionUserPrompt(text: unknown): void {
+  const clean = typeof text === 'string' ? text.trim() : ''
+  if (clean) sessionUserPrompt = clean
+}
 const routedBrief = (brief: unknown, original: unknown): string | undefined => {
   if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
       || typeof original !== 'string' || !original.trim()) return undefined
   const suffix = `\n\n${VERBATIM_BRIEF_NOTE} ${original.trim()}`
   if (!brief.endsWith(suffix)) return undefined
-  const task = brief.slice(0, -suffix.length)
-  return task.trim() && task.length <= MAX_BRIEF_TASK_CHARS ? brief : undefined
+  return brief.slice(0, -suffix.length) === sessionUserPrompt ? brief : undefined
 }
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -626,6 +630,8 @@ export const registerSubagentRouting = (
   routing.auto = auto
   routing.waitForRoot = waitForRoot
   routing.autoModels = auto?.models.map(row => row.autoModel)
+  // A fresh registration is a fresh session: no remembered user request to pin briefs to.
+  sessionUserPrompt = undefined
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
