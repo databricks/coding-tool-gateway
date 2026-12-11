@@ -1093,13 +1093,13 @@ test('explicit call effort without a routed override is not shown as routed', { 
   on('env.get', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
-    e.argv.includes('route-subagent-mod') ? { model: 'system.ai.claude-sonnet', rationale: 'Task', effort: 'high' }
+    e.argv.includes('route-subagent-mod') ? { model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high' }
       : e.argv.includes('--decision') ? { ...decision, decision: { ...decision.decision, effort: 'high' } }
       : { v: 1, decisions: records },
   ) } }));
   await $.tool.call({ tool: 'Agent', tool_use_id: 't1', prompt: 'Task', description: 'Task', subagent_type: 'Explore', effort: 'low' });
   await $.agent.spawn({
-    tool_use_id: 't1', prompt: 'Task', description: 'Task', subagentType: 'Explore', parentModel: 'claude-opus',
+    tool_use_id: 't1', prompt: 'Task', description: 'Task', subagentType: 'Explore', parentModel: 'system.ai.claude-sonnet-5',
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });

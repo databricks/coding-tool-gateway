@@ -1662,11 +1662,11 @@ test('explicit reasoning_effort prevents a routed override', async ($, on) => {
   await $.tool.call({ tool: 'Agent', tool_use_id: 'explicit-reasoning', ...originalInput, reasoning_effort: 'low' });
   await $.agent.spawn({
     tool_use_id: 'explicit-reasoning', prompt: originalInput.prompt, description: originalInput.description,
-    subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
-    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });
-  expect('effort' in spawned).toBe(false);
+  expect(spawned.effort).toBe('low');
 });
 
 test('effort is shown only after a successful spawn', async ($, on) => {
