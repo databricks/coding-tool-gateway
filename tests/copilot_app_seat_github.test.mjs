@@ -408,3 +408,22 @@ test("a saved catalog is only reused for the same workspace", async () => {
   assert.ok(calls.includes("https://other.example.com/ai-gateway/v1/models"));
   assert.equal(await served.current, null);
 });
+
+test("a later sync checks the token with GitHub again, even one confirmed before", async () => {
+  const options = serveOptions();
+  (await serveSeatModels(session(), options)).sync.stop();
+  const users = { [GH_TOKEN]: "octo" };
+  const fetchCalls = [];
+  const s = session();
+  const served = await serveSeatModels(s, { ...options, fetchImpl: fakeFetch({ users }, fetchCalls) });
+  try {
+    const checks = () => fetchCalls.filter((call) => call.url.endsWith("/user")).length;
+    const before = checks();
+    delete users[GH_TOKEN];
+    assert.equal(await served.sync.refresh("rejected"), false);
+    assert.equal(checks(), before + 1);
+    assert.equal(s.syncs.length, 1);
+  } finally {
+    served.sync.stop();
+  }
+});

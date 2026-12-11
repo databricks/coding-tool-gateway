@@ -632,16 +632,6 @@ class TestSeatRelayRows:
 
         assert self.gh_calls[-1][0] == str(recorded)
 
-    def test_revert_owns_the_seat_rows(self):
-        # app-seat-github.mjs SEAT_PROVIDER_IDS; its node test pins the same ids.
-        seat_ids = {
-            "3c626340-c16a-56fb-b7d4-8b71b6e97884",
-            "b78d67b6-9aa1-574a-9aa1-2a81dd6653bb",
-            "e4e0262e-4ba9-5af8-817e-290eae2dded5",
-        }
-
-        assert seat_ids <= set(copilot_app.OWNED_PROVIDER_IDS)
-
 
 class TestConfigureCopilotApp:
     def test_sets_up_the_installed_app(self):

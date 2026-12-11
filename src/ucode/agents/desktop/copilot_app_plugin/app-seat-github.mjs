@@ -486,11 +486,12 @@ async function serveAccount(session, account, { config, token, invalidate, state
       models: rows.models,
       token,
       invalidate,
-      // gh is asked again on each later sync, so a new `gh auth login` or a revoked token shows up.
+      // gh and GitHub are asked again on each later sync, so a new `gh auth login` or a revoked
+      // token shows up; only the first sync may skip GitHub for a token it confirmed before.
       wire: async (value) => {
         if (!checked) {
           try {
-            github = await githubToken(account, lookup);
+            github = await githubToken(account, { ...lookup, checked: () => false });
           } catch (error) {
             onError(error);
             throw error;
