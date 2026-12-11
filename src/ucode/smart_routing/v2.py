@@ -1604,14 +1604,38 @@ def set_codex_default_model(config: dict, model: str) -> None:
     config["responses_api_metadata.default_model"] = model
 
 
+def _codex_explicit_model(launch_args: list[str]) -> str | None:
+    """The caller's ``-m``/``--model``, including Codex's attached short forms (``-mfoo``,
+    ``-m=foo``, accepted by codex-cli), which the shared reader leaves unclaimed so other
+    agents' option clusters keep their meaning. The last entry before ``--`` wins."""
+    model: str | None = None
+    index = 0
+    while index < len(launch_args):
+        arg = launch_args[index]
+        if arg == "--":
+            break
+        if arg in {"--model", "-m"}:
+            if index + 1 < len(launch_args) and not launch_args[index + 1].startswith("-"):
+                model = launch_args[index + 1]
+                index += 1
+        elif arg.startswith("--model="):
+            value = arg.partition("=")[2]
+            if value:
+                model = value
+        elif arg.startswith("-m") and len(arg) > 2 and not arg.startswith("--"):
+            # Attached short form; Codex drops one leading "=" from the attached value.
+            value = arg[2:].removeprefix("=")
+            if value:
+                model = value
+        index += 1
+    return model
+
+
 def codex_launch_model(overlay: dict, launch_args: list[str]) -> str | None:
     """The model the launched Codex starts on: the caller's ``-m``/``--model``, else the
     last ``-c``/``--config`` ``model=`` entry, else the overlay's model (``-m`` outranks
     every ``-c`` layer regardless of order; verified against codex-cli 0.172.0)."""
-    # Imported here: ucode.agents reads this module at import time, so a top-level import cycles.
-    from ucode.agents.args import explicit_model_arg_value
-
-    model = explicit_model_arg_value(launch_args)
+    model = _codex_explicit_model(launch_args)
     if model:
         return model
     model = _codex_config_model(launch_args)
@@ -1631,7 +1655,7 @@ def launch_codex(
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
 ) -> NoReturn:
-    from ucode.agents.args import has_explicit_model_arg
+    from ucode.agents.args import has_explicit_model_arg, has_profile_arg
 
     workspace = state.get("workspace")
     if not workspace:
@@ -1675,7 +1699,8 @@ def launch_codex(
     launch_model = (
         start_model if not app_server_launch and not has_explicit_model_arg(tool_args) else None
     ) or codex_launch_model(overlay, tool_args)
-    if launch_model:
+    # A `-p` profile resolves its model outside these layers, so nothing is reported then.
+    if launch_model and not has_profile_arg(tool_args):
         set_codex_default_model(overlay, launch_model)
     overlay["features.hooks"] = True
     overlay["features.multi_agent_v2.non_code_mode_only"] = False

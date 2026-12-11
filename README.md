@@ -840,10 +840,13 @@ Backend attribution uses JSON in `x-codex-turn-metadata`. A `ug codex` launch th
 resolves a starting model adds `default_model` (the model the session starts on, fixed at
 launch as a static `-c` entry — a native `/model` switch never rewrites it): the caller's
 `-m` or `-c model=` when given, else the model of the highest config layer that names one
-(managed, ucode profile, then user config). A launch whose model comes only from a `-p`
-profile, or that leaves Codex its built-in default, sends no `default_model`. Every routed
-launch also adds `smart_router_recipe_name`. Main turns add `smart_router_state` (`on` or
-`off`), except under a routed `ug codex app-server`, which has no interposer.
+(managed, ucode profile, then user config). A launch that passes `-p`/`--profile` sends no
+`default_model`, since the profile's model is invisible to the launch's resolution, and
+neither does one that leaves Codex its built-in default. A routed launch always resolves a
+starting model — the routed pick, else the first catalog model or the app-server starting
+model — and sends it. Every routed launch also adds `smart_router_recipe_name`. Main turns
+add `smart_router_state` (`on` or `off`), except under a routed `ug codex app-server`,
+which has no interposer.
 The hook stamps child task names with `__sr_on` or `__sr_off`, which Codex places in
 `agent_name`. Parse only the final path segment: `/root/old__sr_on/new__sr_off`
 means off for that grandchild. A child's marker takes precedence over main state.

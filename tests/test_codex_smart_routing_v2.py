@@ -191,6 +191,10 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
         ("start", ["--model", "flag"], "flag"),
         ("start", ["-m", "short"], "short"),
         ("start", ["--model=equals"], "equals"),
+        # Codex also accepts the attached `-m` short forms.
+        ("start", ["-mattached"], "attached"),
+        ("start", ["-m=attached-eq"], "attached-eq"),
+        ("start", ["-c", "model=config", "-mgpt-caller"], "gpt-caller"),
         ("start", ["-c", 'model="config"'], "config"),
         ("start", ["--config=model=inline"], "inline"),
         # Every attached short form Codex accepts carries the entry too.
@@ -198,7 +202,6 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
         ("start", ["-c=model=attached-eq"], "attached-eq"),
         # An explicit model outranks every `-c model=` layer, whatever the order — so a
         # TUI launch carrying ug's own `--model` never starts on a caller's `-c model=`.
-        ("gpt-start", ["--model", "gpt-start", "-c", "model=gpt-override"], "gpt-start"),
         ("start", ["--model", "flag", "-c", "model=later"], "flag"),
         ("start", ["-c", "model=early", "-c", "model=again"], "again"),
         ("start", ["-c", "model=early", "--model", "flag"], "flag"),
@@ -324,6 +327,10 @@ class TestLaunchCodex:
             (["review"], None),
             (["app-server"], None),
             (["update"], None),
+            # A `-p` profile's model is invisible to the launch's resolution, so a launch
+            # that selects one reports nothing rather than a model Codex may not start on.
+            (["-p", "work"], None),
+            (["-p", "work", "--model", "gpt-caller"], None),
             (["--model", "gpt-5.6-sol"], "gpt-5.6-sol"),
             (["--model", "gpt-5.6-sol", "--", "fix this"], "gpt-5.6-sol"),
             (["fix this"], None),

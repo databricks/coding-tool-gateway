@@ -128,7 +128,7 @@ from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
 from ucode.ui import print_note, print_success, print_warning, print_warning_err
 from ucode.workspace import mcp_entry_matches_workspace, workspace_headers, workspace_id_args
 
-from .args import LaunchOptions
+from .args import LaunchOptions, has_profile_arg
 from .codex_catalog import prepare_codex_catalog, validate_codex_catalog
 from .request_tags import request_tags_header_value
 
@@ -2769,13 +2769,14 @@ def launch(
         threading.Thread(target=relay[0].serve_forever, daemon=True).start()
         port = relay[0].server_address[1]
         provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
-    # The model this session starts on, so the gateway can compare spend with it. The
-    # caller's args and the launch's profile layer come first, as in the routed launch,
-    # and the managed, profile, and user config layers fill what they leave open — the
-    # same resolution `_smart_routing_config_model` gives the routed start model.
-    if launch_model := smart_routing_v2.codex_launch_model(
+    # Lets the gateway compare session spend with the model Codex starts on: the caller's
+    # args and the launch's profile layer come first, as in the routed launch, and the
+    # managed, profile, and user config layers fill what they leave open. A `-p` profile's
+    # model is not visible to this resolution, so nothing is reported then.
+    launch_model = smart_routing_v2.codex_launch_model(
         profile_doc, tool_args
-    ) or _smart_routing_config_model(state):
+    ) or _smart_routing_config_model(state)
+    if launch_model and not has_profile_arg(tool_args):
         smart_routing_v2.set_codex_default_model(profile_doc, launch_model)
     _run_codex(
         state,

@@ -49,3 +49,13 @@ def has_explicit_model_arg(tool_args: list[str]) -> bool:
         if arg in {"--model", "-m"} or arg.startswith("--model="):
             return True
     return False
+
+
+def has_profile_arg(tool_args: list[str]) -> bool:
+    """Return whether the harness receives a ``-p``/``--profile`` option before ``--``."""
+    for arg in tool_args:
+        if arg == "--":
+            return False
+        if arg in {"-p", "--profile"} or arg.startswith("--profile="):
+            return True
+    return False

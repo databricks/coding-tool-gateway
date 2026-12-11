@@ -1199,15 +1199,24 @@ class TestCodexLaunch:
             (None, "gpt-managed", ["exec", "hi"], "gpt-managed"),
             # The caller's own `-m` beats the profile and the managed layer.
             (None, "gpt-managed", ["-m", "gpt-caller"], "gpt-caller"),
+            # Codex also accepts the attached `-m` short forms.
+            ('model = "gpt-profile"', None, ["-mgpt-caller"], "gpt-caller"),
+            ('model = "gpt-profile"', None, ["-m=gpt-caller"], "gpt-caller"),
             # A caller `-c model=` entry outranks the profile layer's model.
             ('model = "gpt-profile"', None, ["-c", "model=gpt-config"], "gpt-config"),
+            # A `-p` profile's model is invisible to the launch's resolution, so a launch
+            # that selects one reports nothing rather than a model Codex may not start on.
+            ('model = "gpt-profile"', None, ["-p", "work"], None),
         ],
         ids=[
             "profile-model-exec",
             "no-model",
             "managed-default",
             "managed-default-caller-model",
+            "attached-short-model",
+            "attached-short-eq-model",
             "caller-config-model",
+            "profile-arg",
         ],
     )
     def test_launch_reports_the_model_codex_starts_on(
