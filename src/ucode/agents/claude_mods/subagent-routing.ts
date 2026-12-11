@@ -21,7 +21,7 @@ type RoutingRecord = {
 const MAX_EXPLANATION_BYTES = 64 * 1024
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
-const safeText = (value: unknown, limit: number): string | undefined => {
+export const safeText = (value: unknown, limit: number): string | undefined => {
   if (typeof value !== 'string') return undefined
   const clean = value
     .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
@@ -183,7 +183,7 @@ export const ANIMALS: readonly string[] = [
   'Toucan', 'Vole', 'Walrus', 'Warthog', 'Weasel', 'Whale', 'Wildebeest', 'Wombat', 'Yak', 'Zebra',
 ]
 
-const shortModel = (model: string): string => {
+export const shortModel = (model: string): string => {
   const unwrapped = unwrapGatewayModel(model)
   const parts = unwrapped.split('.')
   const name = parts.length > 3 ? parts.slice(3).join('.')

@@ -827,22 +827,22 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("launch_env", "expected_version"),
         [
-            ({}, smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL),
+            ({}, smart_routing_config.DEFAULT_ENABLED_VERSION),
             (
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
             ),
             (
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
             ),
             (
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
             ),
             (
                 {"SMART_ROUTER_CONFIG_VERSION": "unknown_version"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
             ),
             *(
                 ({"SMART_ROUTER_CONFIG_VERSION": version}, version)
@@ -1169,31 +1169,31 @@ class TestSubcommandRouting:
             (
                 [],
                 {},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (
@@ -1221,7 +1221,7 @@ class TestSubcommandRouting:
             (
                 ["--enable-smart-routing"],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.DEFAULT_ENABLED_VERSION,
                 {"claude", "codex"},
             ),
             (["--disable-smart-routing"], {}, None, set()),
@@ -10359,7 +10359,7 @@ def gateways():
 
 
 class TestConfigureSharedStateCachedGatewayVerification:
-    """A warm launch trusts a recent successful probe; every other path still probes."""
+    """Warm launches trust saved probes unless required discovery was skipped."""
 
     @pytest.fixture(autouse=True)
     def _databricks_auth(self, monkeypatch):
@@ -10432,7 +10432,12 @@ class TestConfigureSharedStateCachedGatewayVerification:
     def test_warm_codex_launch_makes_no_gateway_request(self, gateways):
         """Codex has no web-search listing, so its cold launch sends only the probe."""
         gateway = gateways()
-        real_save_state(self._saved(workspace=gateway.url, web_search_model=None))
+        real_save_state(
+            self._saved(
+                workspace=gateway.url,
+                web_search_model=None,
+            )
+        )
         kwargs = {
             "tools": ("codex",),
             "skip_model_discovery": True,
@@ -10451,11 +10456,17 @@ class TestConfigureSharedStateCachedGatewayVerification:
         gateway = gateways()
         real_save_state(self._saved(workspace=gateway.url, verified=self._record()))
 
-        state = self._configure(gateway.url, allow_cached_gateway_verification=True)
+        state = self._configure(
+            gateway.url,
+            allow_cached_gateway_verification=True,
+            claude_server_side_web_search=True,
+            require_web_search_model=False,
+        )
 
         assert len(gateway.requests) == 2
         assert len(gateway.probes()) == 1
         assert state["claude_models"] == {"opus": "system.ai.claude-opus-4-8"}
+        assert state["web_search_model"] == "system.ai.gpt-5"
         assert state["gateway_verified"]["profile"] == "DEFAULT"
 
     @pytest.mark.parametrize(
@@ -10684,33 +10695,105 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
 
 class TestWarmClaudeLaunchGatewayVerification:
-    """Two warm `ug claude` launches: the first probes and records, the second sends no request."""
+    """Warm Claude launches reuse saved gateway verification when search discovery is skipped."""
 
-    def test_second_claude_launch_makes_no_gateway_request(self, gateways, monkeypatch):
-        gateway = gateways()
+    @staticmethod
+    def _setup_launch(gateway, monkeypatch, **state):
         real_save_state(
             {
                 "workspace": gateway.url,
                 "profile": "DEFAULT",
                 "available_tools": ["claude"],
                 "claude_models": {"opus": "system.ai.claude-opus-4-8"},
-                "web_search_model": "system.ai.gpt-5",
+                **state,
             }
         )
         monkeypatch.setattr(cli_mod, "save_state", real_save_state)
-        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None, **kw: None)
-        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
-        monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *a, **k: None)
-        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *a, **k: (None, False))
-        monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *a, **k: None)
-        monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda tool: cli_mod.load_state())
-        monkeypatch.setattr(cli_mod, "configure_tool", lambda tool, state, *a, **k: state)
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "token")
+        monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (None, False))
+        monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda _tool: cli_mod.load_state())
         monkeypatch.setattr(
             cli_mod,
             "resolve_launch_model",
-            lambda tool, state, *a, **k: (state, "system.ai.claude-opus-4-8"),
+            lambda _tool, state, *_a, **_k: (state, "system.ai.claude-opus-4-8"),
         )
+        monkeypatch.setattr(cli_mod, "configure_tool", lambda _tool, state, *_a, **_k: state)
         monkeypatch.setattr(cli_mod, "launch_agent", MagicMock())
+
+    def test_server_side_search_caches_verification_without_saved_model(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+        self._setup_launch(gateway, monkeypatch, claude_server_side_web_search=True)
+        policy = tmp_path / "settings.json"
+        policy.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
+        managed = {
+            "enabled_agents": {
+                "claude": {"model_config": {"default_model": "system.ai.claude-opus-4-8"}}
+            }
+        }
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (managed, False))
+        monkeypatch.setattr(cli_mod, "get_provider_service", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
+
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        first = runner.invoke(app, ["claude"])
+        first_state = state_mod.load_state()
+
+        assert first.exit_code == 0, first.output
+        assert len(gateway.requests) == 1
+        probe = gateway.requests[0]
+        assert probe["path"] == _ModelServicesGateway.PATH
+        assert "parent" not in probe["query"]
+        assert "gateway_verified" in first_state
+        assert "web_search_model" not in first_state
+
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        gateway.requests.clear()
+        second = runner.invoke(app, ["claude"])
+        second_state = state_mod.load_state()
+
+        assert second.exit_code == 0, second.output
+        assert gateway.requests == []
+        assert second_state["gateway_verified"] == first_state["gateway_verified"]
+        assert "web_search_model" not in second_state
+
+    def test_relayed_launch_keeps_search_model_discovery(self, gateways, monkeypatch, tmp_path):
+        gateway = gateways()
+        self._setup_launch(gateway, monkeypatch, claude_server_side_web_search=True)
+        policy = tmp_path / "settings.json"
+        policy.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
+        monkeypatch.setattr(
+            cli_mod, "get_provider_service", lambda *_a, **_k: "main.default.provider"
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "resolve_provider_models",
+            lambda *_a, **_k: ({"sonnet": "system.ai.claude-opus-4-8"}, None, True),
+        )
+        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
+
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert len(gateway.probes()) == 1
+        assert len(gateway.requests) == 2
+        assert state_mod.load_state()["web_search_model"] == "system.ai.gpt-5"
+
+    def test_second_claude_launch_makes_no_gateway_request(self, gateways, monkeypatch):
+        gateway = gateways()
+        self._setup_launch(gateway, monkeypatch, web_search_model="system.ai.gpt-5")
 
         first = runner.invoke(app, ["claude"])
         assert first.exit_code == 0, first.output

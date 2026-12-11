@@ -9,6 +9,15 @@ name: Cowork desktop tasks
 
 on:
   workflow_call:
+    secrets:
+      UCODE_TEST_WORKSPACE:
+        required: false
+      DATABRICKS_BEARER:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      UG_ANTHROPIC_MPS_CLIENT_SECRET:
+        required: false
     inputs:
       ref:
         description: Commit to test; empty checks out the caller's own sha
@@ -434,14 +443,14 @@ jobs:
     strategy:
       fail-fast: false
       # Each leg completes first-launch onboarding once, then runs its source's
-      # checks sequentially; the skill check also needs the account directory
-      # created by the inference step above it. The MCP check runs last so the
-      # desktop policy it applies cannot color any other check's evidence.
+      # checks sequentially in the same Desktop process. MCP policy is applied
+      # before that process starts and restored after the final cleanup.
       # The caller passes the leg matrix: integration.yml the full table, the Scheduled
       # Flaky Test Runs workflow only the legs with a quarantined check.
       matrix:
         source: ${{ fromJSON(inputs.macos_sources) }}
     env:
+      UG_COWORK_REUSE_DESKTOP: true
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
       UG_COWORK_PROVIDER: ${{ matrix.source.provider }}
@@ -715,6 +724,12 @@ jobs:
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
+      - name: Verify and finish the shared Desktop session
+        if: always()
+        run: |
+          if [ -n "${UG_COWORK_PYTHON:-}" ]; then
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/probe.py --finish-session
+          fi
       - name: Stop desktop processes
         id: cowork-stop
         if: always()
@@ -732,8 +747,9 @@ jobs:
           done
           if [ "$status" != 1 ]; then exit 1; fi
           pkill -x Terminal || test "$?" = 1
+          rm -rf "$RUNNER_TEMP/cowork-desktop-session"
       - name: Restore Cowork MCP policy
-        if: ${{ always() && ((inputs.strict != true && contains(matrix.source.checks, 'mcp')) || (inputs.strict && steps.quarantine.outputs.mcp == 'true')) }}
+        if: always()
         run: |
           backup="$RUNNER_TEMP/cowork-desktop-policy.backup"
           if [ -f "$backup" ]; then

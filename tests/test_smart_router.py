@@ -314,6 +314,44 @@ def test_subagent_router_failure_reports_safe_http_status(caplog):
     assert "private task" not in caplog.text
 
 
+def test_named_spawn_model_skips_routing(caplog):
+    from ucode.smart_routing import routing
+
+    caplog.set_level("DEBUG", logger="ucode.smart_routing.routing")
+    result = routing.resolve_spawn_route(
+        {"tool_name": "Agent", "tool_input": {"prompt": "private task", "model": "opus"}},
+        is_spawn_agent=lambda name: name == "Agent",
+        decision_fn=lambda task: pytest.fail("Router must not be consulted for a named model"),
+        model_id_mapper=lambda model: model,
+    )
+    assert result is None
+    assert "private task" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["", "  ", "inherit", "INHERIT", None],
+    ids=["empty", "blank", "inherit", "INHERIT", "absent"],
+)
+def test_blank_or_inherit_spawn_model_still_routes(model):
+    from ucode.smart_routing import routing
+
+    decision = routing.RoutingDecision(
+        model="system.ai.claude-haiku-5-5", rationale="Selected by router."
+    )
+    tool_input = {"prompt": "private task"}
+    if model is not None:
+        tool_input["model"] = model
+    result = routing.resolve_spawn_route(
+        {"tool_name": "Agent", "tool_input": tool_input},
+        is_spawn_agent=lambda name: name == "Agent",
+        decision_fn=lambda task: (decision, None),
+        model_id_mapper=lambda model_id: model_id,
+    )
+    assert result is not None
+    assert result.routed_model == "system.ai.claude-haiku-5-5"
+
+
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_router_hook_reports_http_failure_on_stderr(agent, tmp_path):
     import http.server
@@ -336,7 +374,6 @@ def test_router_hook_reports_http_failure_on_stderr(agent, tmp_path):
         "tool_input": {
             "prompt" if agent == "claude" else "message": "private task",
             "task_name": "check",
-            "model": "original-model",
         },
     }
     environment: dict[str, str] = {
@@ -380,4 +417,259 @@ def test_router_hook_reports_http_failure_on_stderr(agent, tmp_path):
     else:
         updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
         assert updated["message"] == "private task"
-        assert updated["model"] == "original-model"
+        assert "model" not in updated
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_router_hook_keeps_a_named_spawn_model_without_calling_the_router(agent, tmp_path):
+    import http.server
+    import threading
+
+    requests: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append(self.path)
+            self.send_response(503)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    payload = {
+        "tool_name": "Agent" if agent == "claude" else "spawn_agent",
+        "tool_input": {
+            "prompt" if agent == "claude" else "message": "private task",
+            "task_name": "check",
+            "model": "opus",
+        },
+    }
+    environment: dict[str, str] = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "DATABRICKS_BEARER": "private-bearer",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+    }
+    environment.pop("UCODE_SESSION_ENV_FILE", None)
+    environment.pop("SMART_ROUTER_CONFIG_VERSION", None)
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ucode.cli",
+                f"{agent}-router-hook",
+                "route-subagent-mod" if agent == "claude" else "route-subagent",
+                "--host",
+                f"http://127.0.0.1:{server.server_port}",
+                "--model",
+                "system.ai.claude-sonnet-5-5" if agent == "claude" else "system.ai.gpt-6-luna",
+            ],
+            env=environment,
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode == 0, result.stderr
+    assert requests == []
+    if agent == "claude":
+        assert result.stdout == ""
+    else:
+        updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+        assert updated["model"] == "opus"
+
+
+def test_named_claude_completion_requires_child_handback_and_later_parent_answer():
+    from tests.e2e_cuj.test_cuj4_smart_routing import _named_claude_child_completion
+
+    prompt = "pls spawn a sonnet subagent to run 1+1"
+    assignment = "Compute 1+1 and return the result."
+    parent = "project/session.jsonl"
+    child = "project/session/subagents/agent-child1.jsonl"
+    parent_rows = [
+        {"type": "user", "message": {"content": prompt}},
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Agent",
+                        "input": {"model": "sonnet", "prompt": assignment},
+                    }
+                ],
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "I am waiting for the child."}],
+            },
+        },
+    ]
+    child_rows = [
+        {"type": "user", "isSidechain": True, "message": {"content": assignment}},
+        {
+            "type": "assistant",
+            "isSidechain": True,
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "SubagentHandback",
+                        "id": "tool1",
+                        "input": {"message": "2"},
+                    }
+                ],
+            },
+        },
+    ]
+    sessions = {parent: parent_rows, child: child_rows}
+    assert _named_claude_child_completion(sessions, set(), prompt, "sonnet") is None
+    parent_rows.append(
+        {
+            "type": "user",
+            "isMeta": True,
+            "origin": {"kind": "peer", "from": "child1"},
+            "message": {
+                "content": '<agent-message from="child1">[Subagent hand-back] 2</agent-message>'
+            },
+        }
+    )
+    assert _named_claude_child_completion(sessions, set(), prompt, "sonnet") is None
+    parent_rows[-1]["origin"]["from"] = "other-child"
+    parent_rows.append(
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "The result is 2."}],
+            },
+        }
+    )
+    assert _named_claude_child_completion(sessions, set(), prompt, "sonnet") is None
+    parent_rows[-2]["origin"]["from"] = "child1"
+    parent_rows[-1]["message"]["stop_reason"] = "tool_use"
+    assert _named_claude_child_completion(sessions, set(), prompt, "sonnet") is None
+    parent_rows.append(
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "The result is 2."}],
+            },
+        }
+    )
+    assert _named_claude_child_completion(sessions, set(), prompt, "sonnet") == assignment
+    assert _named_claude_child_completion(sessions, {parent}, prompt, "sonnet") is None
+    assert _named_claude_child_completion(sessions, set(), prompt, "opus") is None
+
+
+def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
+    from tests.e2e_cuj.test_cuj4_smart_routing import _named_codex_child_completion
+
+    prompt = "pls spawn a luna subagent to run 1+1"
+    assignment = "Compute 1+1 and return the result."
+    parent = "parent.jsonl"
+    child = "child.jsonl"
+    parent_rows = [
+        {"type": "session_meta", "payload": {"id": "parent", "source": "vscode"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn1"}},
+        {"type": "turn_context", "payload": {"turn_id": "turn1", "model": "system.ai.gpt-6-luna"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": prompt}],
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "turn_id": "turn1",
+                "item": {
+                    "type": "SubAgentActivity",
+                    "kind": "started",
+                    "agent_thread_id": "child1",
+                    "agent_path": "/root/sum",
+                    "model": "system.ai.gpt-6-luna",
+                },
+            },
+        },
+    ]
+    child_rows = [
+        {
+            "type": "session_meta",
+            "payload": {"id": "child1", "parent_thread_id": "parent", "source": {"subagent": {}}},
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "agent_message",
+                "author": "/root",
+                "recipient": "/root/sum",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": "Message Type: NEW_TASK\nTask name: /root/sum\nSender: /root\nPayload:\n"
+                        + assignment,
+                    }
+                ],
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "child-turn",
+                "last_agent_message": "2",
+            },
+        },
+    ]
+    sessions = {parent: parent_rows, child: child_rows}
+    assert _named_codex_child_completion(sessions, set(), prompt, "luna") is None
+    parent_rows.append(
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "turn_id": "turn1",
+                "item": {
+                    "type": "SubAgentActivity",
+                    "kind": "completed",
+                    "agent_thread_id": "child1",
+                    "agent_path": "/root/sum",
+                },
+            },
+        }
+    )
+    assert _named_codex_child_completion(sessions, set(), prompt, "luna") is None
+    parent_rows.append(
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "turn1",
+                "last_agent_message": "The result is 2.",
+            },
+        }
+    )
+    assert _named_codex_child_completion(sessions, set(), prompt, "luna") == assignment
+    assert _named_codex_child_completion({parent: parent_rows}, set(), prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, set(), prompt, "opus") is None
+    assert _named_codex_child_completion(sessions, {parent}, prompt, "luna") is None

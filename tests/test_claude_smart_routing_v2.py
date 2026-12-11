@@ -126,7 +126,7 @@ def test_explanation_roundtrip_does_not_change_subagent_selection(
     caplog.set_level("DEBUG", logger="ucode.smart_routing.routing")
     selected = "system.ai.model-b"
     calls = []
-    original = {"prompt": "inspect parser", "subagent_type": "general-purpose", "model": "opus"}
+    original = {"prompt": "inspect parser", "subagent_type": "general-purpose", "model": "inherit"}
     payload = {
         "session_id": "s1",
         "tool_use_id": "t1",
@@ -2379,11 +2379,11 @@ class TestSubagentRouting:
         output = v2.route_claude_subagent(
             {
                 "tool_name": "Agent",
-                "tool_use_id": "original-sonnet-call",
+                "tool_use_id": "inherit-model-call",
                 "tool_input": {
                     "subagent_type": "Explore",
                     **assignment,
-                    "model": "sonnet",
+                    "model": "inherit",
                 },
             },
             workspace="https://example.com",
@@ -2407,9 +2407,9 @@ class TestSubagentRouting:
         assert output == {"model": "system.ai.claude-opus-4-8", "rationale": ""}
         decision_record = json.loads(decisions_path.read_text())
         assert decision_record["requested_model"] == "system.ai.claude-opus-4-8"
-        assert decision_record["original_model"] == "sonnet"
+        assert decision_record["original_model"] == "inherit"
         assert decision_record["original_subagent_type"] == "Explore"
-        assert decision_record["tool_use_id"] == "original-sonnet-call"
+        assert decision_record["tool_use_id"] == "inherit-model-call"
 
     def test_label_only_agent_keeps_requested_model(self, tmp_path, monkeypatch):
         decisions_path = tmp_path / "decisions.jsonl"
@@ -2435,6 +2435,69 @@ class TestSubagentRouting:
         select.assert_not_called()
         assert json.dumps(payload) == original
         assert not decisions_path.exists()
+
+    def test_named_model_keeps_the_callers_choice(self, tmp_path, monkeypatch):
+        decisions_path = tmp_path / "decisions.jsonl"
+        monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions_path)
+
+        def unexpected_select(*args, **kwargs):
+            pytest.fail("Router must not be consulted for a named model")
+
+        monkeypatch.setattr(routing, "select_route", unexpected_select)
+        payload = {
+            "tool_name": "Agent",
+            "tool_use_id": "named-opus-call",
+            "tool_input": {
+                "subagent_type": "general-purpose",
+                "prompt": "inspect the parser",
+                "model": "opus",
+            },
+        }
+        original = json.dumps(payload)
+
+        assert (
+            v2.route_claude_subagent(
+                payload,
+                workspace="https://example.com",
+                token="token",
+                available_models=["system.ai.claude-opus-4-8"],
+                audit_decision=True,
+            )
+            is None
+        )
+        assert json.dumps(payload) == original
+        assert not decisions_path.exists()
+
+    @pytest.mark.parametrize(
+        "model", ["", "inherit", " Inherit ", None], ids=["empty", "inherit", "padded", "absent"]
+    )
+    def test_blank_or_inherit_model_still_routes(self, tmp_path, monkeypatch, model):
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+        monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+        decision = routing.RoutingDecision(
+            model="system.ai.claude-opus-4-8", rationale="Selected by router."
+        )
+        monkeypatch.setattr(routing, "select_route", lambda *args, **kwargs: (decision, None))
+        tool_input = {"subagent_type": "general-purpose", "prompt": "inspect the parser"}
+        if model is not None:
+            tool_input["model"] = model
+        payload = {
+            "tool_name": "Agent",
+            "tool_use_id": "blank-model-call",
+            "tool_input": tool_input,
+        }
+
+        output = v2.route_claude_subagent(
+            payload,
+            workspace="https://example.com",
+            token="token",
+            available_models=["system.ai.claude-opus-4-8"],
+            audit_decision=True,
+        )
+
+        assert output["model"] == "system.ai.claude-opus-4-8"
+        decision_record = json.loads((tmp_path / "decisions.jsonl").read_text())
+        assert decision_record["original_model"] == model
 
     def test_decision_log_keeps_the_request_menu_and_router(self, tmp_path, monkeypatch):
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -2476,6 +2539,29 @@ class TestSubagentRouting:
         assert record["route_options"] == body["route_options"]
         assert record["router_name"] == body["route_selector"]["router_name"]
         assert record["router_name"] == routing.ROUTER_NAME
+
+    def test_legacy_hook_records_routed_effort_without_changing_spawn(self, tmp_path, monkeypatch):
+        decisions_path = tmp_path / "decisions.jsonl"
+        monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions_path)
+        monkeypatch.setattr(
+            v2,
+            "_request_claude_routing_decision",
+            lambda *_args, **_kwargs: (
+                routing.RoutingDecision(model="system.ai.claude-opus-4-8", reasoning_effort="high"),
+                None,
+            ),
+        )
+        output = v2.route_claude_subagent(
+            {"tool_name": "Task", "tool_input": {"prompt": "Inspect the parser"}},
+            workspace="https://example.com",
+            token="token",
+            available_models=["system.ai.claude-opus-4-8"],
+            audit_decision=True,
+            hook_output=True,
+        )
+        assert "effort" not in output["hookSpecificOutput"]["updatedInput"]
+        assert "Effort :" not in output["systemMessage"]
+        assert json.loads(decisions_path.read_text())["effort"] == "high"
 
     def test_legacy_hook_notice_shows_the_unwrapped_gateway_model(self, monkeypatch):
         gateway_model = "anthropic-aigw-77df06ea-system.ai.glm-5-3"
@@ -2529,7 +2615,7 @@ class TestSubagentRouting:
         output = v2.route_claude_subagent(
             {
                 "tool_name": "Agent",
-                "tool_input": {"prompt": "inspect the parser", "model": "sonnet"},
+                "tool_input": {"prompt": "inspect the parser", "model": "inherit"},
             },
             workspace="https://example.com",
             token="token",
@@ -2845,6 +2931,9 @@ class TestV2HeadlessClaude:
         class FakeProc:
             def __init__(self, argv, **kwargs):
                 launched["argv"] = argv
+                # The child's inherited env, so direct launches can prove no
+                # launch-scoped default leaked into them.
+                launched["env"] = dict(os.environ)
                 launched["settings"] = json.loads(
                     Path(argv[argv.index("--settings") + 1]).read_text()
                 )
@@ -2958,6 +3047,53 @@ class TestV2HeadlessClaude:
 
         delivery.assert_not_called()
         assert launched["argv"][-1] == "fix the parser"
+
+    @pytest.mark.parametrize(
+        ("tool_args", "orchestrator_enabled", "expected"),
+        [
+            (["-p", "fix the parser"], "1", "300000"),
+            (["-p", "fix the parser"], "0", None),
+            (["fix the parser"], "1", None),
+        ],
+        ids=["print-orchestrated", "print-unorchestrated", "interactive-orchestrated"],
+    )
+    def test_headless_wait_env_follows_the_delivery_launch(
+        self, tmp_path, monkeypatch, tool_args, orchestrator_enabled, expected
+    ):
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, orchestrator_enabled)
+        # Subagent-only routing keeps the interactive prompt off the first-prompt PTY path.
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+        captured: dict = {}
+
+        def delivery(argv, *, session_path, stdin_prompt):
+            captured["wait_env"] = os.environ.get(v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR)
+            return 7
+
+        monkeypatch.setattr(v2.claude_answer_delivery, "run", delivery)
+        launched, _ = self._launch(
+            monkeypatch,
+            tmp_path,
+            tool_args,
+            exit_code=7 if expected == "300000" else 0,
+        )
+        assert captured.get("wait_env") == expected
+        assert os.environ.get(v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR) is None
+        # The direct path proves no default reached the launched process either.
+        if expected is None:
+            assert v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR not in launched["env"]
+
+    def test_explicit_headless_wait_setting_wins_over_the_default(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        monkeypatch.setenv(v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR, "0")
+        captured: dict = {}
+
+        def delivery(argv, *, session_path, stdin_prompt):
+            captured["wait_env"] = os.environ.get(v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR)
+            return 7
+
+        monkeypatch.setattr(v2.claude_answer_delivery, "run", delivery)
+        self._launch(monkeypatch, tmp_path, ["-p", "fix the parser"], exit_code=7)
+        assert captured["wait_env"] == "0"
 
 
 def test_routing_hook_command_keeps_posix_quoting_on_windows(monkeypatch):
@@ -3325,9 +3461,11 @@ def _prompt_payload(transcript: Path, **extra) -> dict:
 
 
 def _context(payload: dict) -> str:
-    return orchestrator.hook_output(payload, agent=AGENT_CLAUDE)["hookSpecificOutput"][
+    context = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)["hookSpecificOutput"][
         "additionalContext"
     ]
+    # The leading id line only marks the copy for deduplication; these tests compare the text.
+    return orchestrator.strip_context_id(context)
 
 
 def _todays_context() -> str:
@@ -3882,3 +4020,37 @@ class TestInstalledSkillYield:
 
         traversal = {**spawn, "session_id": "../sess-1"}
         assert v2.installed_skill_refusal(traversal, hook_output=False) is None
+
+
+@pytest.mark.parametrize(("override", "expected"), [("0", None), ("1", "high")])
+def test_claude_subagent_effort_uses_session_override(monkeypatch, tmp_path, override, expected):
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "1")
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_EFFORT": override}))
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+
+    def respond(request, timeout):
+        option = json.loads(request.data)["route_options"][0]
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "route_selection": [
+                        {"route_option": option, "params": {"reasoning_effort": "high"}}
+                    ]
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", respond)
+    result = v2.route_claude_subagent(
+        {"tool_name": "Task", "tool_input": {"prompt": "task"}},
+        workspace="https://example.com",
+        token="token",
+        available_models=["system.ai.claude-sonnet-5"],
+    )
+    assert result.get("effort") == expected
+    first, error = v2._request_claude_routing_decision(
+        "https://example.com", "token", "task", ["system.ai.claude-sonnet-5"]
+    )
+    assert error is None
+    assert first.reasoning_effort is None

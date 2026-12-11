@@ -17,6 +17,7 @@ from typing import Any
 
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
+    CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
@@ -57,6 +58,7 @@ def start_session(
     target = os.environ if env is None else env
     path = (directory or Path(tempfile.mkdtemp(prefix="ug-session-env-"))) / "env.json"
     atomic_write_json(path, {})
+    target.pop(CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR, None)
     target[SESSION_ENV_VAR] = str(path)
     # Preserve the virtualenv executable: resolving its symlink can select system Python.
     # The skill uses this interpreter with -m ucode.cli, independent of the tool's PATH.
