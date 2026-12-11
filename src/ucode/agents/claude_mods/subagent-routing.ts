@@ -1,6 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
 import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
-import { isRoutingEnabled, reviewableSpawn } from './routing-state.ts'
+import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
 export type ExplanationModel = {
@@ -35,6 +35,18 @@ export const claudeEffort = (value: unknown): string | undefined =>
 // A routed brief only prepends the user's task to the parent's own assignment, so one that
 // drops that assignment or outgrows the cap is not a brief and the spawn keeps its prompt.
 const MAX_BRIEF_CHARS = 200_000
+async function reviewableSpawn($: any): Promise<boolean> {
+  try {
+    return canReviewRewrittenSpawn({
+      serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
+      nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
+      telemetry: await $.env.get('DISABLE_TELEMETRY'),
+      doNotTrack: await $.env.get('DO_NOT_TRACK'),
+    })
+  } catch {
+    return false
+  }
+}
 const routedBrief = (brief: unknown, original: unknown): string | undefined =>
   typeof brief === 'string' && brief && brief.length <= MAX_BRIEF_CHARS
     && typeof original === 'string' && original.trim() !== ''
@@ -604,7 +616,7 @@ export const registerSubagentRouting = (
       discardBrief(record)
       return { deny: denied }
     }
-    const brief = record?.prompt && (await reviewableSpawn($.env)) ? routedBrief(record.prompt, e.prompt) : undefined
+    const brief = record?.prompt && (await reviewableSpawn($)) ? routedBrief(record.prompt, e.prompt) : undefined
     if (!brief) discardBrief(record)
     let result
     try {

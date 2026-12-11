@@ -1107,6 +1107,32 @@ def record_owner_pick(payload: dict, decision: RoutingDecision, *, agent: str) -
         )
 
 
+def _latest_full_claude_request(payload: dict) -> str | None:
+    """Verify long requests without treating matching truncated tails as identical."""
+    from ucode.smart_routing import claude_routing
+
+    path = payload.get("transcript_path") or claude_routing._session_transcript_path(
+        payload.get("session_id")
+    )
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            end = handle.tell()
+            handle.seek(max(0, end - claude_routing.TRANSCRIPT_TAIL_BYTES))
+            tail = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in reversed(tail.splitlines()):
+        text = claude_routing._user_message_text(line)
+        if text is claude_routing._STOP_SCAN:
+            return None
+        if isinstance(text, str) and text:
+            return text
+    return None
+
+
 def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
     """The spawn payload with the current request prepended to the root's short note.
 
@@ -1147,8 +1173,15 @@ def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
         return payload
     from ucode.smart_routing import claude_routing, routing
 
-    if agent == AGENT_CLAUDE and (claude_routing.latest_user_instruction(payload) != task):
-        return payload
+    if agent == AGENT_CLAUDE:
+        normalized = claude_routing._classify_text(task)
+        if not isinstance(normalized, str):
+            return payload
+        capped = routing.capped_user_instruction(normalized)
+        if claude_routing.latest_user_instruction(payload) != capped:
+            return payload
+        if capped != normalized and _latest_full_claude_request(payload) != normalized:
+            return payload
     if routing.plaintext_string(note) is None:
         # An encrypted assignment must reach the child exactly as addressed; prepending
         # the task would break the token match the child relies on.
@@ -1346,10 +1379,8 @@ def explorer_root_pick(payload: dict, models: list[str], *, agent: str) -> Routi
 
 def _session_root_model(payload: dict, agent: str) -> str:
     """The native current selection, or the recorded/launch model for older callers."""
-    if "root_model" in payload:
-        selected = payload["root_model"]
-        if not isinstance(selected, str) or not selected.strip():
-            return ""
+    selected = payload.get("root_model")
+    if isinstance(selected, str) and selected.strip():
         from ucode.agents.claude import resolve_picker_model_id
 
         return resolve_picker_model_id(selected.strip(), dict(os.environ))
@@ -1423,6 +1454,10 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     if not _delegating_turn(payload, agent):
         return None
     root, prices = _orchestrator_context(payload, agent)
+    if agent == AGENT_CLAUDE:
+        from ucode.agents.claude import resolve_picker_model_id
+
+        model = resolve_picker_model_id(model, dict(os.environ))
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None else None
     if child is None or root_cost is None:

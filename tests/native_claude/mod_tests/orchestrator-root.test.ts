@@ -4,10 +4,12 @@ import { register } from '../hooks/register.ts';
 
 test('a model switch records the root for this session through UG', async () => {
   const runs: { argv: readonly string[]; stdin: unknown }[] = [];
+  const logs: string[] = [];
   const engine = {
     session: { model: async () => 'switched-model', id: async () => 'session-1' },
     env: { get: async () => '/ug/python' },
-    process: { run: async (argv: readonly string[], init: { stdin: unknown }) => { runs.push({ argv, stdin: init.stdin }); } },
+    process: { run: async (argv: readonly string[], init: { stdin: unknown }) => { runs.push({ argv, stdin: init.stdin }); return { exitCode: 0 }; } },
+    ui: { log: (message: string) => logs.push(message) },
   };
   const hooks: any[] = [];
   const capture = ((event: string, filter: any, handler: any) => {
@@ -20,6 +22,8 @@ test('a model switch records the root for this session through UG', async () => 
     door: 'command', origin: { kind: 'engine' }, uuid: 'model-confirmation',
     message: { type: 'system', content: [{ type: 'text', text: '<local-command-stdout>Set model to `switched-model`</local-command-stdout>' }] },
   }, async () => ({ value: undefined }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(logs).toEqual([]);
   expect(runs).toEqual([{
     argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'],
     stdin: JSON.stringify({ session_id: 'session-1' }),
@@ -29,12 +33,15 @@ test('a model switch records the root for this session through UG', async () => 
 
 test('an Auto alias records the serving main model, not the alias', async () => {
   const runs: { argv: readonly string[]; stdin: unknown }[] = [];
+  const logs: string[] = [];
   const engine = {
     session: { model: async () => 'ug-auto-alias', id: async () => 'session-1' },
     env: { get: async () => '/ug/python' },
     process: { run: async (argv: readonly string[], init: { stdin: unknown }) => {
       runs.push({ argv, stdin: init.stdin });
+      return { exitCode: 0 };
     } },
+    ui: { log: (message: string) => logs.push(message) },
   };
   const hooks: any[] = [];
   const capture = ((event: string, filter: any, handler: any) => {
@@ -55,6 +62,8 @@ test('an Auto alias records the serving main model, not the alias', async () => 
     door: 'command', origin: { kind: 'engine' }, uuid: 'model-confirmation',
     message: { type: 'system', content: [{ type: 'text', text: '<local-command-stdout>Set model to `ug-auto-alias`</local-command-stdout>' }] },
   }, async () => ({ value: undefined }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(logs).toEqual([]);
   // The session reports the picker alias; the record carries the serving main model.
   expect(runs).toEqual([{
     argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'serving-main'],

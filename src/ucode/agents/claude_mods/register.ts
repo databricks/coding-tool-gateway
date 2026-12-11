@@ -30,7 +30,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
-import { isRoutingEnabled, reviewableSpawn } from './routing-state.ts';
+import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
@@ -409,6 +409,19 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
     }
   }
   return current;
+}
+
+async function reviewableSpawn($: EngineInterface): Promise<boolean> {
+  try {
+    return canReviewRewrittenSpawn({
+      serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
+      nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
+      telemetry: await $.env.get('DISABLE_TELEMETRY'),
+      doNotTrack: await $.env.get('DO_NOT_TRACK'),
+    });
+  } catch {
+    return false;
+  }
 }
 
 async function readSessionEnvironment($: EngineInterface): Promise<Environment> {
@@ -1011,7 +1024,7 @@ export function register(on: On, options: PluginOptions): void {
     // The stream router takes the few calls it needs, as the validator follows `$` no further.
     const routing = {
       session: {id: () => $.session.id(), model: () => $.session.model()},
-      reviewableSpawn: () => reviewableSpawn($.env),
+      reviewableSpawn: () => reviewableSpawn($),
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
@@ -1129,7 +1142,7 @@ export function register(on: On, options: PluginOptions): void {
               await recordSavingsModelSwitch($, auto);
               // A static chooser save updates auto.variant without a native Set-model
               // append, so the root is recorded here or it stays on the previous model.
-              if (options.orchestratorInstructions) await recordOrchestratorRoot($, auto);
+              if (options.orchestratorInstructions) void recordOrchestratorRoot($, auto);
               $.ui.invalidate('ui.render');
               await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => {
                 $.ui.toast('Auto saved. Press Esc to close the main model chooser.');
@@ -2419,7 +2432,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     const result = await next(e);
     if (!e.agentId && setModel) {
       if (options.ENABLE_SMART_ROUTING_SAVINGS === '1') await recordSavingsModelSwitch($, auto);
-      if (options.orchestratorInstructions) await recordOrchestratorRoot($, auto);
+      if (options.orchestratorInstructions) void recordOrchestratorRoot($, auto);
     }
     return result;
   });
