@@ -32,15 +32,16 @@ const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh
 const ROUTED_SPAWN_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 export const claudeEffort = (value: unknown): string | undefined =>
   typeof value === 'string' && CLAUDE_EFFORT_LEVELS.includes(value) ? value : undefined
-// A routed brief only prepends the user's task to the parent's own assignment, so one that
-// drops that assignment or outgrows the cap is not a brief and the spawn keeps its prompt.
 const MAX_BRIEF_CHARS = 200_000
 export const VERBATIM_BRIEF_NOTE = 'Parent note:'
+const MAX_BRIEF_TASK_CHARS = 100_000
 const routedBrief = (brief: unknown, original: unknown): string | undefined => {
   if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
       || typeof original !== 'string' || !original.trim()) return undefined
   const suffix = `\n\n${VERBATIM_BRIEF_NOTE} ${original.trim()}`
-  return brief.endsWith(suffix) && brief.slice(0, -suffix.length).trim() ? brief : undefined
+  if (!brief.endsWith(suffix)) return undefined
+  const task = brief.slice(0, -suffix.length)
+  return task.trim() && task.length <= MAX_BRIEF_TASK_CHARS ? brief : undefined
 }
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
