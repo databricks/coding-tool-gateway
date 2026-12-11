@@ -220,6 +220,7 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
     ENABLE_SMART_ROUTING_SAVINGS: await readSavingsFlag($),
     ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
+    ENABLE_SMART_ROUTING_EFFORT: await $.env.get('ENABLE_SMART_ROUTING_EFFORT'),
     ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
   };
 }
@@ -237,6 +238,7 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
         'ENABLE_SMART_ROUTING_SAVINGS',
         'ENABLE_SMART_ROUTER_AUTO_MODE',
         'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
+        'ENABLE_SMART_ROUTING_EFFORT',
         'ROUTER_POLICIES_VERSION',
       ]) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
@@ -315,6 +317,7 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   try { await $.env.set('ENABLE_SMART_ROUTING_SAVINGS', env.ENABLE_SMART_ROUTING_SAVINGS); } catch {}
   await $.env.set('ENABLE_SMART_ROUTER_AUTO_MODE', env.ENABLE_SMART_ROUTER_AUTO_MODE);
   await $.env.set('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', env.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI);
+  await $.env.set('ENABLE_SMART_ROUTING_EFFORT', env.ENABLE_SMART_ROUTING_EFFORT);
   await $.env.set('ROUTER_POLICIES_VERSION', env.ROUTER_POLICIES_VERSION);
   // `CLAUDE_CODE_EXTRA_BODY` is never written here: the guard denies that variable to the user
   // tier, and ug's managed recipe mod owns it at the policy tier instead.
@@ -360,6 +363,9 @@ async function setRouting(
     ENABLE_SMART_ROUTING_SAVINGS: enabled ? original('ENABLE_SMART_ROUTING_SAVINGS') : '0',
     ENABLE_SMART_ROUTER_AUTO_MODE: original('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
+    // The routed-effort opt-out is the user's own preference; it rides across
+    // routing toggles like the policy version instead of being unset to the default.
+    ENABLE_SMART_ROUTING_EFFORT: original('ENABLE_SMART_ROUTING_EFFORT'),
     // The preset-scoped policy version is preserved across toggles, never cleared.
     ROUTER_POLICIES_VERSION: original('ROUTER_POLICIES_VERSION'),
   };
