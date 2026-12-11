@@ -126,7 +126,7 @@ def test_explanation_roundtrip_does_not_change_subagent_selection(
     caplog.set_level("DEBUG", logger="ucode.smart_routing.routing")
     selected = "system.ai.model-b"
     calls = []
-    original = {"prompt": "inspect parser", "subagent_type": "general-purpose", "model": "opus"}
+    original = {"prompt": "inspect parser", "subagent_type": "general-purpose", "model": "inherit"}
     payload = {
         "session_id": "s1",
         "tool_use_id": "t1",
@@ -2379,11 +2379,11 @@ class TestSubagentRouting:
         output = v2.route_claude_subagent(
             {
                 "tool_name": "Agent",
-                "tool_use_id": "original-sonnet-call",
+                "tool_use_id": "inherit-model-call",
                 "tool_input": {
                     "subagent_type": "Explore",
                     **assignment,
-                    "model": "sonnet",
+                    "model": "inherit",
                 },
             },
             workspace="https://example.com",
@@ -2407,9 +2407,9 @@ class TestSubagentRouting:
         assert output == {"model": "system.ai.claude-opus-4-8", "rationale": ""}
         decision_record = json.loads(decisions_path.read_text())
         assert decision_record["requested_model"] == "system.ai.claude-opus-4-8"
-        assert decision_record["original_model"] == "sonnet"
+        assert decision_record["original_model"] == "inherit"
         assert decision_record["original_subagent_type"] == "Explore"
-        assert decision_record["tool_use_id"] == "original-sonnet-call"
+        assert decision_record["tool_use_id"] == "inherit-model-call"
 
     def test_label_only_agent_keeps_requested_model(self, tmp_path, monkeypatch):
         decisions_path = tmp_path / "decisions.jsonl"
@@ -2435,6 +2435,69 @@ class TestSubagentRouting:
         select.assert_not_called()
         assert json.dumps(payload) == original
         assert not decisions_path.exists()
+
+    def test_named_model_keeps_the_callers_choice(self, tmp_path, monkeypatch):
+        decisions_path = tmp_path / "decisions.jsonl"
+        monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions_path)
+
+        def unexpected_select(*args, **kwargs):
+            pytest.fail("Router must not be consulted for a named model")
+
+        monkeypatch.setattr(routing, "select_route", unexpected_select)
+        payload = {
+            "tool_name": "Agent",
+            "tool_use_id": "named-opus-call",
+            "tool_input": {
+                "subagent_type": "general-purpose",
+                "prompt": "inspect the parser",
+                "model": "opus",
+            },
+        }
+        original = json.dumps(payload)
+
+        assert (
+            v2.route_claude_subagent(
+                payload,
+                workspace="https://example.com",
+                token="token",
+                available_models=["system.ai.claude-opus-4-8"],
+                audit_decision=True,
+            )
+            is None
+        )
+        assert json.dumps(payload) == original
+        assert not decisions_path.exists()
+
+    @pytest.mark.parametrize(
+        "model", ["", "inherit", " Inherit ", None], ids=["empty", "inherit", "padded", "absent"]
+    )
+    def test_blank_or_inherit_model_still_routes(self, tmp_path, monkeypatch, model):
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+        monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+        decision = routing.RoutingDecision(
+            model="system.ai.claude-opus-4-8", rationale="Selected by router."
+        )
+        monkeypatch.setattr(routing, "select_route", lambda *args, **kwargs: (decision, None))
+        tool_input = {"subagent_type": "general-purpose", "prompt": "inspect the parser"}
+        if model is not None:
+            tool_input["model"] = model
+        payload = {
+            "tool_name": "Agent",
+            "tool_use_id": "blank-model-call",
+            "tool_input": tool_input,
+        }
+
+        output = v2.route_claude_subagent(
+            payload,
+            workspace="https://example.com",
+            token="token",
+            available_models=["system.ai.claude-opus-4-8"],
+            audit_decision=True,
+        )
+
+        assert output["model"] == "system.ai.claude-opus-4-8"
+        decision_record = json.loads((tmp_path / "decisions.jsonl").read_text())
+        assert decision_record["original_model"] == model
 
     def test_decision_log_keeps_the_request_menu_and_router(self, tmp_path, monkeypatch):
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -2552,7 +2615,7 @@ class TestSubagentRouting:
         output = v2.route_claude_subagent(
             {
                 "tool_name": "Agent",
-                "tool_input": {"prompt": "inspect the parser", "model": "sonnet"},
+                "tool_input": {"prompt": "inspect the parser", "model": "inherit"},
             },
             workspace="https://example.com",
             token="token",

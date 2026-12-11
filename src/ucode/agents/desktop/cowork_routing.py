@@ -374,7 +374,8 @@ def hook_output(payload: object, config: dict) -> dict:
                 "additionalContext": (
                     "Unity Gateway Smart Routing is enabled for fresh general-purpose "
                     "subagents. The parent model stays unchanged. Delegate normally; the "
-                    "routing hook selects a child model. Specialized and resumed agents "
+                    "routing hook selects a child model only for spawns that name no model, "
+                    "and keeps a model a spawn names. Specialized and resumed agents "
                     "keep their original behavior."
                 ),
             }
@@ -449,6 +450,9 @@ def _eligible_spawn(payload: dict) -> bool:
     ):
         return False
     if tool_input.get("resume") or routing.spawn_assignment(tool_input) is None:
+        return False
+    # A caller-named model is an explicit choice; the shared router keeps it silently.
+    if routing.explicit_spawn_model(tool_input.get("model")) is not None:
         return False
     allowed = {
         "general-purpose",
