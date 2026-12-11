@@ -64,6 +64,56 @@ def test_guest_boot_observer_handles_split_markers_and_log_rotation(tmp_path):
     assert not json.loads(output.read_text()).get("lostUnreadData")
 
 
+def test_guest_boot_timeline_retains_repeated_milestones_without_private_text(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "inference-file")
+    log.write_bytes(b"[coworkd] starting coworkd private-token\nNET: Registered PF_VSOCK ")
+    observer.observe()
+    with log.open("ab") as stream:
+        stream.write(b"protocol family private-prompt\n[coworkd] starting coworkd\n")
+    observer.observe()
+    observer.observe()
+    log.unlink()
+    observer.observe()
+
+    text = output.read_text()
+    result = json.loads(text)
+    assert [event["event"] for event in result["timeline"]] == [
+        "coworkd_started",
+        "vsock_registered",
+        "coworkd_started",
+    ]
+    assert all(event["observedAt"] for event in result["timeline"])
+    assert result["status"] == "removed"
+    assert "private" not in text
+
+
+def test_guest_boot_timeline_handles_marker_split_by_kernel_prefix(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "inference-file")
+    log.write_bytes(b"NET: Registered PF_VSOCK protocol famil[KER")
+    observer.observe()
+    with log.open("ab") as stream:
+        stream.write(b"NEL]y\n")
+    observer.observe()
+    assert [event["event"] for event in json.loads(output.read_text())["timeline"]] == [
+        "vsock_registered"
+    ]
+
+
+def test_guest_boot_timeline_is_bounded(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "inference-file")
+    log.write_bytes(b"[coworkd] starting coworkd\n" * 1000)
+    observer.observe()
+    result = json.loads(output.read_text())
+    assert 0 < len(result["timeline"]) < 1000
+    assert result["timelineTruncated"] is True
+
+
 def test_guest_boot_observer_drains_output_larger_than_one_read(tmp_path):
     log = tmp_path / "coworkd.log"
     output = tmp_path / "guest-boot.json"
@@ -199,7 +249,7 @@ log, output = map(Path, sys.argv[2:])
 observer = GuestBootObserver(log, output, "routing-off")
 def fail(capability):
     assert capability == "routing-off"
-    log.write_bytes(b"[KERNEL] Kernel panic\\n")
+    log.write_bytes(b"[KERNEL] Kernel panic private-token\\n[coworkd] starting coworkd\\n")
     raise RuntimeError("original probe failure")
 try:
     run_observed("routing-off", observer, fail)
@@ -217,4 +267,8 @@ else:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "kernel_panic" in json.loads(output.read_text())["events"]
+    text = output.read_text()
+    evidence = json.loads(text)
+    assert "kernel_panic" in evidence["events"]
+    assert [event["event"] for event in evidence["timeline"]] == ["kernel_panic", "coworkd_started"]
+    assert "private-token" not in text
