@@ -63,6 +63,7 @@ _SOURCE_FILES = (
     "app-system-proxy.mjs",
     "app-seat-relay.mjs",
     "app-seat-redirect.mjs",
+    "app-seat-github.mjs",
 )
 # The app unloads the extension within about 3 s of its settings keys going away. Deleting the
 # directory first leaves the running extensions serving open chats until a new chat starts.
@@ -135,6 +136,8 @@ class PluginConfig:
     # ug's own User-Agent (`ucode/<v> (<platform>)`); the relay puts the runtime's product tokens
     # between the two, so the gateway attributes the call to Copilot at the runtime's version.
     user_agent: str | None = None
+    # The GitHub CLI the extension asks for the app's account's GitHub token, from app 1.6 on.
+    gh_path: str | None = None
 
 
 def copilot_settings_path() -> Path:
@@ -242,6 +245,7 @@ def extension_config(config: PluginConfig) -> dict:
         "ugPath": config.ug_path,
         "pathDirs": list(config.path_dirs),
         "databricksPath": config.databricks_path,
+        "ghPath": config.gh_path,
         "loginHint": _login_hint(config),
         "missingUgHint": _missing_ug_hint(config),
         "app": {
@@ -273,6 +277,8 @@ _EXTENSION_STATE_FILES = (
     "seat-relay-requests.json",
     "seat-relay-debug.log",
     "seat-relay-debug.log.1",
+    "seat-catalog.json",
+    "seat-checked.json",
 )
 _STAGING_PREFIX = ".staging-"
 _REPLACED_PREFIX = ".replaced-"
@@ -496,6 +502,12 @@ class RuntimeState:
     join: str | None
     time: str | None
     error: str | None = None
+    # The seat relay's models as ug's rows (models "seat" or "seat_failed"): the GitHub account the
+    # app is signed in as, and why the last start couldn't serve them.
+    seat_login: str | None = None
+    seat_host: str | None = None
+    seat_error: str | None = None
+    seat_message: str | None = None
 
     @property
     def models_refused(self) -> bool:
@@ -509,7 +521,7 @@ class RuntimeState:
 
 
 # The first Copilot runtime (app 1.6) that refuses an extension's redirect of the session's GitHub
-# Copilot calls.
+# Copilot calls. From it on, the extension serves the relay's models as ug's own rows instead.
 SEAT_RELAY_REFUSED_SINCE = (1, 0, 119)
 
 
@@ -533,6 +545,12 @@ def runtime_state(root: Path | None = None) -> RuntimeState | None:
         return value if isinstance(value, str) else None
 
     refused = data.get("refused")
+    seat = data.get("seat") if isinstance(data.get("seat"), dict) else {}
+
+    def seat_text(name: str) -> str | None:
+        value = seat.get(name)
+        return value if isinstance(value, str) and value else None
+
     return RuntimeState(
         runtime_version=text("runtimeVersion"),
         models=text("models"),
@@ -542,6 +560,10 @@ def runtime_state(root: Path | None = None) -> RuntimeState | None:
         join=text("join"),
         time=text("time"),
         error=text("error"),
+        seat_login=seat_text("login"),
+        seat_host=seat_text("host"),
+        seat_error=seat_text("error"),
+        seat_message=seat_text("message"),
     )
 
 
@@ -594,6 +616,13 @@ def seat_relay_provider(root: Path | None = None) -> str | None:
     relay = config.get("seatRelay") if config is not None else None
     service = relay.get("providerService") if isinstance(relay, dict) else None
     return service if isinstance(service, str) and service else None
+
+
+def gh_path(root: Path | None = None) -> str | None:
+    """The GitHub CLI the installed extension runs for the app's GitHub token, if configure found one."""
+    config = _read_extension_config(root or plugin_root())
+    path = config.get("ghPath") if config is not None else None
+    return path if isinstance(path, str) and path else None
 
 
 def remove_headers_provider(settings_path: Path | None = None) -> bool:

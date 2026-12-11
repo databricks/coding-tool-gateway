@@ -222,6 +222,27 @@ class TestCopilotAppCheck:
             "plugin installed, models registered (app 1.6.2), Copilot runtime 1.0.119-3"
         )
 
+    def test_seat_models_served_as_rows_are_ok(self):
+        from ucode.agents.desktop.setup import CopilotAppStatus
+
+        check = self._check(
+            CopilotAppStatus("plugin installed, models through main.seats as Octo (app 1.7.0)"),
+            runtime="1.0.124-3",
+        )
+
+        assert check.status == "ok"
+
+    def test_seat_models_without_the_github_cli_warn(self):
+        from ucode.agents.desktop.setup import CopilotAppStatus
+
+        warning = "The GitHub CLI isn't signed in as Octo, the GitHub account the app uses."
+        check = self._check(
+            CopilotAppStatus("plugin installed, models through main.seats as Octo", (warning,))
+        )
+
+        assert check.status == "warn"
+        assert check.detail.endswith(warning)
+
     def test_a_refusal_warns_with_its_reason(self):
         from ucode.agents.desktop.setup import CopilotAppStatus
 

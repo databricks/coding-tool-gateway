@@ -364,7 +364,7 @@ class TestPluginRows:
                 for row in provider.models
             ]
         assert set(copilot_app.OWNED_PROVIDER_IDS) >= {r.provider["id"] for r in rows}
-        assert len(copilot_app.OWNED_PROVIDER_IDS) == 3
+        assert len(copilot_app.OWNED_PROVIDER_IDS) == 6
 
     def test_the_plugin_rows_and_the_picker_rows_agree(self):
         desired = copilot_app.desired_providers(

@@ -133,7 +133,11 @@ class DesiredProviders:
 
 
 # ``PluginConfig.owned_provider_ids``: every provider id ug may have written to the app.
-OWNED_PROVIDER_IDS = tuple(_provider_id(spec.key) for spec in _PROVIDERS)
+# The seat-relay rows the extension writes itself (app-seat-github.mjs SEAT_PROVIDERS).
+_SEAT_PROVIDER_KEYS = ("seat-claude", "seat-gpt", "seat-other")
+OWNED_PROVIDER_IDS = tuple(_provider_id(spec.key) for spec in _PROVIDERS) + tuple(
+    _provider_id(key) for key in _SEAT_PROVIDER_KEYS
+)
 
 
 def copilot_home() -> Path:

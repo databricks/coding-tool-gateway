@@ -267,6 +267,7 @@ class TestWritePlugin:
             "app-system-proxy.mjs",
             "app-seat-relay.mjs",
             "app-seat-redirect.mjs",
+            "app-seat-github.mjs",
             "config.json",
         }
         assert (extension / "extension.mjs").read_text() == (
@@ -619,6 +620,7 @@ class TestExtensionSource:
             "app-system-proxy.mjs",
             "app-seat-relay.mjs",
             "app-seat-redirect.mjs",
+            "app-seat-github.mjs",
         ],
     )
     def test_syntax(self, name):

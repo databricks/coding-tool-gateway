@@ -689,6 +689,7 @@ def copilot_app_plugin_config(
         owned_provider_ids=copilot_app.OWNED_PROVIDER_IDS,
         seat_relay=seat_relay,
         user_agent=ucode_user_agent(ug_version()) if seat_relay else None,
+        gh_path=shutil.which("gh") if seat_relay else None,
     )
 
 
@@ -712,6 +713,62 @@ def _seat_relay_warning(provider: str) -> str:
     return (
         f"The GitHub Copilot app isn't set up to route its GitHub Copilot models through "
         f"{provider}. Run `ug configure --agents copilot` again."
+    )
+
+
+def _copilot_app_seat_rows(runtime: copilot_app_plugin.RuntimeState | None) -> bool:
+    """Whether the app's runtime refuses the seat relay's redirect, so ug's plugin serves the
+    relay's models as its own rows, signed in with the GitHub CLI."""
+    bundled = copilot_app_runtime_version()
+    runtime = _current_runtime_state(runtime, bundled)
+    return copilot_app_plugin.runtime_refuses_seat_relay(
+        bundled or (runtime.runtime_version if runtime else None)
+    )
+
+
+def _copilot_app_gh_problem(
+    runtime: copilot_app_plugin.RuntimeState | None, provider: str
+) -> str | None:
+    """Why the GitHub CLI can't sign in the app's GitHub Copilot models through ``provider``, as far
+    as ug can tell with the app closed: gh is missing, or isn't signed in as the GitHub account the
+    plugin last saw in the app. ug only checks that gh has a token for that account; it never
+    reads it."""
+    needs = (
+        f"The GitHub Copilot app gets GitHub Copilot models through {provider} only with the "
+        "GitHub CLI (gh) signed in as the GitHub account the app uses."
+    )
+    gh = shutil.which("gh")
+    if gh is None:
+        return (
+            f"{needs} Install it from https://cli.github.com, run `gh auth login`, then run "
+            "`ug configure --agents copilot` again."
+        )
+    if not copilot_app_plugin.gh_path():
+        return f"{needs} Run `ug configure --agents copilot` again, so ug's plugin finds {gh}."
+    login = runtime.seat_login if runtime else None
+    if not login:
+        return None
+    host = (runtime.seat_host if runtime else None) or "github.com"
+    try:
+        done = subprocess_cross_os.run(
+            [gh, "auth", "token", "--hostname", host, "--user", login],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode == 0:
+        return None
+    if "unknown flag" in (done.stderr or ""):
+        return (
+            f"{needs} This gh can't pick the account to use; update it to 2.40 or later, signed "
+            f"in as {login}."
+        )
+    return (
+        f"The GitHub CLI isn't signed in as {login}, the GitHub account the GitHub Copilot app "
+        f"uses, so the app gets no GitHub Copilot models through {provider}. Run `gh auth login "
+        f"--hostname {host}` as {login}."
     )
 
 
@@ -801,6 +858,27 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
         )
     runtime = copilot_app_plugin.runtime_state()
     version = copilot_app_version()
+    if relayed and _copilot_app_seat_rows(runtime):
+        print_kv(
+            "GitHub Copilot app",
+            f"installed ug's plugin; the app gets the GitHub Copilot models {provider} relays the "
+            "next time it starts the plugin",
+        )
+        print_note(
+            "The GitHub Copilot app doesn't let ug's plugin route its own GitHub Copilot models, so "
+            "the plugin adds them to the picker as its own, marked (Copilot via Databricks), and "
+            "signs them in with the GitHub CLI's token for the GitHub account the app uses."
+        )
+        print_note(
+            "In the GitHub Copilot app: open it (or start a new chat). It restarts once by itself "
+            "to load the models; then open the model picker -> Model > and choose one marked "
+            "(Copilot via Databricks). Run `ug status` with the app open to check they arrived."
+        )
+        if problem := _copilot_app_gh_problem(
+            _current_runtime_state(runtime, copilot_app_runtime_version()), provider
+        ):
+            print_warning(problem)
+        return
     if relayed and (refusal := _copilot_app_refusal(runtime, version, seat_relay=provider)):
         print_kv("GitHub Copilot app", "installed ug's plugin, but the app can't use it yet")
         print_warning(refusal)
@@ -992,9 +1070,10 @@ def _copilot_app_refusal(
     runtime = _current_runtime_state(runtime, bundled)
     runtime_version = bundled or (runtime.runtime_version if runtime else None)
     if seat_relay:
-        refused = copilot_app_plugin.runtime_refuses_seat_relay(bundled) or bool(
-            runtime and runtime.seat_relay_refused
-        )
+        # From the runtime that refuses the redirect on, the plugin serves the relay's models itself.
+        if copilot_app_plugin.runtime_refuses_seat_relay(runtime_version):
+            return None
+        refused = bool(runtime and runtime.seat_relay_refused)
         what = (
             f"route its GitHub Copilot models through {seat_relay}, so they go to GitHub directly"
         )
@@ -1008,6 +1087,27 @@ def _copilot_app_refusal(
         f"{_copilot_app_name(version)} doesn't let ug's plugin {what}{detail}. Use `ug copilot` or "
         "GitHub Copilot in VS Code for now."
     )
+
+
+def _copilot_app_seat_status(
+    runtime: copilot_app_plugin.RuntimeState | None, provider: str, warnings: list[str]
+) -> str:
+    """The models part of the app's row when ug's plugin serves ``provider``'s relayed models as its
+    own rows, adding to ``warnings`` why they don't work."""
+    runtime = _current_runtime_state(runtime, copilot_app_runtime_version())
+    if runtime and runtime.models == "seat_failed":
+        reason = runtime.seat_message or runtime.seat_error or "unknown"
+        warnings.append(
+            f"The GitHub Copilot app's last chat got no GitHub Copilot models through {provider}: "
+            f"{reason}"
+        )
+        return f"not through {provider}"
+    if problem := _copilot_app_gh_problem(runtime, provider):
+        warnings.append(problem)
+    if runtime and runtime.models == "seat":
+        login = f" as {runtime.seat_login}" if runtime.seat_login else ""
+        return f"through {provider}{login}"
+    return "pending until the app's next chat"
 
 
 _COPILOT_APP_NOT_REGISTERED = (
@@ -1043,7 +1143,11 @@ def copilot_app_status(
     version = copilot_app_version()
     try:
         if provider and _uses_seat_relay(state, provider):
-            if refusal := _copilot_app_refusal(runtime, version, seat_relay=provider):
+            if copilot_app_plugin.seat_relay_provider() == provider and _copilot_app_seat_rows(
+                runtime
+            ):
+                registration = _copilot_app_seat_status(runtime, provider, warnings)
+            elif refusal := _copilot_app_refusal(runtime, version, seat_relay=provider):
                 registration = "not through the seat relay (the app refuses it)"
                 warnings.append(refusal)
             elif copilot_app_plugin.seat_relay_provider() == provider:

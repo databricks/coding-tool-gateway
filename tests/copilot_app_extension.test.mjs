@@ -36,8 +36,12 @@ const PLUGIN_FILES = [
   "app-system-proxy.mjs",
   "app-seat-relay.mjs",
   "app-seat-redirect.mjs",
+  "app-seat-github.mjs",
 ];
 const CLAUDE = "11111111-1111-5111-8111-111111111111";
+const SEAT_CATALOG = [
+  { id: "gpt-4.1", name: "GPT-4.1", capabilities: { type: "chat", limits: { max_prompt_tokens: 128000 } }, supported_endpoints: ["/chat/completions"], policy: { state: "enabled" } },
+];
 const LOGIN_HINT = "Run `databricks auth login` and restart the app.";
 // Variables a Copilot CLI session running these tests would pass on, which change the extension's mode.
 const INHERITED_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "COPILOT_EXTENSION_SANDBOXED", "COPILOT_CLI_BINARY_VERSION"];
@@ -88,7 +92,7 @@ export async function joinSession(options = {}) {
           return { models: [], selectionIds: [] };
         },
       },
-      gitHubAuth: { getStatus: async () => ({ host: "github.com", copilotPlan: "business" }) },
+      gitHubAuth: { getStatus: async () => JSON.parse(process.env.UG_FAKE_GITHUB_STATUS || '{"host":"github.com","copilotPlan":"business"}') },
     },
   };
 }
@@ -98,6 +102,16 @@ const REGISTER = `
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 const fake = pathToFileURL(process.env.UG_FAKE_SDK).href;
+// GitHub's account lookup, answered for the one token the fake gh hands out.
+if (process.env.UG_FAKE_GITHUB_USER) {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url) !== "https://api.github.com/user") return real(url, init);
+    const [token, login] = process.env.UG_FAKE_GITHUB_USER.split(" ");
+    if (init?.headers?.Authorization !== "Bearer " + token) return new Response("{}", { status: 401 });
+    return Response.json({ login });
+  };
+}
 const slow = { "./app-host.mjs": process.env.UG_FAKE_HOST, "./app-proxy.mjs": process.env.UG_FAKE_PROXY };
 registerHooks({
   resolve: (specifier, context, next) => {
@@ -129,6 +143,17 @@ export async function detectLoopbackProxy() {
   return { captured: false, reason: null };
 }
 `;
+// gh for one account: \`gh auth token --hostname github.com --user <UG_FAKE_GH_USER>\` prints its token.
+const FAKE_GH = `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+appendFileSync(process.env.UG_FAKE_LOG, JSON.stringify({ kind: "gh", args: process.argv.slice(2) }) + "\\n");
+const user = process.argv[process.argv.indexOf("--user") + 1];
+if (user !== process.env.UG_FAKE_GH_USER) {
+  process.stderr.write("no oauth token found for github.com account " + user + "\\n");
+  process.exit(1);
+}
+process.stdout.write("gho_fake-gh-token\\n");
+`;
 const TOKEN_COMMAND = `
 import { appendFileSync } from "node:fs";
 appendFileSync(process.env.UG_FAKE_LOG, JSON.stringify({ kind: "token-command", args: process.argv.slice(2) }) + "\\n");
@@ -151,7 +176,7 @@ function startGateway(t) {
     req.on("end", () => {
       gateway.requests.push({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() });
       res.writeHead(200, { "content-type": "application/json" });
-      res.end("{}");
+      res.end(req.url === "/ai-gateway/v1/models" ? JSON.stringify({ data: SEAT_CATALOG }) : "{}");
     });
   });
   t.after(() => server.close());
@@ -170,6 +195,7 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
   writeFileSync(join(dir, "fake-sdk.mjs"), FAKE_SDK);
   writeFileSync(join(dir, "register.mjs"), REGISTER);
   writeFileSync(join(dir, "token.mjs"), TOKEN_COMMAND);
+  writeFileSync(join(dir, "gh"), FAKE_GH, { mode: 0o755 });
   writeFileSync(join(dir, "slow-host.mjs"), SLOW_HOST);
   writeFileSync(join(dir, "slow-proxy.mjs"), SLOW_PROXY);
   const gateway = await startGateway(t);
@@ -186,6 +212,7 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
       app: { providers: [rows(CLAUDE, "claude")], ownedProviderIds: [CLAUDE] },
       seatRelay: { gatewayBase: gateway.base, providerService: "main.default.seat", askGitHub: false, userAgent: "ucode/1.0 (linux; x86_64)" },
       ...config,
+      ...(config.ghPath === "<dir>/gh" ? { ghPath: join(dir, "gh") } : {}),
     }),
   );
   if (rawConfig !== undefined) writeFileSync(join(dir, "config.json"), rawConfig);
@@ -596,27 +623,70 @@ test("a runtime that refuses the sync as well gets ug's rows taken out of the pi
   assert.ok(!sawRestartHint(run.entries()));
 });
 
-test("a runtime that refuses the seat relay's redirect is recorded and the session warned, with nothing left to clear", async (t) => {
-  const run = await setup(t, { config: { providers: [], models: [], app: { providers: [], ownedProviderIds: [CLAUDE] } }, env: RUNTIME_119 });
-  const warned = (entries) => kinds(entries, "log").some((entry) => /doesn't let ug's plugin redirect/.test(entry.message));
-  await run.waitFor((entries) => warned(entries) && existsSync(join(run.dir, RUNTIME_STATE_FILE)) && run.sessions().length > 0);
+const SIGNED_IN = JSON.stringify({ isAuthenticated: true, host: "github.com", login: "Octo", copilotUser: { endpoints: { api: "https://api.individual.githubcopilot.com" } } });
+
+function seatSetup(t, { ghUser = "Octo", githubUser = "octo", events = [] } = {}) {
+  return setup(t, {
+    config: { providers: [], models: [], app: { providers: [], ownedProviderIds: [CLAUDE] }, ghPath: "<dir>/gh" },
+    env: { ...RUNTIME_119, UG_FAKE_GITHUB_STATUS: SIGNED_IN, UG_FAKE_GH_USER: ghUser, UG_FAKE_GITHUB_USER: `gho_fake-gh-token ${githubUser}` },
+    events,
+  });
+}
+
+test("from runtime 1.0.119 the relay's models are ug's rows, signed in with gh's token for the app's account", async (t) => {
+  const run = await seatSetup(t);
+  await run.waitFor((entries) => kinds(entries, "sync").length > 0 && run.app.providers.size > 0 && existsSync(join(run.dir, RUNTIME_STATE_FILE)));
   await run.terminate();
 
   const entries = run.entries();
-  assert.deepEqual(kinds(entries, "join"), [{ kind: "join", providers: [], models: null }]);
-  assert.equal(kinds(entries, "update").length, 1);
-  assert.equal(kinds(entries, "log").filter((entry) => entry.level === "error" && /doesn't let ug's plugin redirect/.test(entry.message)).length, 1);
+  assert.equal(kinds(entries, "update").length, 0);
+  assert.deepEqual(kinds(entries, "gh")[0].args, ["auth", "token", "--hostname", "github.com", "--user", "Octo"]);
+  const [{ request }] = kinds(entries, "sync");
+  assert.deepEqual(request.models.map((model) => [model.id, model.wireModel, model.name]), [["databricks.gpt-4.1", "gpt-4.1", "GPT-4.1 (Copilot via Databricks)"]]);
+  const [provider] = request.providers;
+  assert.equal(provider.bearerToken, "gho_fake-gh-token");
+  assert.equal(provider.baseUrl, `${run.gateway.base}/ai-gateway/openai/v1`);
+  assert.equal(provider.headers["x-databricks-ai-gateway-token"], "Bearer dbx");
+  assert.equal(provider.headers["databricks-model-provider-service"], "main.default.seat");
+  assert.equal(provider.headers["x-databricks-github-copilot-api-host"], "api.individual.githubcopilot.com");
+  assert.equal(provider.headers["session-id"], "session-1");
+  const [models] = run.gateway.requests;
+  assert.equal(models.url, "/ai-gateway/v1/models");
+  assert.equal(models.headers.authorization, "Bearer gho_fake-gh-token");
+  assert.deepEqual([...run.app.providers.keys()], [provider.name]);
   const state = run.runtime();
-  assert.equal(state.models, "none");
-  assert.deepEqual(state.refused, ["github.copilotUrl"]);
-  assert.equal(run.sessions().at(-1).redirect, "refused");
+  assert.equal(state.models, "seat");
+  assert.deepEqual(state.seat, { login: "Octo", host: "github.com" });
+  for (const file of [DEBUG_LOG_FILE, RUNTIME_STATE_FILE, "seat-checked.json", "seat-catalog.json", "app-sync.json"]) {
+    assert.ok(!readFileSync(join(run.dir, file), "utf8").includes("gho_fake-gh-token"), `GitHub token in ${file}`);
+  }
+});
 
-  // The next turn of the same chat starts a new extension, which doesn't tell the chat again.
-  const again = spawnAgain(t, run);
-  await again.waitFor(() => run.sessions().length > 1);
-  again.child.kill("SIGTERM");
-  await again.exited;
-  assert.ok(!kinds(run.entries(), "log").some((entry) => /doesn't let ug's plugin redirect/.test(entry.message)));
+test("when gh isn't signed in as the app's account, nothing is served and the chat and ug status are told why", async (t) => {
+  const run = await seatSetup(t, { ghUser: "someone-else", events: [{ type: "session.error", data: { statusCode: 401 } }] });
+  const told = (entries) => kinds(entries, "log").filter((entry) => entry.level === "error" && /aren't available: the GitHub CLI isn't signed in as Octo/.test(entry.message));
+  await run.waitFor((entries) => told(entries).length >= 2 && existsSync(join(run.dir, RUNTIME_STATE_FILE)));
+  await run.terminate();
+
+  const entries = run.entries();
+  assert.equal(kinds(entries, "sync").length, 0);
+  assert.equal(run.app.providers.size, 0);
+  assert.match(told(entries)[0].message, /^Databricks: GitHub Copilot models through main\.default\.seat aren't available: .*`gh auth login --hostname github\.com` as Octo/);
+  const state = run.runtime();
+  assert.equal(state.models, "seat_failed");
+  assert.equal(state.seat.login, "Octo");
+  assert.equal(state.seat.error, "gh_no_account");
+  assert.match(state.seat.message, /isn't signed in as Octo/);
+});
+
+test("a gh token GitHub says is another account's is never used", async (t) => {
+  const run = await seatSetup(t, { githubUser: "mallory" });
+  await run.waitFor(() => existsSync(join(run.dir, RUNTIME_STATE_FILE)));
+  await run.terminate();
+
+  assert.equal(kinds(run.entries(), "sync").length, 0);
+  assert.equal(run.gateway.requests.length, 0);
+  assert.equal(run.runtime().seat.error, "gh_other_account");
 });
 
 test("an extension that dies holding the sync lock doesn't stop the next one's sync", async (t) => {

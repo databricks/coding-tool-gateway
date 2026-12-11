@@ -27,6 +27,7 @@ import {
   redirectRefusedBefore,
   redirectSkipReason,
 } from "./app-seat-redirect.mjs";
+import { SeatError, seatFailure, serveSeatModels } from "./app-seat-github.mjs";
 import { shutdownBeforeTerminating } from "./app-state.mjs";
 import {
   buildProviders,
@@ -35,6 +36,7 @@ import {
   isAuthRejection,
   loadConfig,
   withLoginHint,
+  withSessionId,
 } from "./ug-plugin.mjs";
 
 const stateDir = fileURLToPath(new URL(".", import.meta.url));
@@ -185,10 +187,14 @@ async function main() {
   let redirect = null;
   let listening = null;
   const tokenSource = createTokenSource(config);
-  const skip = redirectSkipReason(config);
+  const version = runtimeVersion();
+  // From the runtime that refuses an extension's copilotUrl on, the relay's models are ug's own
+  // rows, signed in with the GitHub CLI's token for the app's account.
+  const seatRows = Boolean(config.seatRelay) && versionAtLeast(version, SYNC_SINCE) === true;
+  const skip = seatRows ? "seat rows" : redirectSkipReason(config);
   const sandboxed = skip === "sandboxed";
   debug("redirect.gate", { skip });
-  if (!sandboxed) {
+  if (!sandboxed && !seatRows) {
     try {
       redirect = createSeatRedirect(config, {
         tokenSource,
@@ -235,7 +241,6 @@ async function main() {
     redirect = null;
   }
   shutdownBeforeTerminating(redirect ? [(ms) => redirect.shutdown(ms)] : []);
-  const version = runtimeVersion();
   const recorded = readRuntimeState(stateDir);
   const mode = joinMode({ version, recorded });
   const joining = Date.now();
@@ -288,15 +293,51 @@ async function main() {
     await redirect?.close();
     return;
   }
+  let seat = null;
+  let seatMessage = null;
+  const seatFailed = (error) => {
+    const message = error instanceof SeatError ? error.message : `ug couldn't set them up: ${error?.message ?? error}`;
+    debug("seat.failed", { code: error?.code ?? null, message: redact(message) });
+    seatMessage = seatFailure(config.seatRelay.providerService, message);
+    return message;
+  };
+  if (seatRows) {
+    try {
+      seat = await serveSeatModels(session, {
+        config,
+        token: bearerTokenProvider,
+        invalidate: (rejected) => tokenSource.invalidate(rejected),
+        sessionHeaders: withSessionId({}, process.env.SESSION_ID),
+        stateDir,
+        debug,
+        onError: seatFailed,
+      });
+      runtime.models = "seat";
+      runtime.seat = { login: seat.account.login, host: seat.account.host };
+      debug("seat.served", { login: seat.account.login });
+    } catch (error) {
+      const message = seatFailed(error);
+      runtime.models = "seat_failed";
+      runtime.seat = {
+        ...(error?.account ? { login: error.account.login, host: error.account.host } : {}),
+        error: error?.code ?? "error",
+        message: redact(message),
+      };
+      say(seatMessage);
+    }
+  }
+  const rowsConfig = seat?.rowsConfig ?? config;
   // Rows whose session has no provider for them only fail, so a runtime that refused the models
   // gets none.
   const restart =
-    joined.models === "refused"
+    seatRows && !seat
+      ? Promise.resolve(null)
+      : joined.models === "refused"
       ? withRetries(() => withdrawInBackground(config, syncOptions, logSyncFailure)).then((result) => {
           debug("withdraw", { result });
           return null;
         })
-      : withRetries(() => syncInBackground(config, syncOptions, logSyncFailure)).then((synced) => {
+      : withRetries(() => syncInBackground(rowsConfig, syncOptions, logSyncFailure)).then((synced) => {
           debug("sync", { result: synced });
           if (synced !== "changed") return null;
           return launchRestart({ ...syncOptions, ugPath: config.ugPath }).then((launched) => {
@@ -327,19 +368,34 @@ async function main() {
     if (!isAuthRejection(event)) return;
     debug("token.invalidate", { type: event.type, statusCode: event.data?.statusCode });
     tokenSource.invalidate();
-    if (joined.sync) {
+    const sync = seat?.sync ?? joined.sync;
+    if (sync) {
       // The session's providers carry the rejected token until the next sync.
-      const resynced = joined.sync.refresh("rejected");
+      const resynced = sync.refresh("rejected");
       // App 1.6 shows an extension's error-level lines in the chat, and not its warnings.
       if (event.type === "session.error") {
-        resynced.then((synced) => synced && say(joined.sync.rejectedAgain ? config.loginHint : RESYNCED_MESSAGE));
+        resynced.then((synced) => {
+          if (synced) say(sync.rejectedAgain ? config.loginHint : RESYNCED_MESSAGE);
+          else if (seat && seatMessage) say(seatMessage);
+        });
       }
       return;
     }
-    // The app's own message for a 401 names Copilot's API-key settings, not Databricks sign-in.
-    if (event.type === "session.error") say(config.loginHint);
+    // The app's own message for a 401 names Copilot's API-key settings, not Databricks sign-in. A
+    // line logged before the chat's first turn isn't shown, so a seat failure is told again here.
+    if (event.type === "session.error") say(seatMessage ?? config.loginHint);
   });
-  const launched = await restart;
+  // The relay's list changed since the saved one: the session and the picker get the new rows.
+  const relisted = seat
+    ? seat.current.then(async (next) => {
+        if (!next) return null;
+        seat.sync = next.sync;
+        const synced = await withRetries(() => syncInBackground(next.rowsConfig, syncOptions, logSyncFailure));
+        debug("sync", { result: synced, why: "relisted" });
+        return synced === "changed" ? launchRestart({ ...syncOptions, ugPath: config.ugPath }) : null;
+      })
+    : Promise.resolve(null);
+  const launched = (await restart) ?? (await relisted);
   if (launched) await tellRestart(session, launched);
 }
 

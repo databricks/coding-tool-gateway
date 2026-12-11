@@ -59,7 +59,7 @@ const GITHUB_TOKEN_PREFIXES = ["gho_", "ghu_", "github_pat_", "tid="];
 const GITHUB_LOOKUP_PREFIXES = ["gho_", "ghu_", "github_pat_"];
 const COPILOT_API_HOST =
   /^(?:api(?:\.(?:individual|business|enterprise))?\.githubcopilot\.com|copilot-api\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com)$/;
-const GHE_ACCOUNT_HOST = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.ghe\.com$/;
+export const GHE_ACCOUNT_HOST = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.ghe\.com$/;
 // `copilotPlan` values seen or documented: individual, individual_pro, individual_pro_plus,
 // individual_max, free, business, enterprise; students and educators get an individual seat.
 const INDIVIDUAL_PLAN_PREFIXES = ["individual", "free", "pro", "student", "edu"];
