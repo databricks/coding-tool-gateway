@@ -969,6 +969,12 @@ by call ID. No age cutoff discards slow starts, and abandoned decisions cannot
 interfere with later identified results. Missing child models remain unknown;
 the parent hook's model is never used as the child's model. These are component
 checks, not live agent coverage.
+`test_integration_evidence.py` covers Claude routing evidence after a failed spawn:
+every selected decision needs an identified child or an explicit failure, and at
+least one identified child is required. Missing outcomes (including unrecorded
+abandonment), failures without a matching decision, unidentified successful results,
+and any child-model mismatch still fail. Unknown child models remain unknown.
+These offline helper checks do not establish a new live recovery run.
 `test_smart_router_session_log.py` covers per-session records, privacy, retention,
 permissions, failure handling and Claude subagent wiring; these are local component checks,
 not live agent, Windows, or gateway coverage.

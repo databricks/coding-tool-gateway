@@ -392,7 +392,7 @@ def assert_subagent_routed(
     child_ids: set[str] | None = None,
     file_read_evidence: bool = False,
 ) -> None:
-    """Require a real gateway decision correlated with an actual child start."""
+    """Require routed child evidence and account for every selected decision."""
     assert not file_read_evidence or (agent == "codex" and isinstance(task, FileTask)), (
         "file_read_evidence requires a Codex FileTask"
     )
@@ -488,12 +488,15 @@ def assert_subagent_routed(
             )
         return
     decision_ids = {decision["decision_id"] for decision in decisions}
-    routed_starts = [row for row in audit if row.get("decision_id") in decision_ids]
+    outcomes = [row for row in audit if row.get("decision_id") in decision_ids]
+    # Only an explicit failed spawn can lack a child. Successful recovery cannot
+    # explain other decisions with no recorded outcome.
+    routed_starts = [row for row in outcomes if row.get("event") != "subagent_failure"]
     assert routed_starts and all(row.get("agent_id") for row in routed_starts), audit
-    assert {row["decision_id"] for row in routed_starts} == decision_ids, (
-        "A routing decision had no identified child"
+    assert {row["decision_id"] for row in outcomes} == decision_ids, (
+        "A routing decision had neither an identified child nor an explicit failure"
     )
-    assert all(row.get("matches_router_decision") is not False for row in routed_starts), audit
+    assert all(row.get("matches_router_decision") is not False for row in outcomes), audit
     # Identity comes from the native spawn result, independently of its model.
     # Older clients may omit the resolved model; preserve that unknown verdict.
 

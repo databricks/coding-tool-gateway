@@ -610,6 +610,66 @@ def _claude_peer_delivery(child_id, value):
     }
 
 
+@pytest.mark.parametrize(
+    ("initial_outcome", "recovery_outcome", "accepted"),
+    [
+        ("failure", "match", True),
+        ("failure", "unknown-model", True),
+        ("failure", "mismatch", False),
+        ("failure", "failure", False),
+        ("missing", "match", False),
+        ("unmatched-failure", "match", False),
+        ("unidentified-child", "match", False),
+        ("mismatch", "match", False),
+        ("match", "match", True),
+        ("unknown-model", "match", True),
+    ],
+)
+def test_claude_routing_recovery_requires_an_outcome_for_every_decision(
+    tmp_path, initial_outcome, recovery_outcome, accepted
+):
+    decision_ids = ("initial", "recovery")
+    decisions = [
+        {
+            "decision_id": decision_id,
+            "session_id": "parent",
+            "requested_model": "routed-model",
+            "router_model": "routed-model",
+        }
+        for decision_id in decision_ids
+    ]
+    audit = []
+    for decision_id, outcome in zip(decision_ids, (initial_outcome, recovery_outcome), strict=True):
+        if outcome == "missing":
+            continue
+        failed = outcome in {"failure", "unmatched-failure"}
+        audit.append(
+            {
+                "event": "subagent_failure" if failed else "subagent_result",
+                "decision_id": None if outcome == "unmatched-failure" else decision_id,
+                "agent_id": None
+                if failed or outcome == "unidentified-child"
+                else f"{decision_id}-child",
+                "matches_router_decision": None
+                if failed or outcome == "unknown-model"
+                else outcome != "mismatch",
+            }
+        )
+    directory = tmp_path / ".ucode"
+    directory.mkdir(exist_ok=True)
+    for name, rows in (("decisions", decisions), ("audit", audit)):
+        (directory / f"claude-smart-routing-{name}.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows)
+        )
+    session = _Session(tmp_path)
+    task = SubagentCalculation("1+1", "2")
+    if accepted:
+        evidence.assert_subagent_routed(session, "claude", task)
+    else:
+        with pytest.raises(AssertionError):
+            evidence.assert_subagent_routed(session, "claude", task)
+
+
 @pytest.mark.parametrize("assignment_model", ["routed-model", "wrong-model"])
 def test_codex_routing_requires_the_assignment_child_model(tmp_path, assignment_model):
     task = SubagentCalculation("1+1", "2")
