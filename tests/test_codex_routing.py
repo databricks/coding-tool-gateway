@@ -391,7 +391,7 @@ def test_spawn_routes_on_plaintext_message_when_present(tmp_path, monkeypatch):
         "gAAAAABqqU8EOCRSZac8zPpmJqgyznI8gFYExjTbUKzfT9vq7EAz722mbQxTY2ctkVwoX69",
     ],
 )
-def test_spawn_without_plaintext_keeps_requested_model(tmp_path, monkeypatch, message):
+def test_spawn_without_plaintext_is_not_routed(tmp_path, monkeypatch, message):
     def unexpected_decision(*args, **kwargs):
         pytest.fail("Router must not receive a label or encrypted assignment")
 
