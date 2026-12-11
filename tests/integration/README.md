@@ -292,9 +292,10 @@ after reconfigure removes UG's ordinary discovery picker. Ordinary launches, oth
 an internal Auto flag alone, routing disabled, and print mode keep their existing catalog path.
 The live journey retains saved-model restart, successful inference, and no-router assertions.
 
-Comment-triggered `/integration-test <sha>` runs require the full 40-character reviewed SHA
-to exactly match the current PR head, member authorization, and a successful shared
-Security Scan for the same pinned PR commit before CI secrets are supplied.
+Comment-triggered `/integration-test` runs require member authorization and a successful shared
+Security Scan for the same pinned PR commit before CI secrets are supplied. Same-repository
+PRs accept an optional matching 7–40-character lowercase head SHA prefix. Fork PRs require
+`/integration-test <sha>` with the full 40-character reviewed SHA matching the current head.
 For fork PRs, authorization also requires GitHub's repository `pushed_at` to precede the
 comment's `created_at`. A push to any fork branch, equal timestamps, missing or malformed
 times, and API failures refuse the run. Same-repo reruns do not use this repository-wide check.
@@ -2656,11 +2657,12 @@ The separate comment-triggered `/ug-review` workflow runs the pinned Open Code R
 action through the Databricks gateway's Anthropic route. Adding `ug-review` or `code-review` also
 requests review on in-repository PRs. Members can request reviews on any PR; GitHub-classified
 `CONTRIBUTOR`s can request them on their own PR. `/integration-test <sha>` requires a member
-or owner and the full 40-character reviewed head SHA because it runs PR code with CI secrets.
+or owner because it runs PR code with CI secrets. Fork PRs require the full 40-character
+reviewed head SHA; same-repository PRs accept a bare command or matching lowercase 7–40-character prefix.
 `../test_comment_command_authorization.py` covers the job
 conditions with synthetic events, including bare and SHA-bearing commands whose syntax is
 then checked by the authorization step. `../test_integration_contract.py` executes that
-Bash step with synthetic GitHub CLI responses to check full-SHA approval and rejection,
+Bash step with synthetic GitHub CLI responses to check repository-specific SHA approval and rejection,
 not live GitHub delivery or contributor classification.
 `../test_ug_review_bot.py` covers gateway authentication,
 OIDC-authenticated npm-proxy configuration and credential cleanup, and the workflow

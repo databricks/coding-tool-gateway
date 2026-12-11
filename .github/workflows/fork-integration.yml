@@ -2,7 +2,7 @@ name: Fork integration
 
 # Only org members can run it, on any PR; outside contributors ask a member,
 # who reviews the changes first.
-# `/integration-test <sha>` requires the full SHA of the reviewed head commit.
+# `/integration-test [sha]` accepts an optional SHA; forks require the full reviewed head SHA.
 # The shared Security Scan must pass for that commit before CI secrets are supplied.
 # Workflow definitions always come from the default branch.
 on:
@@ -48,18 +48,20 @@ jobs:
             echo "::error::$1"
             exit 1
           }
-          [[ "$COMMENT_BODY" =~ ^/integration-test[[:space:]]+([0-9a-f]{40})[[:space:]]*$ ]] \
-            || refuse "use \`/integration-test <sha>\` with the full 40-character SHA of the head commit you reviewed."
-          requested="${BASH_REMATCH[1]}"
+          [[ "$COMMENT_BODY" =~ ^/integration-test([[:space:]]+([0-9a-f]{7,40}))?[[:space:]]*$ ]] \
+            || refuse "use \`/integration-test\`, or \`/integration-test <sha>\` with the head commit you reviewed; forks require the full 40-character SHA."
+          requested="${BASH_REMATCH[2]}"
           # gh's built-in --jq; the protected runner image does not guarantee a jq binary.
           read -r sha head_repo < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
             --jq '[.head.sha, (.head.repo.full_name // "")] | @tsv') || true
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || refuse "could not read the PR head commit."
           [ -n "$head_repo" ] || refuse "the fork repository no longer exists."
           # Naming the commit binds the run to what was reviewed, not to a later push.
-          [[ "$sha" == "$requested" ]] \
-            || refuse "the PR head is now ${sha:0:7}, not $requested. Review the new commits and comment again."
+          mismatch="the PR head is now ${sha:0:7}, not $requested. Review the new commits and comment again."
           if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
+            [[ "$requested" =~ ^[0-9a-f]{40}$ ]] \
+              || refuse "use \`/integration-test <sha>\` with the full 40-character SHA of the head commit you reviewed."
+            [[ "$sha" == "$requested" ]] || refuse "$mismatch"
             pushed_at=$(gh api "repos/$head_repo" --jq '.pushed_at // ""') \
               || refuse "could not read the fork repository's last push time."
             timestamp_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
@@ -68,6 +70,8 @@ jobs:
             # Repository push time includes pushes to other branches in the fork.
             [[ "$pushed_at" < "$COMMENT_CREATED_AT" ]] \
               || refuse "the fork repository was pushed at or after this comment. Review the head and comment again."
+          else
+            [[ -z "$requested" || "$sha" == "$requested"* ]] || refuse "$mismatch"
           fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" \
             -f content=eyes >/dev/null
@@ -99,7 +103,7 @@ jobs:
           COMMENTER: ${{ github.event.comment.user.login }}
         run: |
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body \
-            "Sorry @$COMMENTER, only Databricks org members can run integration tests. A maintainer can run \`/integration-test <sha>\` with the full 40-character head SHA after reviewing the changes."
+            "Sorry @$COMMENTER, only Databricks org members can run integration tests. After reviewing the changes, a maintainer can run \`/integration-test\` for same-repository PRs, optionally with a matching 7–40-character lowercase head SHA prefix. Fork PRs require \`/integration-test <sha>\` with the full 40-character reviewed head SHA."
 
   security-gate:
     name: Security Gate

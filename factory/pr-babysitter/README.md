@@ -77,7 +77,8 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   first cycle to see the head records a `seen` event and waits. Commit dates are not used.
 - `/integration-test <head sha>` includes the full 40-character reviewed head SHA, so a later push cannot get
   a secret-bearing run on a commit the babysitter did not plan; the SHA is recorded in the
-  state event.
+  state event. Same-repo PRs also accept a bare command or matching 7–40-character lowercase
+  SHA prefix; fork PRs require the full SHA.
 - The cycle lock is a compare-and-swap on a git ref. Its commit message holds the holder's
   token, holder, acquire time, heartbeat and expiry. Taking, renewing and releasing it each
   write a commit whose parent is the lock commit just read and move the ref without force, so
