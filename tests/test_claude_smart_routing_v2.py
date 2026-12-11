@@ -1044,6 +1044,8 @@ class TestFirstPromptHook:
 
 class TestSmartRoutingEnvVars:
     def test_either_flag_enables_smart_routing(self, monkeypatch):
+        monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, raising=False)
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
         assert not v2.smart_routing_enabled(None, default=False, agent=AGENT_CLAUDE)
@@ -1053,6 +1055,8 @@ class TestSmartRoutingEnvVars:
         assert v2.smart_routing_enabled(None, default=False, agent=AGENT_CLAUDE)
 
     def test_subagent_only_flag_suppresses_first_prompt_routing(self, monkeypatch):
+        monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, raising=False)
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
         assert not v2.first_prompt_routing_enabled(agent=AGENT_CLAUDE)
@@ -1222,6 +1226,7 @@ class TestV2Launch:
         monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
         monkeypatch.setattr(claude, "_ensure_subscription_login", Mock())
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         server = Mock(server_address=("127.0.0.1", 12345))
         cache, client = Mock(), Mock()
         proxy = Mock(return_value=(server, cache, client))
@@ -1279,6 +1284,7 @@ class TestV2Launch:
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         monkeypatch.setattr(
             v2, "launch_claude", Mock(side_effect=v2.ClaudeRoutingSetupError("setup failed"))
         )
@@ -2043,6 +2049,7 @@ class TestV2Launch:
                 binary="claude",
                 user_settings_path=tmp_path / "settings.json",
                 launch_model=launch_model,
+                orchestrator_root_model=models[0],
                 compose_settings=lambda args: ({}, list(args)),
                 launch_model_args=claude._launch_model_args,
                 model_name=claude._maybe_add_1m_suffix,
@@ -2328,7 +2335,7 @@ class TestSubagentRouting:
             )
 
         monkeypatch.setattr(routing, "select_route", fake_select)
-        decision, error = v2._request_claude_routing_decision(
+        decision, error = v2.request_claude_routing_decision(
             "https://example.com",
             "secret-token",
             "inspect the parser",
@@ -2482,7 +2489,7 @@ class TestSubagentRouting:
         monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions_path)
         monkeypatch.setattr(
             v2,
-            "_request_claude_routing_decision",
+            "request_claude_routing_decision",
             lambda *_args, **_kwargs: (
                 routing.RoutingDecision(model="system.ai.claude-opus-4-8", reasoning_effort="high"),
                 None,
@@ -2504,7 +2511,7 @@ class TestSubagentRouting:
         gateway_model = "anthropic-aigw-77df06ea-system.ai.glm-5-3"
         monkeypatch.setattr(
             v2,
-            "_request_claude_routing_decision",
+            "request_claude_routing_decision",
             lambda *_args, **_kwargs: (
                 routing.RoutingDecision(model=gateway_model),
                 None,
@@ -2600,7 +2607,7 @@ class TestSubagentRouting:
         # Control only the remote router response; exercise routing and the mod details together.
         monkeypatch.setattr(
             v2,
-            "_request_claude_routing_decision",
+            "request_claude_routing_decision",
             lambda *_args, **_kwargs: (
                 routing.RoutingDecision(model=selected_model),
                 None,
@@ -2630,8 +2637,15 @@ class TestSubagentRouting:
 
         # Hooks persisted by earlier UG versions keep their PreToolUse response and notice.
         legacy = route(hook_output=True)
+        if orchestrator_enabled == "1":
+            # Roles-only registration: the mod applies the model at spawn, so the legacy
+            # hook leaves the call alone instead of writing a schema-invalid model id.
+            assert legacy is None
+            return
         hook = legacy["hookSpecificOutput"]
         assert hook["permissionDecision"] == "allow"
+        for notice in (legacy["systemMessage"], hook["permissionDecisionReason"]):
+            assert "[orchestrator on]" not in notice
         assert hook["updatedInput"] == {
             **payload["tool_input"],
             "subagent_type": routed_agent,
@@ -2639,20 +2653,19 @@ class TestSubagentRouting:
         for notice in (legacy["systemMessage"], hook["permissionDecisionReason"]):
             assert f"Subagent:{routed_agent}" in "".join(notice.split())
             assert requested_agent not in notice
-            assert ("[orchestrator on]" in notice) == (orchestrator_enabled == "1")
 
     @pytest.mark.parametrize("orchestration", ["0", "1"])
     def test_native_plugin_offers_roles_without_model_specific_agent_types(
         self, tmp_path, monkeypatch, orchestration
     ):
-        monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", orchestration)
+        monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, orchestration)
         v2._write_routed_claude_plugin(tmp_path)
 
         agents = list((tmp_path / "agents").glob("*.md"))
         assert not any(agent.stem.startswith("ucode-route-") for agent in agents)
         assert {agent.stem for agent in agents} == (
-            {"explorer", "researcher", "worker", "tester", "reviewer"}
+            {"worker", "reviewer", "explorer", "researcher", "tester"}
             if orchestration == "1"
             else set()
         )
@@ -3031,7 +3044,7 @@ def test_savings_refresh_removes_unpriced_models(tmp_path, monkeypatch, rates):
     old = pricing.ModelPrice(input=Decimal("5"))
     pricing.write_price_cache(path, {"system.ai.opus": old, "system.ai.other": old})
     # Only the HTTP boundary is controlled; exercise the real parser and locked cache update.
-    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_: (rates, None))
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_, **__: (rates, None))
 
     v2._refresh_savings_prices("workspace.example", "test-token", ["system.ai.opus"], path)
 
@@ -3160,7 +3173,7 @@ def test_savings_refresh_success_is_not_an_error(tmp_path, monkeypatch, metrics_
     monkeypatch.setattr(
         v2,
         "fetch_endpoint_rates",
-        lambda *_: (
+        lambda *_, **__: (
             [
                 {
                     "model_service": "system.ai.opus",
@@ -3204,7 +3217,7 @@ def test_late_savings_prices_do_not_recreate_an_exited_launch(
     launch.mkdir()
     path = pricing.price_cache_path(launch, "workspace.example")
 
-    def delayed_rates(*_args):
+    def delayed_rates(*_args, **_kwargs):
         launch.rmdir()
         return [], None
 
@@ -3221,7 +3234,7 @@ def test_launch_closes_price_publication_without_waiting_for_the_response(tmp_pa
     started, release = threading.Event(), threading.Event()
     path = tmp_path / "prices.json"
 
-    def rates(*_args):
+    def rates(*_args, **_kwargs):
         started.set()
         assert release.wait(5)
         return [], None
@@ -3355,6 +3368,18 @@ def _context(payload: dict) -> str:
     return orchestrator.strip_context_id(context)
 
 
+def _compact_payload(transcript: Path, **extra) -> dict:
+    """The standing context rides the compact SessionStart event."""
+    return {
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "session_id": "s1",
+        "cwd": str(transcript.parent),
+        "transcript_path": str(transcript),
+        **extra,
+    }
+
+
 def _todays_context() -> str:
     return (
         claude_answer_delivery.UNAVAILABLE_CONTEXT
@@ -3373,10 +3398,12 @@ class TestInstalledSkillYield:
     def test_no_skill_keeps_todays_context_byte_identical(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
         assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_skill_tool_use_supersedes_the_workflow(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
         assert _context(_prompt_payload(transcript)) == _skill_context()
+        assert _context(_compact_payload(transcript)) == _skill_context()
 
     def test_invoked_skills_attachment_after_compaction_supersedes(self, skill_session):
         transcript = _write_lines(
@@ -3399,6 +3426,7 @@ class TestInstalledSkillYield:
             _skill_call("dataviz"),
         )
         assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_ug_own_skills_do_not_count(self, skill_session):
         transcript = _write_lines(
@@ -3408,6 +3436,7 @@ class TestInstalledSkillYield:
             _invoked_skills(("smart-router", "userSettings:smart-router")),
         )
         assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     @pytest.mark.parametrize("kind", ["missing", "directory", "malformed"])
     def test_unreadable_or_malformed_transcript_fails_open(self, skill_session, kind):
@@ -3420,6 +3449,7 @@ class TestInstalledSkillYield:
             transcript = skill_session / "t.jsonl"
             transcript.write_text("{not json\n" + json.dumps(_user_line("hi")) + "\n")
         assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_incremental_scan_reads_only_appended_bytes(self, skill_session, monkeypatch):
         transcript = skill_session / "large.jsonl"
@@ -3566,6 +3596,7 @@ class TestInstalledSkillYield:
             _slash_invocation(_INSTALLED_SKILL, f"userSettings:{_INSTALLED_SKILL}"),
         )
         assert _context(_prompt_payload(transcript)) == _skill_context()
+        assert _context(_compact_payload(transcript)) == _skill_context()
 
     def test_direct_slash_invocation_of_a_bundled_skill_does_not_count(self, skill_session):
         transcript = _write_lines(
@@ -3573,10 +3604,12 @@ class TestInstalledSkillYield:
             _slash_invocation("claude-api", "bundled:claude-api"),
         )
         assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_slash_command_without_invoked_skill_metadata_supersedes(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(_INSTALLED_SKILL))
         assert _context(_prompt_payload(transcript)) == _skill_context()
+        assert _context(_compact_payload(transcript)) == _skill_context()
 
     @pytest.mark.parametrize("name", ["model", "claude-api", "ug:unity-gateway-connectors"])
     def test_slash_command_of_a_builtin_or_own_skill_does_not_count(self, skill_session, name):
@@ -3936,8 +3969,107 @@ def test_claude_subagent_effort_uses_session_override(monkeypatch, tmp_path, ove
         available_models=["system.ai.claude-sonnet-5"],
     )
     assert result.get("effort") == expected
-    first, error = v2._request_claude_routing_decision(
+    first, error = v2.request_claude_routing_decision(
         "https://example.com", "token", "task", ["system.ai.claude-sonnet-5"]
     )
     assert error is None
     assert first.reasoning_effort is None
+
+
+@pytest.mark.parametrize("auto_mode", [False, True])
+@pytest.mark.parametrize(
+    ("managed_model", "expected"),
+    [("system.ai.claude-opus-5-5", "system.ai.claude-opus-5-5"), (123, None)],
+)
+def test_launch_uses_managed_settings_root_model(
+    tmp_path, monkeypatch, auto_mode, managed_model, expected
+):
+    managed = tmp_path / "managed-settings.json"
+    managed.write_text(json.dumps({"env": {"ANTHROPIC_MODEL": managed_model}}))
+    user_settings = tmp_path / "settings.json"
+    user_settings.write_text("{}")
+    captured = {}
+
+    def fake_launch(_state, _tool_args, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", user_settings)
+    monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
+    monkeypatch.setattr(claude, "auto_mode_enabled", lambda: auto_mode)
+    monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+    monkeypatch.setattr(claude, "recipe_mod_active", lambda: True)
+    monkeypatch.setattr(claude, "header_mod_active", lambda **_kwargs: True)
+    monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+    monkeypatch.setattr(claude, "use_server_side_web_search", lambda _state: False)
+    monkeypatch.setattr(claude, "_refresh_gateway_models_cache", lambda _state, _catalog: None)
+    monkeypatch.setattr(v2, "launch_claude", fake_launch)
+
+    claude._launch_configured_claude(
+        {"workspace": "https://example.com"},
+        [],
+        options=LaunchOptions(launch_smart_routing=True),
+    )
+    assert captured["default_model"] is None
+    assert captured["orchestrator_root_model"] == expected
+
+
+@pytest.mark.parametrize(
+    "model_args", [["--model", "system.ai.gpt-6-luna"], ["--model=system.ai.gpt-6-luna"]]
+)
+def test_explicit_root_is_included_in_price_refresh(tmp_path, monkeypatch, model_args):
+    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        v2,
+        "list_anthropic_model_catalog",
+        lambda *_args, **_kwargs: AnthropicModelCatalog(
+            model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+        ),
+    )
+    monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["/bin/ug"])
+    refresh = Mock()
+    monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh)
+    monkeypatch.setattr(
+        v2.subprocess_cross_os, "popen", lambda *_args, **_kwargs: Mock(wait=lambda: 0)
+    )
+
+    with pytest.raises(SystemExit):
+        v2.launch_claude(
+            {"workspace": "https://example.com"},
+            model_args,
+            binary="claude",
+            user_settings_path=tmp_path / "settings.json",
+            launch_model=None,
+            compose_settings=lambda args: ({"env": {}}, list(args)),
+            launch_model_args=claude._launch_model_args,
+            model_name=claude._maybe_add_1m_suffix,
+        )
+
+    assert "system.ai.gpt-6-luna" in refresh.call_args.args[2]
+
+
+def test_legacy_hook_leaves_single_registry_spawns_to_the_mod(monkeypatch):
+    """Claude's Agent schema accepts only family aliases in updatedInput.model."""
+    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+    calls = []
+    monkeypatch.setattr(
+        v2,
+        "request_claude_routing_decision",
+        lambda *_a, **_k: (
+            calls.append(1) or (routing.RoutingDecision(model="system.ai.claude-sonnet-5"), None)
+        ),
+    )
+    payload = {"tool_name": "Agent", "tool_input": {"prompt": "Inspect the parser"}}
+    kwargs = {"workspace": "https://example.com", "token": "t"}
+    kwargs["available_models"] = ["system.ai.claude-sonnet-5"]
+    assert v2.route_claude_subagent(payload, hook_output=True, **kwargs) is None
+    assert calls == []
+    # The mod path still routes the same spawn.
+    assert v2.route_claude_subagent(payload, **kwargs)["model"] == "system.ai.claude-sonnet-5"
