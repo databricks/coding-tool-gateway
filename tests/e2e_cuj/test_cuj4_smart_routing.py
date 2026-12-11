@@ -1223,7 +1223,18 @@ class TestCujSmartRouting(BaseCujTest):
             assert smart_router["latest_user_instruction"].strip() == prompt.strip()
             response = recorder.response_for(routes[0])
             assert response.status_code == 200
-            assert len(response.payload["route_selection"]) == 1
+            selections = response.payload["route_selection"]
+            assert len(selections) == 1
+            selected = canonical_model(selections[0]["route_option"]["model"])
+            requests = recorder.requests_after(checkpoint)
+            inference = task_inference_request(
+                requests,
+                agent,
+                routes[0].payload["task"]["prompt"],
+                after=routes[0].sequence,
+            )
+            inference = served_inference_request(recorder, requests, inference, agent)
+            assert canonical_model(inference.payload["model"]) == selected
 
     @pytest.mark.parametrize("version", (FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, SUBAGENT_ORCH_V0))
     def test_codex_app_server_route_command_prints_the_routers_first_prompt_pick(
