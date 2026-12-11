@@ -12,9 +12,7 @@ from ucode.smart_routing import routing
     ("harness", "enabled", "expected"),
     [("codex", True, "high"), ("codex", False, None), ("claude", True, "high")],
 )
-def test_routing_decision_effort_requires_explicit_opt_in(
-    monkeypatch, harness, enabled, expected
-):
+def test_routing_decision_effort_requires_explicit_opt_in(monkeypatch, harness, enabled, expected):
     def respond(request, timeout):
         option = json.loads(request.data)["route_options"][0]
         body = {
