@@ -858,6 +858,7 @@ class TestLaunchCodex:
     ):
         launches = []
         launch_owners = []
+        launch_directories = []
         token_calls = []
         empty_discovery = source_model is None and catalog_source is None and failure is None
         if empty_discovery:
@@ -892,9 +893,12 @@ class TestLaunchCodex:
         monkeypatch.setattr(v2, "custom_catalog_path", lambda: catalogs.get(catalog_source))
         session_env_path = tmp_path / "launch" / "env.json"
         session_env_path.parent.mkdir()
-        monkeypatch.setattr(
-            v2, "_prepare_smart_router_session", lambda _agent, **_kwargs: session_env_path
-        )
+
+        def prepare_session(_agent, *, directory=None):
+            launch_directories.append(directory)
+            return session_env_path
+
+        monkeypatch.setattr(v2, "_prepare_smart_router_session", prepare_session)
         monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
 
         warnings = []
@@ -959,6 +963,7 @@ class TestLaunchCodex:
             "empty_discovery": empty_discovery,
             "output": session_env_path.with_suffix(".models.json"),
             "launch_catalogs": launch_catalogs,
+            "launch_directories": launch_directories,
             "launch_owners": launch_owners,
             "token_calls": token_calls,
             "warnings": warnings,
@@ -967,15 +972,66 @@ class TestLaunchCodex:
     def test_pruning_without_posix_user_ids_preserves_existing_sessions(
         self, tmp_path, monkeypatch
     ):
-        session = tmp_path / "ug-session-env-existing"
-        session.mkdir()
+        session = tmp_path / "ug-codex-app-server-123" / "ug-session-env-existing"
+        session.mkdir(parents=True)
         (session / ".codex-app-server.pid").write_text("424242")
         monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
         monkeypatch.setattr(session_env, "os", SimpleNamespace())
+        monkeypatch.setattr(Path, "glob", lambda *_args: pytest.fail("pruning must not scan"))
 
         session_env.prune_stale_codex_app_server_sessions()
 
         assert session.exists()
+
+    def test_app_server_root_rejects_foreign_ownership(self, tmp_path, monkeypatch):
+        foreign_uid = tmp_path.stat().st_uid + 1
+        root = tmp_path / f"ug-codex-app-server-{foreign_uid}"
+        root.mkdir(mode=0o700)
+        sentinel = root / "keep"
+        sentinel.write_text("do not delete")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(
+            session_env, "os", SimpleNamespace(name="posix", getuid=lambda: foreign_uid)
+        )
+
+        with pytest.raises(PermissionError):
+            session_env.codex_app_server_session_directory()
+
+        assert sentinel.read_text() == "do not delete"
+
+    def test_app_server_launch_survives_unsafe_session_root(
+        self, tmp_path, monkeypatch, native_catalog, metrics_recorder
+    ):
+        def unsafe_root(*_args, **_kwargs):
+            raise PermissionError("unsafe session root")
+
+        monkeypatch.setattr(v2, "codex_app_server_session_directory", unsafe_root)
+        monkeypatch.setattr(
+            v2, "prune_stale_codex_app_server_sessions", lambda: pytest.fail("pruned")
+        )
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=None,
+            catalog_source=None,
+            launch_source=None,
+        )
+
+        assert result["launch_directories"] == [None]
+        assert result["launch_owners"] == [None]
+        assert any("automatic cleanup" in warning.lower() for warning in result["warnings"])
+        failures = [
+            labels
+            for _, metric, _, labels in metrics_recorder.pending
+            if metric == v2.metrics.UG_CLI_ERROR
+        ]
+        assert any(
+            labels["error_code"] == "permission_denied"
+            and labels["continued_with_fallback"] is True
+            for labels in failures
+        )
 
     def test_app_server_launch_prunes_only_dead_marked_sessions(
         self, tmp_path, monkeypatch, native_catalog
@@ -1023,6 +1079,8 @@ class TestLaunchCodex:
         assert (live / "orchestrator-task-example").read_text() == "private prompt"
         assert (unmarked / "orchestrator-task-example").read_text() == "private prompt"
         assert (outside / "orchestrator-task-example").read_text() == "private prompt"
+        [launch_directory] = result["launch_directories"]
+        assert launch_directory.parent == root
         assert result["launch_owners"] == [str(os.getpid())]
 
     @pytest.mark.parametrize(
