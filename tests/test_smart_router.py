@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+from contextlib import ExitStack
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
@@ -23,29 +24,89 @@ from ucode.smart_routing import orchestrator, pricing, session_env, v2
 runner = CliRunner()
 
 
-def test_remembered_prompt_is_private_and_removed_with_session(monkeypatch, tmp_path):
-    controls = tmp_path / "launch" / "env.json"
-    controls.parent.mkdir()
-    controls.write_text("{}")
-    monkeypatch.setattr(orchestrator, "session_env_path", lambda: controls)
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_remembered_prompt_is_private_and_removed_with_session(monkeypatch, tmp_path, agent):
     payload = {"session_id": "s1", "prompt": "private request"}
-    task = orchestrator._session_file(payload, "task")
     old_umask = os.umask(0)
     try:
-        with v2._codex_session_files(controls, session_env.SessionFileWrites()):
-            orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
+        with ExitStack() as cleanup:
+            if agent == "claude":
+                launch = Path(cleanup.enter_context(v2.TemporaryDirectory(dir=tmp_path)))
+            else:
+                launch = tmp_path / "codex-launch"
+                launch.mkdir()
+                cleanup.enter_context(
+                    v2._codex_session_files(launch / "env.json", session_env.SessionFileWrites())
+                )
+            controls = launch / "env.json"
+            controls.write_text("{}")
+            monkeypatch.setattr(orchestrator, "session_env_path", lambda: controls)
+            monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+            task = orchestrator._session_file(payload, "task")
+            orchestrator._remember_user_task(payload, agent=agent)
             assert task.read_text(encoding="utf-8") == "private request"
             if os.name != "nt":
                 assert stat.S_IMODE(task.stat().st_mode) == 0o600
                 task.chmod(0o666)
-                orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
+                orchestrator._remember_user_task(payload, agent=agent)
                 assert stat.S_IMODE(task.stat().st_mode) == 0o600
     finally:
         os.umask(old_umask)
 
     assert not task.exists()
     assert not controls.parent.exists()
+
+
+def test_owner_brief_contains_the_current_user_request(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    prompt = {"session_id": "s1", "prompt": "original request"}
+    orchestrator._remember_user_task(prompt, agent=AGENT_CLAUDE)
+    orchestrator._delegation_marker(prompt).write_text(json.dumps({"delegate": True}))
+    spawn = {"session_id": "s1", "tool_input": {"subagent_type": "worker", "prompt": "implement"}}
+
+    routed = orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)
+
+    assert routed["tool_input"]["prompt"] == (
+        f"original request\n\n{orchestrator.VERBATIM_BRIEF_NOTE} implement"
+    )
+    assert spawn["tool_input"]["prompt"] == "implement"
+
+
+def test_disabled_orchestrator_tolerates_prompt_cleanup_failure(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: False)
+    payload = {"session_id": "s1", "prompt": "request"}
+    task = orchestrator._session_file(payload, "task")
+    task.write_text("previous")
+    original_unlink = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == task:
+            raise PermissionError("read-only controls")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
+    assert task.read_text() == "previous"
+
+
+def test_background_completion_does_not_replace_user_prompt(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    payload = {"session_id": "s1", "prompt": "original request"}
+    orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
+    orchestrator.note_spawn({"session_id": "s1", "tool_use_id": "tool-1"}, agent=AGENT_CLAUDE)
+    notification = "<task-notification><task-id>task-1</task-id><tool-use-id>tool-1</tool-use-id>done</task-notification>"
+
+    orchestrator._remember_user_task({**payload, "prompt": notification}, agent=AGENT_CLAUDE)
+
+    task = orchestrator._session_file(payload, "task")
+    assert task.read_text() == "original request"
+    untracked = notification.replace("tool-1", "user-pasted")
+    orchestrator._remember_user_task({**payload, "prompt": untracked}, agent=AGENT_CLAUDE)
+    assert task.read_text() == untracked
 
 
 @pytest.mark.parametrize(
@@ -189,13 +250,14 @@ def test_session_marker_replaces_complete_json_atomically(monkeypatch, tmp_path)
     payload = {"session_id": "s1"}
     marker = orchestrator._delegation_marker(payload)
     marker.write_text('{"existing": true}', encoding="utf-8")
+    files_before = {path.name for path in tmp_path.iterdir()}
 
     with open_text_read_shared(marker) as previous:
         orchestrator._mark_session(payload, "delegate")
         assert json.load(previous) == {"existing": True}
 
     assert json.loads(marker.read_text(encoding="utf-8")) == {"existing": True, "delegate": True}
-    assert not list(tmp_path.glob(f".{marker.name}.*.tmp"))
+    assert {path.name for path in tmp_path.iterdir()} == files_before
 
 
 def test_unreadable_controls_leave_pricing_unavailable(monkeypatch):
