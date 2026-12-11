@@ -720,10 +720,21 @@ def note_spawn(payload: object) -> None:
     if not isinstance(tool_use_id, str) or not tool_use_id or path is None:
         return
     try:
-        # Completions can arrive turns later, so the set is bounded, not cleared per turn.
-        lines = path.read_text(encoding="utf-8").split() if path.is_file() else []
-        lines.append(tool_use_id)
-        path.write_text("\n".join(lines[-512:]) + "\n", encoding="utf-8")
+        # Parallel spawns run their hooks concurrently, so the bounded rewrite holds the
+        # set's lock; completions can arrive turns later, so it is bounded, not per turn.
+        from ucode.os_compatibility.file_lock_cross_os import (
+            acquire_exclusive_file_lock,
+            release_file_lock,
+        )
+
+        with open(path.with_name(path.name + ".lock"), "a", encoding="utf-8") as handle:
+            acquire_exclusive_file_lock(handle)
+            try:
+                lines = path.read_text(encoding="utf-8").split() if path.is_file() else []
+                lines.append(tool_use_id)
+                path.write_text("\n".join(lines[-512:]) + "\n", encoding="utf-8")
+            finally:
+                release_file_lock(handle)
     except (OSError, UnicodeError):
         return
 
@@ -899,6 +910,34 @@ def discard_route() -> None:
     path = _route_pending_path()
     if path is not None:
         path.unlink(missing_ok=True)
+
+
+def discard_route_after_wait() -> None:
+    """Wait once for the turn's decision, then drop a lost one's marker under the lock.
+
+    A done decision stays for the deliver hook, and a newer prompt's replacement marker
+    is left alone: only the nonce this wait started with is ever consumed.
+    """
+    path = _route_pending_path()
+    if path is None:
+        return
+    deadline = time.monotonic() + ROUTE_WAIT_SECONDS
+    nonce = None
+    while True:
+        with suppress(OSError), _route_lock(path):
+            state = _read_pending(path)
+            if state is None:
+                return
+            if state.get("done"):
+                return
+            nonce = state.get("nonce")
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    with suppress(OSError), _route_lock(path):
+        state = _read_pending(path)
+        if state is not None and not state.get("done") and state.get("nonce") == nonce:
+            path.unlink(missing_ok=True)
 
 
 def deliver_route(payload: dict, *, agent: str) -> dict | None:

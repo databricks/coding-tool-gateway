@@ -880,7 +880,23 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
             wait_until(lambda: requests)
             assert requests[0][0] == WORKSPACE and requests[0][1] == "existing-token"
         else:
-            assert requests == []
+            # No savings config: a launch with both flags off (or the other agent's
+            # routing off) fetches nothing; a savings-on non-interactive launch still
+            # refreshes prices for the orchestrator's rules and its own later use.
+            from ucode.smart_routing.config import resolve_environment
+
+            env = resolve_environment(
+                {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: selector} if selector else {},
+                agent="codex",
+            )
+            refreshes = (
+                env.get("ENABLE_SMART_ROUTING_SAVINGS") == "1"
+                or env.get("ENABLE_SMART_ROUTER_ORCHESTRATOR") == "1"
+            )
+            if refreshes:
+                wait_until(lambda: requests)
+            else:
+                assert requests == []
     assert not controls.parent.exists()
 
 

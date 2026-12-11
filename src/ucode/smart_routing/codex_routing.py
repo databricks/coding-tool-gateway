@@ -166,7 +166,7 @@ def route_pre_tool_use(
         def record(payload, task, decision, requested):
             routing_ms = round((time.monotonic() - started) * 1000)
             # One decline verdict shared by the audit record and the deny below, so the
-            # two never drift apart. A refused reviewer spawn is not a routed child.
+            # two never drift apart.
             decline = (
                 orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
                 if isinstance(decision.model, str)
@@ -174,11 +174,15 @@ def route_pre_tool_use(
             )
             if decline is not None:
                 decline_seen.append(decline)
-                return
             # Bound diagnostic text without changing the router input or native hook output.
+            # A declined pick is still audited, marked, so the router call it cost is visible.
             audit = replace(
                 decision,
-                rationale=decision.rationale[:MAX_AUDIT_RATIONALE_CHARS],
+                rationale=(
+                    ("(declined) " + decision.rationale)
+                    if decline is not None
+                    else decision.rationale
+                )[:MAX_AUDIT_RATIONALE_CHARS],
                 raw_rationale=decision.raw_rationale[:MAX_AUDIT_RATIONALE_CHARS]
                 if decision.raw_rationale is not None
                 else None,
@@ -187,7 +191,7 @@ def route_pre_tool_use(
                 DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
             )
             session_log.append_decision(
-                AGENT_CODEX, payload, task, decision, requested, routing_ms=routing_ms
+                AGENT_CODEX, payload, task, audit, requested, routing_ms=routing_ms
             )
 
     orchestrator.note_spawn(payload)

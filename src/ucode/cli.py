@@ -3989,18 +3989,24 @@ def codex_router_hook_cmd(
             return
         from ucode.smart_routing import orchestrator
 
+        hook_budget_started = time.monotonic()
         if orchestrator.async_route_enabled(AGENT_CODEX) and orchestrator.route_pending():
             # Pin and brief from this turn's decision, never from a pending one. A done
-            # decision stays for the root's deliver hook; a lost one is dropped after one wait.
-            if orchestrator.await_route() is None:
-                orchestrator.discard_route()
+            # decision stays for the root's deliver hook; a lost one is dropped after one
+            # wait, and only that wait's own marker is ever consumed.
+            orchestrator.discard_route_after_wait()
         token = _router_hook_token(host, profile, use_pat)
         if token:
+            # The spawn hook runs under its own 35 s timeout; the wait above spends part
+            # of it, and what is left bounds the router call so the hook is not killed
+            # mid-route on a slow decision.
+            remaining = 35.0 - (time.monotonic() - hook_budget_started) - 2.0
             output = route_pre_tool_use(
                 payload,
                 workspace=host,
                 token=token,
                 available_models=model or [],
+                timeout=max(5.0, remaining),
                 audit_decision=True,
                 show_notice=show_subagent_model,
                 **({"provider": provider} if provider else {}),

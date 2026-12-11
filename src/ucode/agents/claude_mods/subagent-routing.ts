@@ -26,7 +26,8 @@ const MAX_EXPLANATION_BYTES = 64 * 1024
 const MAX_BRIEF_CHARS = 200_000
 const routedBrief = (brief: unknown, original: unknown): string | undefined =>
   typeof brief === 'string' && brief && brief.length <= MAX_BRIEF_CHARS
-    && (typeof original !== 'string' || brief.includes(original.trim())) ? brief : undefined
+    && (typeof original !== 'string' || (original.trim() !== '' && brief.includes(original.trim())))
+    ? brief : undefined
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
 const safeText = (value: unknown, limit: number): string | undefined => {
@@ -550,10 +551,12 @@ export const registerSubagentRouting = (
     const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
     if (denied !== undefined) return { deny: denied }
     // The routed brief rides this call, so the reviewed input is the text the child runs;
-    // model identity belongs in the result, not its arguments.
+    // model identity belongs in the result, not its arguments. A server-side verdict
+    // reviewed the spawn's own input, so the brief steps aside for it here too.
     const record = tool_use_id ? records.get(tool_use_id) : undefined
-    const reviewed = typeof record?.prompt === 'string' && record.prompt ? { ...e, prompt: record.prompt } : e
-    const result = await next(reviewed)
+    const serverReviewed = (await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER')) === '1'
+    const brief = serverReviewed ? undefined : routedBrief(record?.prompt, e.prompt)
+    const result = await next(brief ? { ...e, prompt: brief } : e)
     if (result.deny !== undefined || result.isError || !record?.spawned) return result
     const identity = JSON.stringify({
       agent_id: record.spawned.agentId,

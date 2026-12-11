@@ -603,15 +603,13 @@ def _codex_savings_launch(
     file_writes: SessionFileWrites,
 ):
     """Optional per-launch rates and accounting configuration for the native footer."""
-    if not interactive or not (
-        savings_enabled(agent=AGENT_CODEX) or orchestrator.feature_enabled(agent=AGENT_CODEX)
-    ):
+    if not (savings_enabled(agent=AGENT_CODEX) or orchestrator.feature_enabled(agent=AGENT_CODEX)):
         yield
         return
     workspace = state_workspace_key(state) or state["workspace"]
     price_cache = pricing.price_cache_path(controls.parent, workspace)
     try:
-        if savings_enabled(agent=AGENT_CODEX):
+        if interactive and savings_enabled(agent=AGENT_CODEX):
             (controls.parent / "savings-spawns").mkdir(exist_ok=True)
             config_io.atomic_write_json(
                 codex_savings.config_path(controls),
@@ -1439,13 +1437,17 @@ def launch_claude(
                 # leaves them unset and every pick stays on the main model.
                 env[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = str(price_cache)
                 # A caller-pinned --model overrides the launch model on Claude's own
-                # command line, so the session model is then unknown here.
+                # command line, so the session model is then unknown here: the variable
+                # is cleared, because a parent environment's stale value would otherwise
+                # price the turn against the wrong session model.
                 if (
                     start_model
                     and start_model != AUTO_MODEL
                     and not has_explicit_model_arg(remaining)
                 ):
                     env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = start_model
+                else:
+                    env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = ""
             if savings_enabled() or orchestrator.feature_enabled(agent=AGENT_CLAUDE):
                 if savings_enabled():
                     mod_options["savings_statusline_receipt"] = str(
@@ -1599,16 +1601,6 @@ def _codex_routing_catalog(
     return str(output)
 
 
-def _codex_explicit_model_arg(tool_args: list[str]) -> str | None:
-    """The model a caller pinned directly on the codex command line, which overrides the config."""
-    for index, arg in enumerate(tool_args):
-        if arg in ("--model", "-m") and index + 1 < len(tool_args):
-            return tool_args[index + 1]
-        if arg.startswith("--model="):
-            return arg.split("=", 1)[1]
-    return None
-
-
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -1619,7 +1611,7 @@ def launch_codex(
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
 ) -> NoReturn:
-    from ucode.agents.args import has_explicit_model_arg
+    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
     workspace = state.get("workspace")
     if not workspace:
@@ -1729,7 +1721,7 @@ def launch_codex(
                 )
             )
         )
-        root_model = _codex_explicit_model_arg(tool_args) or overlay.get("model") or start_model
+        root_model = explicit_model_arg_value(tool_args) or overlay.get("model") or start_model
         if isinstance(root_model, str) and root_model:
             overlay[
                 f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR}"
