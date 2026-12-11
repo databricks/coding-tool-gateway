@@ -10,7 +10,7 @@ per-helper inactivity window. Set `UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS` to `0` 
 or to another number of milliseconds to tune; five minutes is a starting point, not a
 measured default. The wait applies to the existing launch-scoped mod, including after
 routing is turned off in the session. Interactive sessions and launches with an explicit
-`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` keep their existing behavior, including zero.
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` keep their existing wait behavior, including zero.
 
 The mod tracks child output and tool activity locally, extending the finite native
 wait limit while work progresses. Quiet Bash calls keep their explicit timeout
@@ -32,7 +32,9 @@ caller's normal cost and execution limits.
 When the session still ends with helpers running — after an opt-out, a host that
 cannot observe the session, or the wait limit — the answer-delivery wrapper prints
 `incomplete: N helper(s) still running: <agent ids>` to stderr and exits 1 instead
-of reporting success.
+of reporting success. This applies to every orchestrated print launch, including
+ones that opted out of the wait; plain headless launches without the orchestrator
+do not run the wrapper and keep their existing exit status.
 
 Managed routing and `--enable-smart-routing` default to
 `subagent_orch_savings_v0_blind_subagent_model`, with savings on and Auto off.
