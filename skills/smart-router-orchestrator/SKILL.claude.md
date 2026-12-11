@@ -21,7 +21,7 @@ metadata:
 
 Only UG's prompt and compaction hooks activate this workflow, in sessions launched with
 `ENABLE_SMART_ROUTER_ORCHESTRATOR=1` while routing is on; skill files and old context do
-not. Follow the latest activation context; set no flags to activate it. Turning Smart
+not. Set no flags to activate it. Turning Smart
 Router off supersedes it: no new automatic delegation or role-model fallback; stay in the
 root unless the user asks for a subagent (native tool, normal model selection); collect
 existing children. Use the `smart-router` skill only when the user asks to change routing.

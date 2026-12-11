@@ -182,9 +182,9 @@ like the installed-skill one, spawns of `ug-smart-router:` agents are not refuse
 and subagent routing stays on. Unlike an installed-skill session, the Agent tool
 description keeps the orchestrator's delegation advice for such sessions: a caller-agent
 session has no competing built-in delegation rules to suppress, and the notice's
-precedence rule covers that advice. The orchestrator context also labels itself as system
-guidance from Unity Gateway, not the user's words, and defers to delegation instructions
-from the user, CLAUDE.md, a skill, a plugin agent or the existing prompt.
+precedence rule covers that advice. The orchestrator context also labels itself as Unity
+Gateway guidance, not the user's words, and defers to delegation instructions from the
+user, CLAUDE.md, a skill, a plugin agent or the prompt.
 
 In eligible Smart Router Orchestrator launches, `tool.describe` replaces the native
 Agent/Task delegation advice with the orchestrator's instructions. It changes only the

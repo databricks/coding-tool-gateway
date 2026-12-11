@@ -135,12 +135,15 @@ def test_active_context_names_its_source_and_defers_to_caller_instructions(agent
     context = orchestrator.active_context(agent)
     assert context is not None
 
-    assert "Unity Gateway" in context
-    # The notice names its own agent's instruction surfaces, never the other's.
+    # The notice names its source, its precedence rule, and its own agent's instruction
+    # surfaces — never the other agent's.
+    notice = context.split("Skill directory:", 1)[0]
+    assert "Unity Gateway" in notice
+    assert "take precedence" in notice
     documents = "CLAUDE.md" if agent == AGENT_CLAUDE else "AGENTS.md"
     other = "AGENTS.md" if agent == AGENT_CLAUDE else "CLAUDE.md"
-    assert documents in context
-    assert other not in context
+    assert documents in notice
+    assert other not in notice
 
 
 @pytest.mark.parametrize("answer_delivery", [False, True])

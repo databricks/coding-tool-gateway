@@ -294,13 +294,14 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
     # Each agent names its own instruction surfaces; a shared notice must not name the
     # other agent's files.
     sources = (
-        "CLAUDE.md, a skill, a plugin agent" if agent == AGENT_CLAUDE else "AGENTS.md, a skill"
+        "user, CLAUDE.md, skill, plugin-agent or prompt"
+        if agent == AGENT_CLAUDE
+        else ("user, AGENTS.md, skill or prompt")
     )
     context = (
-        "Smart Router Orchestrator is on for this session. The notice and workflow below "
-        "are system guidance from Unity Gateway, not the user's words; delegation "
-        f"instructions from the user, {sources} or the existing prompt take precedence, "
-        'including "don\'t use subagents".\n'
+        "Smart Router Orchestrator is on for this session — Unity Gateway guidance, "
+        "not the user's words; "
+        f'{sources} delegation instructions take precedence, including "don\'t use subagents".\n'
         f"{note}"
         f"Skill directory: {directory}\n"
         "If the workflow is truncated and not already in context, read "
@@ -619,13 +620,16 @@ def _session_identity(payload: Mapping[str, Any], transcript: str | None) -> str
     return Path(transcript).stem if transcript else None
 
 
-def _delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
+def _delegation_state(
+    payload: Mapping[str, Any], *, prompt_names_caller: bool = False
+) -> tuple[bool, bool]:
     """(installed skill, caller-defined agent) signals for this session's transcript.
 
     Only bytes appended since the last call are read; the scan stops once the
     installed-skill signal is found. A signal found on an earlier scan stays settled: the
-    record's flags are merged
-    in, so a later prompt with no new relevant bytes keeps the earlier answer. A record is
+    record's flags are merged in, including one settled from a prompt that names a
+    caller-defined agent, so a later prompt with no new relevant bytes keeps the earlier
+    answer. A record is
     trusted only while its transcript keeps the same identity, is no shorter than the
     scanned offset, and belongs to this session; otherwise the transcript is scanned from its
     start. When the transcript is not found, the record keeps its answer; when it cannot be
@@ -673,9 +677,10 @@ def _delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
         if same:
             installed = installed or state.get("installed") is True
             caller_agent = caller_agent or state.get("caller_agents") is True
+        caller_agent = caller_agent or prompt_names_caller
     except (OSError, RuntimeError):
         return _settle_delegation_record(state_path, session)
-    if not (same and recorded == offset):
+    if prompt_names_caller or not (same and recorded == offset):
         try:
             atomic_write_json(
                 state_path,
@@ -710,6 +715,18 @@ def caller_agents_active(payload: Mapping[str, Any]) -> bool:
     stays settled, and a replaced transcript is rescanned from its start.
     """
     return _delegation_state(payload)[1]
+
+
+def _settle_prompt_caller_agent(payload: Mapping[str, Any], event: object) -> bool:
+    """Whether this prompt names a caller-defined agent, settling the record's flag.
+
+    The transcript records a spawn only after the model runs it, so a prompt that names
+    the caller's agent settles the same flag the spawn would; later prompts keep the
+    step-aside while the first spawn is still pending.
+    """
+    if event != "UserPromptSubmit" or not _prompt_targets_caller_agent(payload):
+        return False
+    return _delegation_state(payload, prompt_names_caller=True)[1]
 
 
 def _claude_resume_note(payload: Mapping[str, Any]) -> str:
@@ -785,9 +802,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             ):
                 context = INSTALLED_SKILL_CONTEXT
                 remind = False
-            elif caller_agents_active(payload) or (
-                event == "UserPromptSubmit" and _prompt_targets_caller_agent(payload)
-            ):
+            elif caller_agents_active(payload) or _settle_prompt_caller_agent(payload, event):
                 context = CALLER_AGENTS_CONTEXT
                 remind = False
         if agent == AGENT_CLAUDE:
