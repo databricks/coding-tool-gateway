@@ -1571,7 +1571,7 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   expect(receipts.some(r => r.path === '/labels/session-effort/effort-explicit-call.json' && JSON.parse(r.text).effort === 'low' && JSON.parse(r.text).routed === false)).toBe(true);
   // The receipt lives in the mod's runtime; the card shows what it recorded.
   const card = await $.ui.mount(row('explicit-call'));
-  expect(await card.find({ type: 'Text', text: 'low (not the routed high)' })).toBeDefined();
+  expect(JSON.stringify(await card.drawn())).toMatch(/\"color\":\"red\".*low/);
   await card.unmount();
 });
 

@@ -350,10 +350,16 @@ const pending = new Map<string, number | undefined>()
 // A lone call keeps its decision under its own row.
 const grouped = new Set<string>()
 const records = new Map<string, RoutingRecord>()
-export const routedSpawnEffort = (sessionId: string, toolUseId: string): { effort?: string; routed: boolean } | null | undefined => {
+type SpawnEffortLookup =
+  | { kind: 'unknown' }
+  | { kind: 'none' }
+  | { kind: 'spawned'; effort?: string; routed: boolean }
+export const routedSpawnEffort = (sessionId: string, toolUseId: string): SpawnEffortLookup => {
   const record = records.get(toolUseId)
-  if (record?.sessionId !== sessionId) return undefined
-  return record.effort ? record.spawned ?? null : null
+  if (record?.sessionId !== sessionId) return { kind: 'unknown' }
+  return record.effort && record.spawned
+    ? { kind: 'spawned', effort: record.spawned.effort, routed: record.spawned.routed }
+    : { kind: 'none' }
 }
 export const routedSessionDir = (root: string, sessionId: string): string =>
   `${root}/${encodeURIComponent(sessionId)}`
@@ -388,6 +394,9 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
   if (!aborted) return
   cards.unplaced = []
 }
+
+const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
+  [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
 
 // Route each call once without altering the input auto mode may have reviewed.
 async function routeCall($: any, e: any): Promise<string | undefined> {
@@ -474,8 +483,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         seconds,
         sessionId,
         // Match the router's explicit-effort precedence for either input spelling.
-        ...(claudeEffort(route.effort) && ![input.effort, input.reasoning_effort]
-          .some(value => typeof value === 'string' && value.trim())
+        ...(claudeEffort(route.effort) && !hasExplicitEffort(input)
           ? { effort: route.effort } : {}),
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
       })
@@ -613,7 +621,7 @@ export const registerSubagentRouting = (
       }
       routedModels.started(route)
       // The decision predates the spawn; persist only the effort actually delivered.
-      if (route.effort && route.spawned.effort) {
+      if (route.effort) {
         try {
           const sessionId = await $.session.id()
           const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')

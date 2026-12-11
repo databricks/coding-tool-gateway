@@ -190,10 +190,10 @@ async function openDecision($: EngineInterface, options: PluginOptions, id: stri
     // A decision is only a proposal; display an effort only after a spawn receipt.
     if (detail.proposedEffort && detail.sessionId === sessionId && detail.toolUseId) {
       const spawned = routedSpawnEffort(sessionId, detail.toolUseId);
-      if (spawned) {
+      if (spawned.kind === 'spawned') {
         detail.routedEffort = claudeEffort(spawned.effort);
         detail.effortWasRouted = spawned.routed;
-      } else if (spawned === undefined) {
+      } else if (spawned.kind === 'unknown') {
         try {
           const root = await $.env.get('UCODE_AGENT_LABELS_DIR');
           if (root) {

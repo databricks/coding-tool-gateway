@@ -954,6 +954,9 @@ test('optional effort is validated independently of the routing detail', { optio
   on('ui.log', () => ({ value: undefined }));
   on('session.id', () => ({ value: 'session-one' }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('env.get', () => ({ value: '/labels' }));
+  on('fs.exists', () => ({ value: true }));
+  on('fs.read', () => ({ value: JSON.stringify({ session_id: 'session-one', tool_use_id: 't1', effort: 'high', routed: true }) }));
   on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
     e.argv.includes('--decision') ? { ...decision, decision: { ...decision.decision, effort } } : { v: 1, decisions: records },
   ) } }));
