@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +15,8 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
 )
 from ucode.smart_routing import config, orchestrator, session_env
 from ucode.smart_routing.orchestrator import bound_owner_contract
@@ -225,3 +230,183 @@ def test_shipped_codex_skill_closes_only_running_children():
     normalized = " ".join(SHIPPED_SKILL.split())
     assert "Close only a child that is still running and must be stopped" in normalized
     assert "a child whose result has returned needs no close call" in normalized
+
+
+def _tool(name: str, **extra) -> dict:
+    return {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": name, **extra}
+
+
+# The measured per-token rates the price rules were tuned on, written to a launch-shaped
+# cache file so the orchestrator reads them the way it reads UG's live rate cache.
+_MEASURED_PRICES = {
+    "claude-haiku-5-5": {
+        "cache_read": "0.01",
+        "cache_write_5m": "0.125",
+        "input": "0.1",
+        "output": "0.5",
+    },
+    "claude-opus-5-5": {
+        "cache_read": "0.2",
+        "cache_write_5m": "5.0",
+        "input": "4.0",
+        "output": "20.0",
+    },
+    "claude-sonnet-5-5": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "glm-5-3": {"cache_read": "0.26", "cache_write_5m": "1.4", "input": "1.4", "output": "4.4"},
+    "glm-5-3-flash": {
+        "cache_read": "0.03",
+        "cache_write_5m": "0.15",
+        "input": "0.15",
+        "output": "0.5",
+    },
+    "gpt-6-1-sol": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "gpt-6-1-terra": {
+        "cache_read": "0.05",
+        "cache_write_5m": "1.25",
+        "input": "1.0",
+        "output": "5.0",
+    },
+    "gpt-6-2-astra": {
+        "cache_read": "0.4",
+        "cache_write_5m": "10.0",
+        "input": "8.0",
+        "output": "40.0",
+    },
+    "gpt-6-2-sol": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "gpt-6-astra": {
+        "cache_read": "1.0",
+        "cache_write_5m": "12.5",
+        "input": "10.0",
+        "output": "50.0",
+    },
+    "gpt-6-luna": {
+        "cache_read": "0.01",
+        "cache_write_5m": "0.125",
+        "input": "0.1",
+        "output": "0.5",
+    },
+    "kimi-k3-1-pro": {
+        "cache_read": "0.05",
+        "cache_write_5m": "1.25",
+        "input": "1.0",
+        "output": "5.0",
+    },
+}
+
+
+def _write_launch_price_cache(monkeypatch) -> Path:
+    """Write the measured rates as a live price cache and point the launch env at it."""
+    from ucode.smart_routing import pricing
+
+    prices = {
+        key: price
+        for key, raw in _MEASURED_PRICES.items()
+        if (price := pricing.load_price(raw)) is not None
+    }
+    cache = session_env.session_env_path().parent / "model-prices-launch-test.json"
+    pricing.write_price_cache(cache, prices)
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
+    return cache
+
+
+def test_hook_main_fails_open_on_a_malformed_payload(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["orchestrator", "--agent", "claude"])
+    for raw in (
+        '{"hook_event_name": "PreToolUse", "tool_name": 7, "tool_input": {"a": {1, 2}}}',
+        "[1]",
+        "{",
+    ):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+        orchestrator.main()
+        assert "deny" not in capsys.readouterr().out
+    monkeypatch.setattr(orchestrator, "hook_output", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"hook_event_name": "PreToolUse"}'))
+    orchestrator.main()
+    assert capsys.readouterr().out == ""
+
+
+def _feature_on(monkeypatch) -> None:
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+
+
+def test_claude_explorer_spawns_route_with_the_unchanged_menu(monkeypatch):
+    from ucode.smart_routing import routing, v2
+
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    models = [
+        "databricks-claude-opus-5-5",
+        "system.ai.claude-haiku-5-5",
+        "databricks-glm-5-3-flash",
+    ]
+    offered: list = []
+
+    def select(workspace, token, task, route_options, **kwargs):
+        offered.extend(route_options)
+        return routing.RoutingDecision(model="databricks-glm-5-3-flash", rationale="r"), None
+
+    monkeypatch.setattr(routing, "select_route", select)
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:explorer", "prompt": "collect hunks"},
+    }
+    route = v2.route_claude_subagent(
+        payload, workspace="https://w", token="t", available_models=models
+    )
+    assert route is not None and route["model"] == "databricks-glm-5-3-flash"
+    assert [model for model, _ in offered] == [
+        model for model, _ in v2._claude_route_options(models)
+    ]
+
+
+def _priced_root(monkeypatch, agent: str) -> None:
+    root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, root)
+    _write_launch_price_cache(monkeypatch)
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_model_switch_record_updates_only_its_session_root(monkeypatch, agent):
+    _feature_on(monkeypatch)
+    _priced_root(monkeypatch, agent)
+    payload = {"session_id": "switched"}
+    other = {"session_id": "other"}
+    old_root, _ = orchestrator._orchestrator_context(other, agent)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr(
+        sys, "argv", ["orchestrator", "--agent", agent, "--record-root-model", "new-root"]
+    )
+
+    orchestrator.main()
+
+    assert orchestrator._orchestrator_context(payload, agent)[0] == "new-root"
+    assert orchestrator._orchestrator_context(other, agent)[0] == old_root
+
+
+def test_registers_roles_only_and_routes_the_model_at_spawn(monkeypatch, tmp_path):
+    from ucode.smart_routing import v2
+
+    _feature_on(monkeypatch)
+    v2._write_routed_claude_plugin(
+        tmp_path, ["databricks-gpt-6-luna", "databricks-claude-opus-5-5"]
+    )
+    agents = sorted(path.stem for path in (tmp_path / "agents").glob("*.md"))
+    assert agents == sorted(orchestrator.SINGLE_REGISTRY_ROLES)
