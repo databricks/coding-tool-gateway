@@ -48,6 +48,22 @@ def test_remembered_prompt_is_private_and_removed_with_session(monkeypatch, tmp_
     assert not controls.parent.exists()
 
 
+@pytest.mark.parametrize(
+    ("field", "role"), [("subagent_type", "ug-smart-router:reviewer"), ("agent_type", "reviewer")]
+)
+def test_reviewer_is_not_pinned_to_owner_model(monkeypatch, tmp_path, field, role):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", "tool_input": {field: role}}
+    orchestrator._session_file(payload, "pick").write_text(json.dumps({"model": "owner-model"}))
+
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE) is None
+    worker = {**payload, "tool_input": {field: "worker"}}
+    pick = orchestrator.pinned_pick(worker, agent=AGENT_CLAUDE)
+    assert pick is not None and pick.model == "owner-model"
+
+
 def test_reviewer_decline_explains_missing_prices(monkeypatch):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {}))
