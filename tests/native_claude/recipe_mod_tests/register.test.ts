@@ -229,6 +229,63 @@ test('running version wins over configure-time version, with a safe fallback', a
   );
 });
 
+test('entrypoint tagging preserves CRLF headers', () => {
+  const original = `X-Team: eng\r\nUser-Agent: ${UG_AGENT}\r\nX-Launch: kept`;
+  expect(withEntrypoint(original, true, '2.1.325')).toBe(
+    'X-Team: eng\r\nUser-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.325 (external, cli) (linux ubuntu-24.04; x86_64)\r\nX-Launch: kept',
+  );
+});
+
+test('an unavailable running version falls back to the configured version', async ($, on) => {
+  const env: Record<string, string | undefined> = { ANTHROPIC_CUSTOM_HEADERS: `User-Agent: ${UG_AGENT}` };
+  on('session.version', () => { throw new Error('version unavailable'); });
+  on('env.get', ($, e) => ({ value: env[e.name] }));
+  on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
+  on('session.start', ($, e) => ({ cwd: e.cwd }));
+
+  await $.session.start(start);
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+    'User-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.290 (external, cli) (linux ubuntu-24.04; x86_64)',
+  );
+});
+
+test('header access failures do not block the recipe or event forwarding', async ($, on) => {
+  const original = `User-Agent: ${UG_AGENT}`;
+  const env: Record<string, string | undefined> = {
+    ...routed, ANTHROPIC_CUSTOM_HEADERS: original, CLAUDE_CODE_EXTRA_BODY: body,
+  };
+  let failedOperation: 'get' | 'set' = 'get';
+  on('session.version', () => ({ value: { version: '2.1.325' } }));
+  on('env.get', ($, e) => {
+    if (e.name === 'ANTHROPIC_CUSTOM_HEADERS' && failedOperation === 'get') throw new Error('header read failed');
+    return { value: env[e.name] };
+  });
+  on('env.set', ($, e) => {
+    if (e.name === 'ANTHROPIC_CUSTOM_HEADERS' && failedOperation === 'set') throw new Error('header write failed');
+    env[e.name] = e.value;
+    return { value: undefined };
+  });
+  on('session.start', ($, e) => ({ cwd: e.cwd }));
+  const event = { turnId: 'parent', index: 0, model: 'parent-model', messageCount: 1 } as const;
+  const chunk = { kind: 'text', index: 0, text: 'Answer' } as const;
+  const result = { turnId: event.turnId, index: event.index, answer: chunk.text, toolUses: [], stopReason: 'end_turn', usage: null } as const;
+  on('turn.step', async function* () { yield chunk; return result; });
+
+  for (const operation of ['get', 'set'] as const) {
+    failedOperation = operation;
+    env.CLAUDE_CODE_EXTRA_BODY = body;
+    expect((await $.session.start(start)).cwd).toBe('/work');
+    expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+    env.CLAUDE_CODE_EXTRA_BODY = body;
+    const stream = $.turn.step(event);
+    expect(await stream.next()).toEqual({ done: false, value: chunk });
+    expect(await stream.next()).toEqual({ done: true, value: result });
+    expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(original);
+  }
+});
+
 test('repeated turns restore one entrypoint and preserve launch headers in both modes', async ($, on) => {
   const original = `X-Team: eng\nUser-Agent: ${UG_AGENT}\nX-Launch: kept`;
   const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: original });

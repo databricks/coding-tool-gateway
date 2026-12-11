@@ -183,7 +183,10 @@ def test_header_mod_sends_the_print_entrypoint_in_the_user_agent(native_binary, 
     # The empty managed policy mounted over /etc/claude-code keeps this machine's own policy, and
     # its credentials, out of the run; the only request goes to the fixture server.
     managed = _enable_header_mod({}, tmp_path / "managed-mod")
-    managed["env"] = {"ANTHROPIC_CUSTOM_HEADERS": f"User-Agent: {ug_agent}"}
+    managed["env"] = {
+        "ANTHROPIC_CUSTOM_HEADERS": f"User-Agent: {ug_agent}",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    }
     replies = [
         {
             "content": [{"type": "text", "text": "ok"}],

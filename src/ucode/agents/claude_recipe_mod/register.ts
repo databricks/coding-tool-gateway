@@ -31,13 +31,17 @@ export function withEntrypoint(headers: string | undefined, interactive: boolean
   lines[index] = platform
     ? `User-Agent: ${value.slice(0, platform.index)} ${token}${platform[0]}`
     : `User-Agent: ${value} ${token}`;
-  return lines.join('\n');
+  return lines.join(headers.includes('\r\n') ? '\r\n' : '\n');
 }
 
 async function applyEntrypoint($: EngineInterface, interactive: boolean | undefined, version: string | undefined): Promise<void> {
-  const headers = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
-  const tagged = withEntrypoint(headers, interactive, version);
-  if (tagged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
+  try {
+    const headers = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
+    const tagged = withEntrypoint(headers, interactive, version);
+    if (tagged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
+  } catch {
+    // Attribution is best-effort; never block the recipe or the turn.
+  }
 }
 
 async function routingFlags($: EngineInterface): Promise<Record<string, unknown> | null> {
