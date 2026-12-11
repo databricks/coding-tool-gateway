@@ -143,6 +143,10 @@ SELECTIVE_DECLINE_REASON = (
     "Smart Router picked a model that is not cheaper than this session for this task, so handle "
     "this task yourself: do the whole task directly here and do not delegate it again."
 )
+UNPRICED_REVIEW_REASON = (
+    "Smart Router prices are unavailable for this reviewer comparison, so handle this task "
+    "yourself: do the whole task directly here and do not delegate it again."
+)
 
 
 # The roles an orchestrated Claude session registers; the routing mod applies the
@@ -155,8 +159,6 @@ def single_agent_registry() -> bool:
     return feature_enabled(agent=AGENT_CLAUDE)
 
 
-# The current turn's path beside the session controls ("1" = native turn). The mod and
-# hooks read it; the session's orchestrator enable flag stays the user's alone.
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
     source = resolve_environment(env, agent=agent)
     return source.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) == "1"
@@ -909,20 +911,6 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
         return
 
 
-def _assignment_text(payload: dict) -> str | None:
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return None
-    return next(
-        (
-            tool_input[name]
-            for name in _ASSIGNMENT_FIELDS
-            if isinstance(tool_input.get(name), str) and tool_input[name].strip()
-        ),
-        None,
-    )
-
-
 # Claude Code delivers a background agent's completion as a UserPromptSubmit event: a complete
 # <task-notification> envelope naming the tool_use_id of the spawn that finished. It continues the
 # current turn rather than starting a new user request.
@@ -1102,7 +1090,7 @@ def _record_explorer_filter(payload: dict, offered: list[str], fallback: bool) -
                         "session_id": payload.get("session_id"),
                         "tool_use_id": payload.get("tool_use_id"),
                         "offered": offered,
-                        "fallback_full_menu": fallback,
+                        "fallback_root_model": fallback,
                     }
                 )
                 + "\n"
@@ -1153,8 +1141,8 @@ def _is_explorer_spawn(payload: dict) -> bool:
 def explorer_route_models(payload: dict, models: list[str], *, agent: str) -> list[str]:
     """Offer an explorer spawn only models whose child run is cheap next to the root.
 
-    Owner and reviewer spawns, unknown prices, and a filter that would leave nothing
-    keep ``models``.
+    Owner and reviewer spawns and unknown prices keep ``models``. An empty filtered menu
+    keeps the explorer on the session's root model.
     """
     if not _is_explorer_spawn(payload):
         return models
@@ -1173,7 +1161,7 @@ def explorer_route_models(payload: dict, models: list[str], *, agent: str) -> li
     if not cheaper:
         # No candidate meets the hard cap, so the explorer stays on the session's
         # own model instead of routing to an over-cap one.
-        _record_explorer_filter(payload, models, fallback=True)
+        _record_explorer_filter(payload, [], fallback=True)
         return []
     _record_explorer_filter(payload, cheaper, fallback=False)
     return cheaper
@@ -1265,7 +1253,7 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     child = _blended(prices, model) if root_cost is not None else None
     if child is None or root_cost is None:
         # Missing prices must not wave a reviewer through: the root reviews natively.
-        return SELECTIVE_DECLINE_REASON
+        return UNPRICED_REVIEW_REASON
     if child < root_cost:
         return None
     return SELECTIVE_DECLINE_REASON
@@ -1279,8 +1267,8 @@ def _mark_session(payload: dict, flag: str) -> None:
         state = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
         state = state if isinstance(state, dict) else {}
         state[flag] = True
-        marker.write_text(json.dumps(state), encoding="utf-8")
-    except (OSError, ValueError):
+        atomic_write_json(marker, state, create_parent=False)
+    except (OSError, RuntimeError, ValueError):
         return
 
 
