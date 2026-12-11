@@ -19,9 +19,16 @@ def _plugin_agent_models(plugin_dir: Path) -> set[str]:
     models = set()
     for agent_path in (plugin_dir / "agents").glob("*.md"):
         model_line = next(
-            line for line in agent_path.read_text().splitlines() if line.startswith("model: ")
+            (line for line in agent_path.read_text().splitlines() if line.startswith("model: ")),
+            None,
         )
-        models.add(json.loads(model_line.removeprefix("model: ")))
+        if model_line is None:
+            continue
+        try:
+            models.add(json.loads(model_line.removeprefix("model: ")))
+        except json.JSONDecodeError:
+            # The orchestrator's single-registry role agents carry a picker label.
+            continue
     return models
 
 
