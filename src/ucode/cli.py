@@ -919,10 +919,11 @@ def configure_shared_state(
         if not cli_custom_oauth:
             token = get_databricks_token(workspace, profile)
         # Overlap the independent listing and probe; a probe failure abandons the listing.
-        needs_web_search_model = (
-            search_model_required
-            and not gateway_verified
-            and not (probe_skipped and previous_key == key and state.get("web_search_model"))
+        reuse_saved_web_search_model = (
+            probe_skipped and previous_key == key and bool(state.get("web_search_model"))
+        )
+        needs_web_search_model = search_model_required and not (
+            gateway_verified or reuse_saved_web_search_model
         )
         needs_model_listing = not skip_model_discovery or needs_web_search_model
         model_services_discovery = (

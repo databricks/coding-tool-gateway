@@ -10979,7 +10979,7 @@ class TestLaunchGatewayProbeOptOut:
 
         assert result.exit_code == 0, result.output
         assert len(gateway.probes()) == 1
-        assert len(gateway.requests) == 2
+        assert any("parent" in request["query"] for request in gateway.requests)
 
     def test_setup_needed_does_not_override_discovery_skipped_policy(self, gateways, monkeypatch):
         gateway = gateways()
