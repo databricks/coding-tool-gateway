@@ -24,16 +24,21 @@ to the agent unchanged. Two flags therefore mean different things by position:
 |---|---|
 | `ug cloud claude` | Start a new Claude conversation in a new Sandbox; no session picker |
 | `ug cloud codex` | Start a new Codex conversation in a new Sandbox; no session picker |
-| `ug cloud --resume claude` | Resume the last Claude conversation in its retained Sandbox (deprecated spelling) |
-| `ug cloud --resume codex` | Resume the latest Codex conversation in the last retained Sandbox (deprecated spelling) |
-| `ug cloud --sandbox ID claude` | Start a new Claude conversation in an existing Sandbox (`--sandbox` is deprecated) |
+| `ug cloud resume claude` | Resume the last Claude conversation in its retained Sandbox |
+| `ug cloud resume codex` | Resume the latest Codex conversation in the last retained Sandbox |
+| `ug cloud resume` | Resume whichever agent you opened most recently here |
+| `ug cloud --id ID claude` | Start a new Claude conversation in an existing Sandbox |
 | `ug cloud claude -p "task"` | Run headlessly; delete the newly created Sandbox when finished |
 | `ug cloud codex exec "task"` | Run Codex headlessly with the same cleanup behavior |
-| `ug cloud --sandbox ID claude --resume UUID` | Resume an exact Claude conversation in an existing Sandbox |
-| `ug cloud --sandbox ID codex resume --last` | Resume Codex in an existing Sandbox |
+| `ug cloud --id ID claude --resume UUID` | Resume an exact Claude conversation in an existing Sandbox |
+| `ug cloud --id ID codex resume --last` | Resume Codex in an existing Sandbox |
 | `ug cloud list` | List your Sandboxes |
-| `ug cloud ssh ID` | Open a remote shell (hidden alias) |
+| `ug cloud shell ID` | Open a remote shell |
 | `ug cloud delete ID` | Delete with confirmation; add `--yes` for unattended cleanup |
+
+Deprecated spellings still work with a warning: `--sandbox` for `--id`, `ug cloud --resume AGENT`
+for `ug cloud resume AGENT`, and `ug cloud ssh` for `ug cloud shell`. `--sandbox` after the agent
+name is always the agent's option (for Codex, its sandbox policy).
 
 Use `--directory /absolute/remote/path` to select a remote project. Codex global options may
 precede its command, for example `ug cloud codex --model MODEL exec "task"`.
@@ -46,7 +51,7 @@ Warnings and prompts remain visible. Resume and delete instructions print once, 
 
 A Sandbox this run creates is deleted if anything fails before the agent takes over, including
 Ctrl-C and SIGTERM or SIGHUP. Each Sandbox is created with a unique name, so a create that times
-out is found by that name and deleted. A Sandbox selected with `--sandbox` is never deleted. Every
+out is found by that name and deleted. A Sandbox selected with `--id` is never deleted. Every
 retained Sandbox prints its ID with the exact shell and delete commands.
 
 New headless Sandboxes, including their files, are deleted after success or failure. Save
@@ -55,10 +60,10 @@ transcript export is not included.
 
 ## Resume
 
-`ug cloud --resume` and `ug cloud resume` reopen the last conversation in the same
+`ug cloud resume [claude|codex]` reopens the last conversation in the same
 workspace, profile and directory without a picker. Claude uses the exact session ID that this
 launcher created; Codex uses `resume --last`. A missing Sandbox or conversation is an error, never
-a silent new launch. Resume is interactive only and cannot be combined with `--sandbox` or
+a silent new launch. Resume is interactive only and cannot be combined with `--id` or
 native resume arguments.
 
 A forked Claude conversation (`--fork-session`) has its own ID that ug cannot read back. The saved

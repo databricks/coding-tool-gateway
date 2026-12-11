@@ -353,7 +353,7 @@ def test_headless_child_failure_keeps_status_and_deletes_created(fake, monkeypat
 
 def test_reused_headless_sandbox_is_never_deleted_and_is_named(fake, monkeypatch):
     interactive(monkeypatch, False)
-    result = invoke("--profile", "test", "--sandbox", "existing", "claude", "-p", "hi")
+    result = invoke("--profile", "test", "--id", "existing", "claude", "-p", "hi")
     assert result.exit_code == 0, result.output
     assert fake.deleted == []
     assert "Sandbox retained: existing" in result.output
@@ -387,7 +387,7 @@ def test_interactive_ctrl_c_before_handoff_deletes_created_sandbox(fake, monkeyp
 def test_interactive_failure_on_reused_sandbox_retains_it_with_commands(fake, monkeypatch):
     interactive(monkeypatch)
     fake.credentials_missing = True
-    result = invoke("--profile", "test", "--sandbox", "existing", "claude")
+    result = invoke("--profile", "test", "--id", "existing", "claude")
     assert result.exit_code == 1
     assert fake.deleted == []
     assert "Sandbox retained: existing" in result.output
@@ -452,7 +452,7 @@ def test_interactive_handoff_allocates_pty_and_records_pointer(fake, monkeypatch
 
 def test_reused_sandbox_handoff_is_retained(fake, monkeypatch):
     interactive(monkeypatch)
-    invoke("--profile", "test", "--sandbox", "existing", "codex")
+    invoke("--profile", "test", "--id", "existing", "codex")
     assert fake.exec_argv is not None
     assert fake.deleted == []
 
@@ -559,7 +559,7 @@ def test_hints_include_profile_when_saved_state_differs(fake):
     fake.state = {"workspace": "https://other.cloud.databricks.com", "profile": "other"}
     t = fake.target()
     hint = cloud.sandbox_retained_hint(t, "test-sbx")
-    assert "--profile test ssh test-sbx" in hint
+    assert "--profile test shell test-sbx" in hint
     assert "--profile test delete test-sbx" in hint
 
 
@@ -573,9 +573,9 @@ def test_resume_hint_keeps_nondefault_scope_and_save_failure_fallback(fake):
         "https://other.cloud.databricks.com", "other-profile", "existing", "/custom project"
     )
     hint = cloud.resume_instructions(target, "existing", "claude", "session")
-    assert "--profile other-profile --directory '/custom project' --resume claude" in hint
+    assert "--profile other-profile --directory '/custom project' resume claude" in hint
     fallback = cloud.resume_instructions(target, "existing", "claude", "session", shortcut=False)
-    assert "--sandbox existing --directory '/custom project' claude --resume session" in fallback
+    assert "--id existing --directory '/custom project' claude --resume session" in fallback
 
 
 def test_resume_hint_prints_once_on_exit_with_sandbox_commands(fake, monkeypatch):
@@ -586,7 +586,7 @@ def test_resume_hint_prints_once_on_exit_with_sandbox_commands(fake, monkeypatch
         "claude",
     )
     remote = fake.exec_argv[-1]
-    assert "Resume: ug cloud --resume claude" in remote
+    assert "Resume: ug cloud resume claude" in remote
     assert "Delete: ug cloud delete test-sbx" in remote
     assert remote.count("Sandbox retained: test-sbx") == 1
 
@@ -639,22 +639,102 @@ def test_delete_requires_explicit_yes_to_skip_confirmation(monkeypatch, fake):
 
 @pytest.mark.parametrize("args", [["claude", "-p", "hi"], ["codex", "exec", "hi"]])
 def test_cloud_resume_rejects_headless_jobs(fake, args):
-    result = invoke("--profile", "test", "--resume", *args)
+    result = invoke("--profile", "test", "resume", *args)
     assert result.exit_code != 0
     assert "interactive conversations" in result.output
     assert fake.child_commands == []
 
 
 def test_cloud_resume_rejects_conflicting_sandbox_selection(fake):
-    result = invoke("--profile", "test", "--resume", "--sandbox", "existing", "claude")
+    result = invoke("--profile", "test", "--id", "existing", "resume", "claude")
     assert result.exit_code != 0
     assert "not both" in result.output
+
+
+def test_cloud_resume_without_agent_picks_most_recent_conversation(fake, monkeypatch):
+    interactive(monkeypatch)
+    target = fake.target()
+    cloud.atomic_write_json(
+        cloud.session_path(target, "claude"),
+        {"sandbox": "older", "opened_at": "2026-12-01T10:00:00+00:00"},
+    )
+    cloud.atomic_write_json(
+        cloud.session_path(target, "codex"),
+        {"sandbox": "newer", "opened_at": "2026-12-02T10:00:00+00:00"},
+    )
+    fake.rows = [{"name": "sandboxes/older"}, {"name": "sandboxes/newer"}]
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert fake.created_names == []
+    assert "resume --last" in fake.exec_argv[-1]
+
+
+def test_cloud_resume_without_saved_conversation_explains_how_to_start(fake):
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1
+    assert "No previous cloud conversation" in result.output
+    assert fake.created_names == []
+
+
+def test_resume_subcommand_forwards_remaining_arguments_to_the_agent(fake, monkeypatch):
+    interactive(monkeypatch)
+    target = fake.target()
+    cloud.atomic_write_json(cloud.session_path(target, "codex"), {"sandbox": "existing"})
+    fake.rows = [{"name": "sandboxes/existing"}]
+    result = invoke("--profile", "test", "resume", "codex", "--model", "m")
+    assert result.exit_code == 0, result.output
+    assert "resume --last --model m" in fake.exec_argv[-1]
+
+
+# Deprecated spellings keep working with one warning.
+
+
+def test_deprecated_sandbox_flag_selects_the_sandbox_with_a_warning(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.setattr(cloud, "_warned_deprecations", set())
+    result = invoke("--profile", "test", "--sandbox", "existing", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "--sandbox is deprecated; use --id" in result.output
+    assert fake.created_names == []
+    assert fake.deleted == []
+
+
+def test_sandbox_after_agent_name_goes_to_the_agent(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.setattr(cloud, "_warned_deprecations", set())
+    result = invoke("--profile", "test", "codex", "--sandbox", "read-only", "exec", "hi")
+    assert result.exit_code == 0, result.output
+    assert "deprecated" not in result.output
+    assert len(fake.created_names) == 1
+    assert "--sandbox read-only exec hi" in fake.child_commands[-1]
+
+
+def test_deprecated_resume_flag_still_resumes_with_a_warning(fake, monkeypatch):
+    interactive(monkeypatch)
+    monkeypatch.setattr(cloud, "_warned_deprecations", set())
+    target = fake.target()
+    cloud.atomic_write_json(cloud.session_path(target, "codex"), {"sandbox": "existing"})
+    fake.rows = [{"name": "sandboxes/existing"}]
+    result = invoke("--profile", "test", "--resume", "codex")
+    assert result.exit_code == 0, result.output
+    assert "use ug cloud resume codex" in result.output
+    assert fake.created_names == []
 
 
 def test_cloud_resume_is_not_silently_ignored_by_list(fake):
     result = invoke("--profile", "test", "--resume", "list")
     assert result.exit_code != 0
     assert "only supported with claude or codex" in result.output
+
+
+def test_deprecated_ssh_command_opens_a_shell_with_a_warning(fake, monkeypatch):
+    handoff = Mock()
+    monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
+    monkeypatch.setattr(cloud, "_warned_deprecations", set())
+    result = invoke("--profile", "test", "ssh", "test-sbx")
+    assert result.exit_code == 0, result.output
+    assert "use ug cloud shell" in result.output
+    assert handoff.call_args.args[0][1:4] == ["sandbox", "ssh", "test-sbx"]
 
 
 def test_detached_launch_not_misclassified(fake):
@@ -786,7 +866,7 @@ def test_codex_fork_does_not_overwrite_saved_resume_pointer(fake, monkeypatch):
     result = invoke(
         "--profile",
         "test",
-        "--sandbox",
+        "--id",
         "previous",
         "claude",
         "--resume",
@@ -802,7 +882,7 @@ def test_claude_fork_does_not_print_a_shortcut_with_the_original_id(fake, monkey
     invoke(
         "--profile",
         "test",
-        "--sandbox",
+        "--id",
         "existing",
         "claude",
         "--resume",
@@ -810,8 +890,8 @@ def test_claude_fork_does_not_print_a_shortcut_with_the_original_id(fake, monkey
         "--fork-session",
     )
     script = fake.exec_argv[-1]
-    assert "--resume claude" not in script
-    assert "ug cloud --profile test --sandbox existing claude --continue" in script
+    assert "resume claude" not in script
+    assert "ug cloud --profile test --id existing claude --continue" in script
 
 
 # Authentication repair.

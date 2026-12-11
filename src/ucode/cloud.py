@@ -36,7 +36,9 @@ from ucode.state import load_state
 from ucode.workspace import resolve_workspace, split_workspace_key
 
 app = typer.Typer(
-    help="Cloud Agents: run coding agents in a Databricks Sandbox (preview).", no_args_is_help=True
+    help="Cloud Agents: run coding agents in a Databricks Sandbox (preview).",
+    epilog="Options before the agent name belong to ug cloud; everything after it goes to the agent.",
+    no_args_is_help=True,
 )
 
 SANDBOX_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -130,7 +132,8 @@ def target(
 ) -> Target:
     if resume and sandbox:
         raise RuntimeError(
-            "Use --resume for the last conversation, or --sandbox <id> to select an environment, not both."
+            "Use ug cloud resume for the last conversation, or --id <sandbox-id> to select an "
+            "environment, not both."
         )
     if current_os() is OS.WINDOWS:
         raise RuntimeError(
@@ -385,22 +388,29 @@ def options(
     workspace: str | None = typer.Option(None, help="Databricks workspace URL."),
     profile: str | None = typer.Option(None, help="Databricks CLI authentication profile."),
     sandbox: str | None = typer.Option(
-        None, help="Reuse an existing Sandbox ID; otherwise create one."
+        None, "--id", help="Reuse an existing Sandbox ID; otherwise create one."
     ),
+    legacy_sandbox: str | None = typer.Option(None, "--sandbox", hidden=True),
     directory: str = typer.Option(
         DEFAULT_DIRECTORY,
         help="Remote working directory. Local files are not uploaded.",
     ),
-    resume: bool = typer.Option(
-        False,
-        "--resume",
-        help="Resume the last interactive conversation instead of creating a new Sandbox.",
-    ),
+    legacy_resume: bool = typer.Option(False, "--resume", hidden=True),
 ) -> None:
-    if resume and ctx.invoked_subcommand not in {"claude", "codex"}:
-        raise typer.BadParameter("--resume is only supported with claude or codex.")
+    if legacy_sandbox:
+        _deprecated("--sandbox", "ug cloud --sandbox is deprecated; use --id.")
+        if sandbox and sandbox != legacy_sandbox:
+            raise typer.BadParameter("Use --id once; --sandbox is its deprecated spelling.")
+        sandbox = legacy_sandbox
+    if legacy_resume:
+        if ctx.invoked_subcommand not in {"claude", "codex"}:
+            raise typer.BadParameter("--resume is only supported with claude or codex.")
+        _deprecated(
+            "--resume",
+            f"ug cloud --resume is deprecated; use ug cloud resume {ctx.invoked_subcommand}.",
+        )
     # Resolve only when executing, so all help paths work offline.
-    ctx.obj = (workspace, profile, sandbox, directory, resume)
+    ctx.obj = (workspace, profile, sandbox, directory, legacy_resume)
 
 
 def resolve(ctx: typer.Context) -> Target:
@@ -692,7 +702,7 @@ def choose_previous(
         return t.sandbox, args, session
     if native_session_requested(agent, region):
         raise RuntimeError(
-            "Select --sandbox <id> before the agent when resuming an explicit session."
+            "Select --id <sandbox-id> before the agent when resuming an explicit session."
         )
     if not t.resume:
         return None, args, None
@@ -733,7 +743,7 @@ def _require_saved_transcript(t: Target, endpoint: SSHEndpoint, sid: str, sessio
     if not found.strip():
         raise RuntimeError(
             "No saved Claude conversation was found. Start a new conversation with "
-            f"ug cloud --sandbox {sid} claude."
+            f"ug cloud --id {sid} claude."
         )
 
 
@@ -759,7 +769,7 @@ def ug_cloud_command(t: Target, *args: str) -> str:
 def sandbox_retained_hint(t: Target, sid: str) -> str:
     return (
         f"Sandbox retained: {sid}\n"
-        f"Shell: {ug_cloud_command(t, 'ssh', sid)}\n"
+        f"Shell: {ug_cloud_command(t, 'shell', sid)}\n"
         f"Delete: {ug_cloud_command(t, 'delete', sid)}"
     )
 
@@ -774,9 +784,9 @@ def resume_instructions(
         else ["resume", "--last"]
     )
     command = (
-        ug_cloud_command(t, *directory, "--resume", agent)
+        ug_cloud_command(t, *directory, "resume", agent)
         if shortcut
-        else ug_cloud_command(t, "--sandbox", sid, *directory, agent, *resume)
+        else ug_cloud_command(t, "--id", sid, *directory, agent, *resume)
     )
     return (
         f"Sandbox retained: {sid}\nResume: {command}\nDelete: {ug_cloud_command(t, 'delete', sid)}"
@@ -979,7 +989,8 @@ def launch(ctx: typer.Context, agent: str) -> None:
     ) or (agent == "codex" and codex_command(region) in {"exec", "e", "review"})
     if t.resume and headless:
         raise typer.BadParameter(
-            "--resume is for interactive conversations. Use --sandbox <id> for a headless job in an existing Sandbox."
+            "ug cloud resume is for interactive conversations. Use --id <sandbox-id> for a "
+            "headless job in an existing Sandbox."
         )
     if not headless and not _terminal_attached():
         raise typer.BadParameter(_terminal_hint(agent, region))
@@ -1132,6 +1143,46 @@ def codex(ctx: typer.Context) -> None:
     launch(ctx, "codex")
 
 
+_AGENTS = ("claude", "codex")
+
+
+def _most_recent_agent(t: Target) -> str:
+    """The agent whose saved conversation for this workspace, profile and directory is newest."""
+    opened = {
+        agent: saved.get("opened_at")
+        for agent in _AGENTS
+        if isinstance((saved := read_json_safe(session_path(t, agent))).get("sandbox"), str)
+    }
+    if not opened:
+        raise RuntimeError(
+            "No previous cloud conversation is saved for this workspace, profile and directory. "
+            "Run ug cloud claude or ug cloud codex to start one."
+        )
+    return max(opened, key=lambda agent: str(opened[agent] or ""))
+
+
+@app.command(cls=_ForwardCommand, context_settings=_FORWARD)
+def resume(ctx: typer.Context) -> None:
+    """Resume the last interactive conversation. Name claude or codex, or omit it for the latest.
+
+    Arguments after the agent name are forwarded to the agent.
+    """
+    args = list(ctx.args)
+    if args[:1] in (["claude"], ["codex"]):
+        agent = args.pop(0)
+        region = list(ctx.meta.get(_OPTIONS_KEY, ()))
+        ctx.meta[_OPTIONS_KEY] = tuple(region[1:] if region[:1] == [agent] else region)
+        ctx.args = args
+    else:
+        try:
+            agent = _most_recent_agent(target(*ctx.obj[:4]))
+        except (RuntimeError, OSError) as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(1) from None
+    ctx.obj = (*ctx.obj[:4], True)
+    launch(ctx, agent)
+
+
 @app.command("list")
 def list_command(ctx: typer.Context) -> None:
     """List Sandboxes in the selected workspace."""
@@ -1141,13 +1192,20 @@ def list_command(ctx: typer.Context) -> None:
 
 
 @app.command()
-def ssh(ctx: typer.Context, sandbox_id: str) -> None:
+def shell(ctx: typer.Context, sandbox_id: str) -> None:
     """Open a shell in an existing Sandbox."""
     t = resolve(ctx)
     if not SANDBOX_ID_RE.fullmatch(sandbox_id):
         raise typer.BadParameter("Invalid Sandbox ID.")
     apply_environment(t)
     exec_or_spawn(t.cli("ssh", sandbox_id))
+
+
+@app.command("ssh", hidden=True)
+def ssh(ctx: typer.Context, sandbox_id: str) -> None:
+    """Deprecated spelling of ug cloud shell."""
+    _deprecated("ssh", "ug cloud ssh is deprecated; use ug cloud shell.")
+    shell(ctx, sandbox_id)
 
 
 @app.command()

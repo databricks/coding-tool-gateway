@@ -2528,7 +2528,10 @@ app = typer.Typer(
     cls=_HelpOrderedGroup,
 )
 app.add_typer(
-    cloud_app, name="cloud", rich_help_panel="Launch", help="Run agents in Databricks Sandbox."
+    cloud_app,
+    name="cloud",
+    rich_help_panel="Launch",
+    help="Cloud Agents: run coding agents in a Databricks Sandbox (preview).",
 )
 
 
