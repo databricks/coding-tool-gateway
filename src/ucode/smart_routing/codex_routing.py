@@ -174,24 +174,25 @@ def route_pre_tool_use(
             )
             if decline is not None:
                 decline_seen.append(decline)
-            # Bound diagnostic text without changing the router input or native hook output.
-            # A declined pick is still audited, marked, so the router call it cost is visible.
+            # A declined pick is still audited, marked, so the router call it cost is
+            # visible; the session log keeps the full rationale either way.
+            logged = (
+                replace(decision, rationale="(declined) " + decision.rationale)
+                if decline is not None
+                else decision
+            )
             audit = replace(
-                decision,
-                rationale=(
-                    ("(declined) " + decision.rationale)
-                    if decline is not None
-                    else decision.rationale
-                )[:MAX_AUDIT_RATIONALE_CHARS],
-                raw_rationale=decision.raw_rationale[:MAX_AUDIT_RATIONALE_CHARS]
-                if decision.raw_rationale is not None
+                logged,
+                rationale=logged.rationale[:MAX_AUDIT_RATIONALE_CHARS],
+                raw_rationale=logged.raw_rationale[:MAX_AUDIT_RATIONALE_CHARS]
+                if logged.raw_rationale is not None
                 else None,
             )
             routing.write_decision_record(
                 DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
             )
             session_log.append_decision(
-                AGENT_CODEX, payload, task, audit, requested, routing_ms=routing_ms
+                AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
             )
 
     orchestrator.note_spawn(payload)
