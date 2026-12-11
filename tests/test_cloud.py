@@ -226,6 +226,8 @@ class FakeCloud:
 
 @pytest.fixture
 def fake(monkeypatch, tmp_path):
+    # ug cloud refuses Windows hosts; these tests exercise the Linux/macOS launcher on every runner.
+    monkeypatch.setattr(cloud, "current_os", lambda: OS.LINUX)
     return FakeCloud(monkeypatch, tmp_path)
 
 
@@ -233,8 +235,12 @@ def interactive(monkeypatch, value=True):
     monkeypatch.setattr(cloud, "_terminal_attached", lambda: value)
 
 
+# Plain, wide help and error output, whatever the runner's terminal settings are.
+_PLAIN_TERMINAL = {"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb", "FORCE_COLOR": None}
+
+
 def invoke(*args):
-    return CliRunner().invoke(cloud.app, list(args))
+    return CliRunner().invoke(cloud.app, list(args), env=_PLAIN_TERMINAL)
 
 
 def remote_argv(command: str) -> list[str]:
@@ -914,9 +920,12 @@ def test_agent_help_explains_the_option_boundary(fake, agent):
     """U3: agent subcommands show no shared options, so their help must point at them."""
     result = invoke(agent, "--help")
     assert result.exit_code == 0
-    assert "ug cloud --help" in result.output
+    # Rich may colour and wrap help inside a box depending on the runner's terminal.
+    text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    text = " ".join(re.sub(r"[│╭╮╰╯─]", " ", text).split())
+    assert "ug cloud --help" in text
     if agent != "resume":
-        assert f"ug cloud {agent} -- --help" in result.output
+        assert f"ug cloud {agent} -- --help" in text
     assert fake.child_commands == []
 
 
