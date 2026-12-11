@@ -3697,6 +3697,21 @@ def otel_proxy_cmd(
         raise typer.Exit(1) from None
 
 
+@app.command("copilot-app-relay", hidden=True)
+def copilot_app_relay_cmd(
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+) -> None:
+    """Run the seat relay for the GitHub Copilot app's own GitHub Copilot models. ug's login
+    service starts this; ``ug configure --agents copilot`` sets it up."""
+    from ucode import copilot_app_relay
+
+    try:
+        copilot_app_relay.serve(workspace_id)
+    except (OSError, RuntimeError) as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+
+
 @app.command("copilot-app-restart", hidden=True)
 def copilot_app_restart_cmd(
     target: Annotated[str, typer.Argument(help="The app to restart, as JSON from ug's plugin.")],

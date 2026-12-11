@@ -18,7 +18,7 @@ import pytest
 from tests.test_copilot_app import CATALOG, FakeApp, seed
 from ucode import agents as agents_mod
 from ucode import databricks, state
-from ucode.agents.desktop import copilot_app
+from ucode.agents.desktop import copilot_app, copilot_app_inference
 from ucode.agents.desktop import copilot_app_plugin as plugin
 from ucode.agents.desktop import setup as desktop_setup
 from ucode.agents.vscode import copilot_models as real_copilot_models
@@ -301,18 +301,80 @@ class TestSeatRelayProvider:
         assert result.notes == (f"Diagnostics: {log}",)
         assert result.warnings == ()
 
-    def test_an_app_that_refuses_the_redirect_says_so(self, monkeypatch, capsys):
+    def test_an_app_that_refuses_the_redirect_gets_the_managed_inference_url(
+        self, monkeypatch, capsys
+    ):
         monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.119-3")
+        configured = []
+        monkeypatch.setattr(
+            copilot_app_inference,
+            "configure",
+            lambda state, provider: configured.append((state["workspace"], provider)),
+        )
+        monkeypatch.setattr(
+            copilot_app_inference,
+            "status",
+            lambda provider: copilot_app_inference.InferenceStatus(
+                True, (), ("Last relayed turn: none yet",)
+            ),
+        )
+
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        assert configured == [(WS, "copilot-seats")]
+        out = _out(capsys)
+        assert (
+            "routing its GitHub Copilot models through copilot-seats (managed copilotInferenceUrl)"
+            in out
+        )
+        assert "machine-wide" in out
+        result = desktop_setup.copilot_app_status(STATE, provider="copilot-seats", location=None)
+        assert result.row == "plugin installed, models through copilot-seats (copilotInferenceUrl)"
+        assert result.warnings == ()
+        assert result.notes == ("Last relayed turn: none yet",)
+
+    def test_an_app_that_refuses_the_redirect_says_why_the_url_isnt_set(self, monkeypatch, capsys):
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.124-3")
+        monkeypatch.setattr(
+            copilot_app_inference, "configure", lambda state, provider: "it needs sudo"
+        )
+
         desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
 
         out = _out(capsys)
         assert "installed ug's plugin, but the app can't use it yet" in out
-        assert "route its GitHub Copilot models through copilot-seats" in out
-        result = desktop_setup.copilot_app_status(STATE, provider="copilot-seats", location=None)
-        assert (
-            result.row == "plugin installed, models not through the seat relay (the app refuses it)"
+        assert "aren't routed through copilot-seats: it needs sudo." in out
+
+    def test_an_older_app_keeps_the_plugins_redirect(self, monkeypatch):
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.118-0")
+        monkeypatch.setattr(
+            copilot_app_inference,
+            "configure",
+            lambda state, provider: pytest.fail("an older runtime takes the plugin's redirect"),
         )
-        assert "so they go to GitHub directly" in result.warnings[0]
+
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        assert plugin.seat_relay_provider() == "copilot-seats"
+
+    def test_revert_removes_the_inference_url_before_the_plugin(self, monkeypatch):
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+        monkeypatch.setattr(copilot_app_inference, "remove", lambda: "failed: sudo was denied")
+
+        assert desktop_setup.revert_copilot_app() == "failed: sudo was denied"
+        assert plugin.status() == "installed"
+
+        monkeypatch.setattr(copilot_app_inference, "remove", lambda: "removed")
+        assert desktop_setup.revert_copilot_app().startswith(("removed", "removal pending"))
+
+    def test_a_provider_without_the_seat_relay_removes_ugs_inference_url(self, monkeypatch):
+        removed = []
+        monkeypatch.setattr(copilot_app_inference, "set_up", lambda: True)
+        monkeypatch.setattr(copilot_app_inference, "remove", lambda: removed.append(1) or "removed")
+
+        desktop_setup.configure_copilot_app(STATE, provider="team-models", location=None)
+
+        assert removed == [1]
 
     def test_status_warns_until_the_relay_is_configured(self):
         desktop_setup.configure_copilot_app(STATE, provider="team-models", location=None)
@@ -1205,7 +1267,7 @@ class TestManagedBlocks:
         )
         monkeypatch.setattr(desktop_setup, "copilot_app_managed_blocks", _MANAGED_BLOCKS)
         monkeypatch.setattr(desktop_setup, "current_os", lambda: desktop_setup.OS.LINUX)
-        monkeypatch.setitem(desktop_setup._COPILOT_MANAGED_SETTINGS, desktop_setup.OS.LINUX, path)
+        monkeypatch.setattr(desktop_setup, "copilot_managed_settings_path", lambda: path)
 
         assert desktop_setup.copilot_app_managed_blocks() == [
             "strictKnownMarketplaces",
