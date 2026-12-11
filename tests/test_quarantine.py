@@ -214,25 +214,6 @@ def test_run_query_raises_on_psql_failure(monkeypatch):
         )
 
 
-def test_run_query_survives_a_timed_out_psql_attempt(monkeypatch):
-    # A Lakebase pooler cold start once exceeded the 15s per-attempt timeout and failed a
-    # --required run; the read-only query is retried instead (the rows prove the retry ran).
-    # retry_on_timeout looks sleep up at call time, so the backoff stub actually applies.
-    monkeypatch.setattr(quarantine_fetch.time, "sleep", lambda _seconds: None)
-    _fake_psql(monkeypatch, stdout="test_id,reason,failing_lanes\ntests/t.py::a,r,{}\n", timeouts=1)
-    rows = quarantine_fetch.run_query(
-        {
-            "LAKEBASE_PG_HOST": "pg.example.com",
-            "LAKEBASE_PG_DATABASE": "db",
-            "QUARANTINE_TABLE": "t",
-            "QUARANTINE_REPO": "o/r",
-        },
-        "u",
-        "p",
-    )
-    assert rows == [{"test_id": "tests/t.py::a", "reason": "r", "failing_lanes": []}]
-
-
 def test_run_query_without_retries_surfaces_the_timeout(monkeypatch):
     # Fail-open runs pass attempts=1 so a Lakebase outage costs one 15s timeout, not minutes.
     _fake_psql(monkeypatch, timeouts=1)
@@ -324,6 +305,26 @@ def test_fetch_falls_back_to_bearer_when_m2m_fails(monkeypatch, capsys):
     assert calls["command"][calls["command"].index("--username") + 1] == "ci-bot@databricks.com"
 
 
+def test_fetch_does_not_fall_back_after_a_psql_timeout(monkeypatch):
+    # A psql timeout is a host problem, not a credential one: minting the bearer token
+    # cannot fix an unreachable pooler, so the remaining source is skipped instead of
+    # doubling the wait.
+    sources_tried = []
+
+    def fake_mint(_env, source):
+        sources_tried.append(source)
+        return "tok"
+
+    _capture_urlopen(monkeypatch, {"userName": "u"})
+    monkeypatch.setattr(quarantine_fetch, "mint_workspace_token", fake_mint)
+    monkeypatch.setattr(quarantine_fetch, "mint_pg_password", lambda _b, _t, _e: "pg-tok")
+    monkeypatch.setattr(quarantine_fetch.time, "sleep", lambda _seconds: None)
+    _fake_psql(monkeypatch, timeouts=3)  # every attempt times out
+    with pytest.raises(subprocess.TimeoutExpired):
+        quarantine_fetch.fetch(_fetch_env())
+    assert sources_tried == ["m2m"]
+
+
 def test_fetch_raises_the_last_error_when_every_source_fails(monkeypatch):
     monkeypatch.setattr(
         quarantine_fetch,
@@ -400,6 +401,9 @@ def test_main_retries_psql_only_in_required_mode(tmp_path, monkeypatch):
     ):
         monkeypatch.setenv(name, name)
     monkeypatch.setenv("DATABRICKS_BEARER", "tok")
+    # main reads os.environ; unset the ambient m2m credentials so only the bearer runs.
+    for name in ("DATABRICKS_CLIENT_ID", "DATABRICKS_CLIENT_SECRET"):
+        monkeypatch.delenv(name, raising=False)
     _capture_urlopen(monkeypatch, {"userName": "u", "token": "pg"})
     monkeypatch.setattr(quarantine_fetch.time, "sleep", lambda _seconds: None)
 

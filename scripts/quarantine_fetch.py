@@ -216,7 +216,8 @@ def run_query(
 
 def fetch(env: dict[str, str], psql_attempts: int = PSQL_ATTEMPTS) -> list[dict[str, object]]:
     """The whole chain, tried once per credential source (m2m first, then the static bearer)
-    so a workspace the service principal cannot reach still works with the bearer."""
+    so a workspace the service principal cannot reach still works with the bearer. A psql
+    timeout is the exception: it is a host problem, so the next source is skipped."""
     host = env["LAKEBASE_WORKSPACE_HOST"]
     base = workspace_base(host)
     print(f"quarantine: workspace {host}")
@@ -240,6 +241,8 @@ def fetch(env: dict[str, str], psql_attempts: int = PSQL_ATTEMPTS) -> list[dict[
             print(f"quarantine: CI identity {user} on {host}")
             password = mint_pg_password(base, token, env["LAKEBASE_ENDPOINT"])
             return run_query(env, user, password, psql_attempts)
+        except subprocess.TimeoutExpired:
+            raise  # a fresh credential cannot fix an unreachable pooler; do not double the wait
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             print(f"quarantine: {source} credential chain failed: {type(error).__name__}: {error}")
             failures.append(error)
