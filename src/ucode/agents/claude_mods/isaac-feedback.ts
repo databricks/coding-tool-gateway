@@ -217,6 +217,53 @@ async function openRoutingOff(
     : 'Could not open the feedback form. Smart Router is still on; retry /smart-router off.';
 }
 
+export async function prepareRoutingOffObservation(
+  $: EngineInterface, state: FeedbackState, isaacExecutable: string,
+  command: SmartRouterCommand | undefined,
+): Promise<{ confirm: () => void } | undefined> {
+  if (command?.action !== 'off') return;
+  try {
+    if (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni') return;
+    if (isaacExecutable && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
+        && await state.readRoutingEnabled?.()) {
+      const promptId = state.lastPromptId;
+      const env = await feedbackEnvironment($);
+      const payload = {
+        schema_version: 1, feedback_id: crypto.randomUUID(),
+        harness: 'claude', session_id: env.CLAUDE_CODE_SESSION_ID,
+        trigger: 'smart_router_off', occurred_at: new Date().toISOString(),
+        run_id: promptId ?? null,
+      };
+      // Preserve pre-switch context; only the control's caller confirms success.
+      const send = async (stage: 'prepare' | 'commit') => {
+        try {
+          await $.process.run([isaacExecutable, 'feedback', '--automatic-observation'], {
+            env, timeoutMs: 30000, stdin: JSON.stringify({ ...payload, stage }),
+          });
+        } catch {
+          // A closing native engine can also refuse process dispatch synchronously.
+        }
+      };
+      const prepared = (async () => {
+        if (promptId === undefined) {
+          try {
+            // Resume has no prompt event yet. Inspect without delaying off, and do
+            // not let a later prompt overwrite this transition's captured target.
+            payload.run_id = await inspectFeedbackTarget($, isaacExecutable, env.CLAUDE_CODE_SESSION_ID);
+          } catch {
+            // Optional target lookup cannot prevent the observation or routing off.
+          }
+        }
+        await send('prepare');
+      })();
+      // Keep the handoffs ordered without delaying the routing control or its reply.
+      return { confirm: () => { void prepared.then(() => send('commit')); } };
+    }
+  } catch {
+    // Optional collection cannot block the routing control.
+  }
+}
+
 export function registerIsaacFeedback(
   on: On, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
 ): void {
@@ -288,58 +335,6 @@ export function registerIsaacFeedback(
       // An unavailable form must not submit feedback or leave a delayed question.
     }
     return { text: 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
-  });
-
-  // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
-  on('command.run', {command: 'smart-router'}, async ($, e, next) => {
-    const command = parseSmartRouterCommand(e.args);
-    if (command?.action !== 'off') return next(e);
-    if (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni') return next(e);
-    let confirm: (() => void) | undefined;
-    try {
-      if (isaacExecutable && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
-          && await state.readRoutingEnabled?.()) {
-        const promptId = state.lastPromptId;
-        const env = await feedbackEnvironment($);
-        const payload = {
-          schema_version: 1, feedback_id: crypto.randomUUID(),
-          harness: 'claude', session_id: env.CLAUDE_CODE_SESSION_ID,
-          trigger: 'smart_router_off', occurred_at: new Date().toISOString(),
-          run_id: promptId ?? null,
-        };
-        // Preserve pre-switch context; a failed control never commits a report.
-        const send = async (stage: 'prepare' | 'commit') => {
-          try {
-            await $.process.run([isaacExecutable, 'feedback', '--automatic-observation'], {
-              env, timeoutMs: 30000, stdin: JSON.stringify({ ...payload, stage }),
-            });
-          } catch {
-            // A closing native engine can also refuse process dispatch synchronously.
-          }
-        };
-        const prepared = (async () => {
-          if (promptId === undefined) {
-            try {
-              // Resume has no prompt event yet. Inspect without delaying off, and do
-              // not let a later prompt overwrite this transition's captured target.
-              payload.run_id = await inspectFeedbackTarget($, isaacExecutable, env.CLAUDE_CODE_SESSION_ID);
-            } catch {
-              // Optional target lookup cannot prevent the observation or routing off.
-            }
-          }
-          await send('prepare');
-        })();
-        // Keep the handoffs ordered without delaying the routing control or its reply.
-        confirm = () => { void prepared.then(() => send('commit')); };
-      }
-    } catch {
-      // Optional collection cannot block the routing control.
-    }
-    const result = await next(e);
-    if (result?.text === SMART_ROUTER_OFF_REPLY) {
-      confirm?.();
-    }
-    return result;
   });
 
   on('ui.render', { component: 'Pane' }, ($, e, next) => {

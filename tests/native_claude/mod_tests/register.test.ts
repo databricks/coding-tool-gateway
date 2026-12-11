@@ -583,6 +583,22 @@ for (const failed of [false, true]) {
   });
 }
 
+test('failed off after re-enable cannot reuse a successful transition', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, observations, handoffs, setOffExitCode } = feedbackSession(on);
+  await $.command.run({ command: 'smart-router', args: 'off' });
+  expect(observations).toHaveLength(1);
+  const firstObservation = observations[0];
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  setOffExitCode(1);
+
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toContain('Could not update Smart Router');
+
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(observations).toEqual([firstObservation]);
+  expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'commit', 'prepare']);
+  expect(handoffs[2].payload.feedback_id).not.toBe(firstObservation.payload.feedback_id);
+});
+
 test('failed controls do not commit or reuse an observation', { options: WITH_ISAAC }, async ($, on) => {
   const { env, observations, handoffs, setOffExitCode } = feedbackSession(on, {}, 1);
   for (let i = 0; i < 2; i++) {

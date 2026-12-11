@@ -1973,6 +1973,8 @@ process boundaries; they do not prove live uploads.
 It checks that off queues the observation before changing controls, confirms only
 success, opens no feedback pane and still completes when dispatch fails. Manual
 `/isaac-feedback` and `/model` forms remain covered separately.
+Confirmation belongs to the successful control operation, independently of its
+reply text. A failed off after a successful off/on cycle cannot reuse that success.
 Delayed-collector cases require off to finish before preparation settles, then
 commit the same feedback ID with the pre-switch routing context after preparation
 completes or rejects. The commit cannot overtake the preparation process.
