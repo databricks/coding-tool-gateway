@@ -15,9 +15,12 @@ import subprocess
 import time
 from pathlib import Path
 
-from ucode.cloud import SANDBOX_ID_RE, SANDBOX_NAME_PREFIX, sandbox_id
+from ucode.cloud import SANDBOX_ID_RE, sandbox_id
 
 STDERR_SANDBOX_RE = rf"Sandbox: ({SANDBOX_ID_RE.pattern})"
+# The launcher's timeout error names the unique create name (N1); it is the only safe way to
+# claim a Sandbox this run created but never reported an ID for.
+NAMED_TIMEOUT_RE = re.compile(r"no Sandbox named (\S+) is visible")
 
 
 def _sandboxes(profile: str) -> dict[str, str]:
@@ -79,6 +82,7 @@ def main():
         records.append(record)
         (args.output / f"{name}.json").write_text(json.dumps(record, indent=2))
         for sid in re.findall(STDERR_SANDBOX_RE, stderr):
+            # Only a launch that selected no Sandbox created these; --id/--sandbox runs reuse.
             if "--sandbox" not in argv and "--id" not in argv:
                 owned.add(sid)
         print(f"{name}: exit {code}, {record['seconds']}s", flush=True)
@@ -125,12 +129,14 @@ def main():
     try:
         call("help", [args.ug, "cloud", "--help"])
         for agent, variant in variants.items():
-            before = set(_sandboxes(args.profile))
             record = call(f"new-{agent}", [*base, *variant["tail"]], expected=None)
-            # A failed or timed-out create may still have made a Sandbox; find it by name.
-            for sid, display in _sandboxes(args.profile).items():
-                if sid not in before and display.startswith(SANDBOX_NAME_PREFIX):
-                    owned.add(sid)
+            # A timed-out create may still be finishing under its unique name. Claim a Sandbox
+            # only when this run's own output named it; never claim an arbitrary new ug-cloud*
+            # Sandbox, which may belong to a concurrent run.
+            for name in NAMED_TIMEOUT_RE.findall(record["stderr"]):
+                for sid, display in _sandboxes(args.profile).items():
+                    if display == name:
+                        owned.add(sid)
             if record["exit_code"] != 0:
                 raise AssertionError(
                     f"new-{agent} exited {record['exit_code']}: {record['stderr'][-1000:]}"
@@ -157,9 +163,7 @@ def main():
         assert sid, "create returned no Sandbox name"
         owned.add(sid)
         for agent, variant in variants.items():
-            record = call(
-                f"reuse-{agent}", [*base, "--sandbox", sid, *variant["tail"]], expected=None
-            )
+            record = call(f"reuse-{agent}", [*base, "--id", sid, *variant["tail"]], expected=None)
             if record["exit_code"] != 0:
                 raise AssertionError(f"reuse-{agent} exited {record['exit_code']}")
             answered(record, variant["expected"])

@@ -51,7 +51,8 @@ Warnings and prompts remain visible. Resume and delete instructions print once, 
 
 A Sandbox this run creates is deleted if anything fails before the agent takes over, including
 Ctrl-C and SIGTERM or SIGHUP. Each Sandbox is created with a unique name, so a create that times
-out is found by that name and deleted. A Sandbox selected with `--id` is never deleted. Every
+out is found by that name and deleted; if it has not appeared yet, the error names it — check
+`ug cloud list` and delete it by ID. A Sandbox selected with `--id` is never deleted. Every
 retained Sandbox prints its ID with the exact shell and delete commands.
 
 New headless Sandboxes, including their files, are deleted after success or failure. Save
@@ -76,13 +77,16 @@ conversation in the same Sandbox.
 ## Authentication
 
 The launcher uses the Sandbox's service-mounted credential and repairs ug's configuration only when
-the Sandbox has none. A Sandbox configured for another workspace, or for another profile on the same
-workspace, is left unchanged and the launch reports why. ug does not upload your credentials and does
-not start a remote browser login.
+the Sandbox has none. A Sandbox configured for another workspace, or for another profile or
+authentication mode on the same workspace, is left unchanged and the launch stops with guidance,
+because launching it could start a remote browser login, which ug cloud never starts. ug does not
+upload your credentials.
 
 SSH uses the Databricks CLI's own settings: its ProxyCommand reaches the Sandbox through workspace
-port forwarding, and its host-key checking stays strict. If the Sandbox's host key changes, the
-launch stops and explains how to proceed.
+port forwarding, and its host-key checking stays strict. The CLI re-pins the workspace-published
+host key before every connection, so a key mismatch is a real warning sign, not a stale entry:
+the launch stops and tells you to create a new Sandbox and report a persistent mismatch, never to
+remove the pinned key.
 
 ## Terminal and limits
 

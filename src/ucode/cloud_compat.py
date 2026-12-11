@@ -14,7 +14,9 @@ LEGACY_PROTOCOL = 0
 
 _ADAPTER = Path(__file__).with_name("cloud_remote.py")
 
-# Prints only readiness. Never emits credential contents.
+# Prints only readiness and saved ug state. Never emits credential contents. workspace/profile
+# let the launcher apply the same no-overwrite rules as the modern probe instead of silently
+# reconfiguring a Sandbox saved for another workspace or profile.
 _LEGACY_PROBE = """
 import configparser, json, pathlib, sys
 from ucode.state import load_state
@@ -25,7 +27,7 @@ host = sys.argv[1].rstrip('/')
 credential = bool(profile.get('token', '').strip()) and profile.get('host', '').rstrip('/') == host
 state = load_state()
 ready = credential and state.get('use_pat') is True and state.get('profile') == 'DEFAULT' and state.get('workspace', '').rstrip('/') == host
-print(json.dumps({'credential_available': credential, 'configured': ready}))
+print(json.dumps({'credential_available': credential, 'configured': ready, 'workspace': state.get('workspace') or None, 'profile': state.get('profile')}))
 """
 
 
