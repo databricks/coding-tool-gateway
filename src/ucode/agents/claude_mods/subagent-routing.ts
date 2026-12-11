@@ -574,7 +574,8 @@ export const registerSubagentRouting = (
     const label = route && showModel ? heading(route) : undefined
     // A server-side verdict reviewed the spawn's own input; the stream rewrite steps
     // aside for it, and so does the brief, so the reviewed text is what runs.
-    const swapBrief = route?.prompt && !(await $.serverReview())
+    let swapBrief = false
+    if (route?.prompt) swapBrief = !(await $.serverReview())
     const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}),
       ...(swapBrief ? { prompt: route.prompt } : {}) } : e)
     if (route && result.agentId && !result.deny) {
