@@ -33,6 +33,10 @@ from ucode.constants import (
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
 )
 from ucode.os_compatibility.file_io_cross_os import replace_file
+from ucode.os_compatibility.file_lock_cross_os import (
+    acquire_exclusive_file_lock,
+    release_file_lock,
+)
 from ucode.smart_routing.claude_routing import is_spawn_agent_tool
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
@@ -1122,6 +1126,11 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
                 )
             ):
                 return None
+        effort = pick.get("reasoning_effort")
+        if effort is not None and (
+            not isinstance(effort, str) or effort not in routing.ROUTER_EFFORT_LEVELS
+        ):
+            return None
         options = pick.get("route_options")
         if options is None:
             options = []
@@ -1149,14 +1158,17 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
         _log_state_failure("owner pin read", error)
         return None
     return routing.RoutingDecision(
-        model=model, rationale=str(pick.get("rationale") or ""), route_options=route_options
+        model=model,
+        rationale=str(pick.get("rationale") or ""),
+        route_options=route_options,
+        reasoning_effort=effort,
     )
 
 
 def record_owner_pick(
     payload: dict, decision: RoutingDecision, *, agent: str, task_sha256: str | None = None
 ) -> RoutingDecision | None:
-    """Publish one complete owner pick without overwriting an earlier winner."""
+    """Publish one complete owner pick, replacing only a verified obsolete task's pick."""
     tool_input = payload.get("tool_input")
     if (
         not isinstance(tool_input, dict)
@@ -1166,28 +1178,59 @@ def record_owner_pick(
     ):
         return None
     path = _session_file(payload, "pick")
-    if path is None or (task_sha256 is not None and task_sha256 != owner_task_digest(payload)):
+    if path is None:
         return None
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False, encoding="utf-8"
-        ) as handle:
-            temporary = Path(handle.name)
-            json.dump(
-                {
+        with path.with_name(path.name + ".lock").open("a+") as lock:
+            acquire_exclusive_file_lock(lock)
+            try:
+                if task_sha256 is not None and task_sha256 != owner_task_digest(payload):
+                    return None
+                previous = pinned_pick(payload, agent=agent)
+                if previous is not None:
+                    return previous
+                try:
+                    stale = json.loads(path.read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    stale = None
+                value = {
                     "model": decision.model,
                     "rationale": decision.rationale,
                     "route_options": decision.route_options,
+                    **(
+                        {"reasoning_effort": decision.reasoning_effort}
+                        if decision.reasoning_effort
+                        else {}
+                    ),
                     **({"task_sha256": task_sha256} if task_sha256 else {}),
-                },
-                handle,
-            )
-        try:
-            os.link(temporary, path)
-        except FileExistsError:
-            return pinned_pick(payload, agent=agent)
-        return decision
+                }
+                if stale is not None:
+                    old_digest = stale.get("task_sha256") if isinstance(stale, dict) else None
+                    if (
+                        not isinstance(old_digest, str)
+                        or not task_sha256
+                        or old_digest == task_sha256
+                    ):
+                        return None
+                    atomic_write_json(path, value, create_parent=False)
+                    return decision
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    dir=path.parent,
+                    prefix=f".{path.name}.",
+                    delete=False,
+                    encoding="utf-8",
+                ) as handle:
+                    temporary = Path(handle.name)
+                    json.dump(value, handle)
+                try:
+                    os.link(temporary, path)
+                except FileExistsError:
+                    return pinned_pick(payload, agent=agent)
+                return decision
+            finally:
+                release_file_lock(lock)
     except (OSError, RuntimeError, TypeError, ValueError) as error:
         _log_state_failure("owner pin write", error)
         return None

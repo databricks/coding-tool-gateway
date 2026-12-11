@@ -1004,13 +1004,15 @@ def route_claude_subagent(
     user_instruction = claude_routing.latest_user_instruction(payload) if policy_version else None
     routing_attempted = False
     routing_failure: str | None = None
+    selected_decision: routing.RoutingDecision | None = None
 
     def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
-        nonlocal routing_attempted, routing_failure
+        nonlocal routing_attempted, routing_failure, selected_decision
         pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE)
         if pinned is None:
             pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
         if pinned is not None:
+            selected_decision = pinned
             return pinned, None
         routing_attempted = True
         decision, routing_failure = _request_claude_routing_decision(
@@ -1024,6 +1026,7 @@ def route_claude_subagent(
             latest_user_instruction=user_instruction,
             accept_subagent_effort=True,
         )
+        selected_decision = decision
         return decision, routing_failure
 
     route = routing.resolve_spawn_route(
@@ -1075,10 +1078,28 @@ def route_claude_subagent(
     )
     decline = orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
     if not decline:
-        pinned = orchestrator.record_owner_pick(
-            payload, route.decision, agent=AGENT_CLAUDE, task_sha256=owner_task_sha256
+        candidate = replace(
+            route.decision,
+            reasoning_effort=_claude_effort(
+                selected_decision.reasoning_effort
+                if selected_decision is not None
+                else route.decision.reasoning_effort
+            ),
         )
-        if pinned is not None and pinned.model != route.routed_model:
+        pinned = orchestrator.record_owner_pick(
+            payload, candidate, agent=AGENT_CLAUDE, task_sha256=owner_task_sha256
+        )
+        if pinned is not None:
+            explicit_effort = any(
+                isinstance(route.tool_input.get(field), str) and route.tool_input[field]
+                for field in ("effort", "reasoning_effort")
+            )
+            pinned = replace(
+                pinned,
+                reasoning_effort=None
+                if explicit_effort
+                else _claude_effort(pinned.reasoning_effort),
+            )
             route = replace(route, decision=pinned, routed_model=pinned.model)
     if audit_decision:
         audit_task = (

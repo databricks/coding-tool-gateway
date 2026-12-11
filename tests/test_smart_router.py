@@ -1586,7 +1586,8 @@ v2.launch_codex({'workspace': 'https://example.com'}, ['app-server'], binary=sys
     assert not list(controls.parent.glob("orchestrator-task-*"))
 
 
-def test_parallel_owner_spawns_use_the_first_published_pick(monkeypatch, tmp_path):
+@pytest.mark.parametrize("stale_pin", [False, True], ids=["empty", "stale-pin"])
+def test_parallel_owner_spawns_use_the_first_published_pick(monkeypatch, tmp_path, stale_pin):
     import concurrent.futures
     import threading
 
@@ -1611,6 +1612,12 @@ def test_parallel_owner_spawns_use_the_first_published_pick(monkeypatch, tmp_pat
         "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
     }
     orchestrator._remember_user_task({**payload, "prompt": "ship it"}, agent=AGENT_CLAUDE)
+    if stale_pin:
+        orchestrator._session_file(payload, "pick").write_text(
+            json.dumps(
+                {"model": "old-model", "task_sha256": hashlib.sha256(b"old task").hexdigest()}
+            )
+        )
 
     def spawn(index):
         return v2.route_claude_subagent(
@@ -1688,6 +1695,27 @@ def test_failed_new_turn_cleanup_does_not_reuse_old_owner_pick(monkeypatch, tmp_
     monkeypatch.setattr(Path, "unlink", deny_cleanup)
     orchestrator._remember_user_task({**payload, "prompt": "new request"}, agent=AGENT_CLAUDE)
     assert orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE) is None
+    if not write_fails:
+        from ucode.smart_routing import routing
+
+        calls = []
+
+        def select(*_args, **_kwargs):
+            calls.append(1)
+            return routing.RoutingDecision(model="new-model"), None
+
+        monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+        spawn = {**payload, "tool_name": "Agent", "tool_use_id": "new-owner"}
+        kwargs = {
+            "workspace": "https://example.com",
+            "token": "token",
+            "available_models": ["new-model"],
+        }
+        first = v2.route_claude_subagent(spawn, **kwargs)
+        second = v2.route_claude_subagent({**spawn, "tool_use_id": "new-owner-2"}, **kwargs)
+        assert first["model"] == second["model"] == "new-model"
+        assert len(calls) == 1
+        assert orchestrator.pinned_pick(spawn, agent=AGENT_CLAUDE).model == "new-model"
 
 
 def test_owner_pick_is_not_published_without_a_current_task(monkeypatch, tmp_path):
@@ -2245,3 +2273,149 @@ def test_lazy_price_cache_preserves_workspace_selector(monkeypatch, tmp_path):
         payload, workspace=host, token="token", available_models=["system.ai.child"]
     )
     assert result["model"] == "system.ai.child"
+
+
+def test_owner_pin_preserves_routed_effort_and_explicit_override(monkeypatch, tmp_path):
+    from ucode.smart_routing import routing
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
+    calls = []
+
+    def select(*_args, **_kwargs):
+        calls.append(1)
+        return routing.RoutingDecision(
+            model="system.ai.claude-sonnet-5", reasoning_effort="high"
+        ), None
+
+    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    payload = {
+        "session_id": "s1",
+        "transcript_path": _user_transcript(tmp_path, "ship it"),
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
+    }
+    orchestrator._remember_user_task({**payload, "prompt": "ship it"}, agent=AGENT_CLAUDE)
+    kwargs = {
+        "workspace": "https://example.com",
+        "token": "token",
+        "available_models": ["system.ai.claude-sonnet-5"],
+    }
+
+    first = v2.route_claude_subagent({**payload, "tool_use_id": "t1"}, **kwargs)
+    second = v2.route_claude_subagent({**payload, "tool_use_id": "t2"}, **kwargs)
+    explicit = {
+        **payload,
+        "tool_use_id": "t3",
+        "tool_input": {**payload["tool_input"], "effort": "low"},
+    }
+    third = v2.route_claude_subagent(explicit, **kwargs)
+    assert first.get("effort") == second.get("effort") == "high"
+    assert "effort" not in third
+    assert len(calls) == 1
+
+
+def test_same_model_parallel_owners_adopt_winning_effort(monkeypatch, tmp_path):
+    import concurrent.futures
+    import threading
+
+    from ucode.smart_routing import routing
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
+    barrier = threading.Barrier(2)
+
+    def select(*_args, **_kwargs):
+        effort = "high" if threading.current_thread().name.endswith("_0") else None
+        barrier.wait(timeout=5)
+        return routing.RoutingDecision(
+            model="system.ai.claude-sonnet-5", reasoning_effort=effort
+        ), None
+
+    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    payload = {
+        "session_id": "s1",
+        "tool_name": "Agent",
+        "transcript_path": _user_transcript(tmp_path, "ship it"),
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
+    }
+    orchestrator._remember_user_task({**payload, "prompt": "ship it"}, agent=AGENT_CLAUDE)
+
+    def spawn(index):
+        return v2.route_claude_subagent(
+            {**payload, "tool_use_id": str(index)},
+            workspace="https://example.com",
+            token="token",
+            available_models=["system.ai.claude-sonnet-5"],
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        outputs = list(pool.map(spawn, range(2)))
+    pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE)
+    assert pinned is not None
+    assert [item.get("effort") for item in outputs] == [
+        pinned.reasoning_effort,
+        pinned.reasoning_effort,
+    ]
+
+
+def test_explicit_first_owner_effort_does_not_erase_the_pinned_router_effort(monkeypatch, tmp_path):
+    from ucode.smart_routing import routing
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
+    monkeypatch.setattr(
+        v2,
+        "_request_claude_routing_decision",
+        lambda *_args, **_kwargs: (
+            routing.RoutingDecision(model="system.ai.claude-sonnet-5", reasoning_effort="high"),
+            None,
+        ),
+    )
+    payload = {
+        "session_id": "s1",
+        "transcript_path": _user_transcript(tmp_path, "ship it"),
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
+    }
+    orchestrator._remember_user_task({**payload, "prompt": "ship it"}, agent=AGENT_CLAUDE)
+    kwargs = {
+        "workspace": "https://example.com",
+        "token": "token",
+        "available_models": ["system.ai.claude-sonnet-5"],
+    }
+    first_payload = {
+        **payload,
+        "tool_use_id": "t1",
+        "tool_input": {**payload["tool_input"], "effort": "low"},
+    }
+
+    first = v2.route_claude_subagent(first_payload, **kwargs)
+    second = v2.route_claude_subagent({**payload, "tool_use_id": "t2"}, **kwargs)
+    assert "effort" not in first
+    assert second.get("effort") == "high"
+
+
+@pytest.mark.parametrize(
+    ("effort", "valid"), [("high", True), ("max", True), ("bogus", False), (7, False)]
+)
+def test_pinned_owner_effort_is_validated(monkeypatch, tmp_path, effort, valid):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "worker"}}
+    orchestrator._session_file(payload, "pick").write_text(
+        json.dumps({"model": "owner", "reasoning_effort": effort})
+    )
+
+    pick = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE)
+    if valid:
+        assert pick is not None and pick.reasoning_effort == effort
+    else:
+        assert pick is None
