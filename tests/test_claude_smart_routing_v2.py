@@ -2868,6 +2868,9 @@ class TestV2HeadlessClaude:
         class FakeProc:
             def __init__(self, argv, **kwargs):
                 launched["argv"] = argv
+                # The child's inherited env, so direct launches can prove no
+                # launch-scoped default leaked into them.
+                launched["env"] = dict(os.environ)
                 launched["settings"] = json.loads(
                     Path(argv[argv.index("--settings") + 1]).read_text()
                 )
@@ -2981,6 +2984,53 @@ class TestV2HeadlessClaude:
 
         delivery.assert_not_called()
         assert launched["argv"][-1] == "fix the parser"
+
+    @pytest.mark.parametrize(
+        ("tool_args", "orchestrator_enabled", "expected"),
+        [
+            (["-p", "fix the parser"], "1", "300000"),
+            (["-p", "fix the parser"], "0", None),
+            (["fix the parser"], "1", None),
+        ],
+        ids=["print-orchestrated", "print-unorchestrated", "interactive-orchestrated"],
+    )
+    def test_headless_wait_env_follows_the_delivery_launch(
+        self, tmp_path, monkeypatch, tool_args, orchestrator_enabled, expected
+    ):
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, orchestrator_enabled)
+        # Subagent-only routing keeps the interactive prompt off the first-prompt PTY path.
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+        captured: dict = {}
+
+        def delivery(argv, *, session_path, stdin_prompt):
+            captured["wait_env"] = os.environ.get(v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR)
+            return 7
+
+        monkeypatch.setattr(v2.claude_answer_delivery, "run", delivery)
+        launched, _ = self._launch(
+            monkeypatch,
+            tmp_path,
+            tool_args,
+            exit_code=7 if expected == "300000" else 0,
+        )
+        assert captured.get("wait_env") == expected
+        assert os.environ.get(v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR) is None
+        # The direct path proves no default reached the launched process either.
+        if expected is None:
+            assert v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR not in launched["env"]
+
+    def test_explicit_headless_wait_setting_wins_over_the_default(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        monkeypatch.setenv(v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR, "0")
+        captured: dict = {}
+
+        def delivery(argv, *, session_path, stdin_prompt):
+            captured["wait_env"] = os.environ.get(v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR)
+            return 7
+
+        monkeypatch.setattr(v2.claude_answer_delivery, "run", delivery)
+        self._launch(monkeypatch, tmp_path, ["-p", "fix the parser"], exit_code=7)
+        assert captured["wait_env"] == "0"
 
 
 def test_routing_hook_command_keeps_posix_quoting_on_windows(monkeypatch):

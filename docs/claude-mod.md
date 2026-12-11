@@ -4,12 +4,13 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
-Headless launches can opt into inactivity-based background waiting with
-`UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS=300000` on Claude Code 2.1.325 or newer.
-This is a pilot setting; five minutes is a starting point, not a measured default.
-It applies to the existing launch-scoped mod, including after routing is turned off.
-Interactive sessions and launches with an explicit
-`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` keep their existing behavior, including zero.
+Orchestrated headless launches (`claude -p`/`isaac -p` with the orchestrator enabled) wait
+for background helpers by default on Claude Code 2.1.325 or newer, using a five-minute
+per-helper inactivity window. Set `UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS` to `0` to opt out
+or to another number of milliseconds to tune; five minutes is a starting point, not a
+measured default. The wait applies to the existing launch-scoped mod, including after
+routing is turned off in the session. Interactive sessions and launches with an explicit
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` keep their existing wait behavior, including zero.
 
 The mod tracks child output and tool activity locally, extending the finite native
 wait limit while work progresses. Quiet Bash calls keep their explicit timeout
@@ -27,6 +28,15 @@ and blocks further inspection steps, leaving the last finite native limit in pla
 The native wait limit never falls below its ten-minute default. Clear, resume and
 exit restore the original setting unless another writer changed it. Keep the
 caller's normal cost and execution limits.
+
+When the session still ends with helpers running — after an opt-out, a host that
+cannot observe the session, or the wait limit — the answer-delivery wrapper prints
+`incomplete: N helper(s) still running: <agent ids>` to stderr and exits 1 instead
+of reporting success. This applies to orchestrated print launches whose output the
+wrapper buffers, including ones that opted out of the wait; launches reading
+`--input-format stream-json` keep the native live passthrough with its own exit
+status, and plain headless launches without the orchestrator do not run the
+wrapper at all.
 
 Managed routing and `--enable-smart-routing` default to
 `subagent_orch_savings_v0_blind_subagent_model`, with savings on and Auto off.
