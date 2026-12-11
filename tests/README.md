@@ -37,6 +37,8 @@ plus failed MCP/skill refreshes, requiring no authentication for stale bindings.
 auth/cache failures suppress orchestration until successful validation and still permit retries.
 Repeated unchanged prompt and compaction hooks after those failures do not authenticate;
 actual profile edits still trigger refresh.
+Unchanged rejected inventories skip authentication and validation before child routing;
+explicit on still forces a fresh check.
 Profile-edit coverage replaces cached routing candidates, labels and source headers without
 regenerating the plugin, revalidates changed candidates, and preserves session off.
 Prompt and compaction hooks validate changed candidates once before enabling orchestration;

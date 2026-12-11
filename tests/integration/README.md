@@ -40,6 +40,7 @@ Startup failures keep orchestration disabled until validation succeeds, without 
 permanent failure. Native-host cases cover readable alias labels with unchanged spawn IDs.
 Repeated unchanged prompt/compaction hooks after startup auth/cache failures stay local;
 these component checks preserve refresh after actual profile changes.
+Cached rejections also stop child hooks before authentication; explicit on can retry.
 Profile-edit component cases validate changed inputs before orchestration and recover from
 empty/rejected/unavailable profiles while preserving explicit off. Unchanged inputs reuse
 cached verdicts; live Desktop verification remains pending.

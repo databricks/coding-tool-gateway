@@ -1005,11 +1005,16 @@ def test_session_validation_disables_unsupported_models(configured, monkeypatch,
     )
     startup = {"hook_event_name": "SessionStart", "session_id": "session"}
     assert "systemMessage" in cowork_routing.hook_output(startup, configured)
-    # The cached disabled verdict persists for the session.
-    monkeypatch.setattr(
-        route_validation, "_http_post_json", lambda *a, **k: pytest.fail("validated twice")
-    )
-    assert cowork_routing.hook_output(spawn(), configured) == {}
+    with monkeypatch.context() as rejected:
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("Unchanged rejected candidates must not authenticate or validate")
+
+        rejected.setattr(cowork_routing, "get_databricks_token", unexpected)
+        rejected.setattr(route_validation, "validate", unexpected)
+        rejected.setattr(route_validation, "_http_post_json", unexpected)
+        assert cowork_routing.hook_output(spawn(), configured) == {}
+        assert cowork_routing.hook_output(spawn(tool_use_id="another-child"), configured) == {}
     monkeypatch.setattr(
         route_validation, "_http_post_json", lambda *a, **k: ({"is_supported": True}, None)
     )
@@ -1036,6 +1041,17 @@ def test_session_validation_disables_unsupported_models(configured, monkeypatch,
             "Smart Router Orchestrator is on" in active["hookSpecificOutput"]["additionalContext"]
         )
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    with monkeypatch.context() as retry:
+        retry.setattr(cowork_routing, "get_databricks_token", lambda *a: "token")
+        retry.setattr(
+            route_validation, "_http_post_json", lambda *a, **k: ({"is_supported": True}, None)
+        )
+        assert (
+            cowork_routing.hook_output(
+                {**startup, "hook_event_name": "NativeControl", "action": "on"}, configured
+            )["enabled"]
+            is True
+        )
 
 
 def test_routes_with_provider_schema_and_workspace_context(configured):

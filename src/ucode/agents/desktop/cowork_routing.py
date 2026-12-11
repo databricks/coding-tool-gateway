@@ -349,8 +349,19 @@ def _remember_unavailable_inputs(config: dict, payload: dict, controls_config: d
         _prune_cache(path.parent)
 
 
-def _routing_token(config: dict, payload: dict, controls_config: dict) -> str:
-    """Remember failed inputs so unchanged hooks do not retry authentication."""
+def _routing_token(config: dict, payload: dict, controls_config: dict) -> str | None:
+    """Cached rejections must survive temporary authentication failures."""
+    path = _validation_path(controls_config, payload)
+    inputs = _validation_path(config, payload)
+    verdict = config_io.read_json_safe(path) if path is not None else {}
+    cached_rejection = (
+        inputs is not None
+        and verdict.get("routing_inputs_key") == inputs.stem
+        and verdict.get("routing_disabled") is True
+        and verdict.get("validation_unavailable") is not True
+    )
+    if cached_rejection:
+        return None
     try:
         if config["use_pat"]:
             ensure_pat_bearer(config["profile"])
@@ -467,7 +478,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     if not config.get("models"):
         return {}
     token = _routing_token(config, payload, controls_config)
-    if not _validated(config, payload, token, controls_config):
+    if token is None or not _validated(config, payload, token, controls_config):
         return (
             {
                 "systemMessage": "Cowork Smart Routing could not validate this model list. Continuing with normal delegation."
