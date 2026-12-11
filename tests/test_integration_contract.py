@@ -5458,3 +5458,18 @@ def test_macos_cleanup_bounds_preserve_setup_allowance_and_quarantine_outcomes()
     }
     for source in _cowork_input_default("macos_sources"):
         assert source["timeout"] >= previous[source["id"]] + sum(ceilings.values())
+
+
+def test_release_api_jobs_run_on_the_protected_runner_group():
+    # The GitHub API is IP-allowlisted for the org, so the validate and
+    # github-release jobs must run on the protected runner pool; hosted runners
+    # get HTTP 403. The build job only builds and stays on hosted runners.
+    release = _workflow("release.yml")
+    validate = release.split("\n  validate:\n", 1)[1].split("\n  ci:\n", 1)[0]
+    release_job = release.split("\n  github-release:\n", 1)[1]
+    for job in (validate, release_job):
+        assert "group: databricks-protected-runner-group\n" in job
+        assert "labels: linux-ubuntu-latest\n" in job
+    build = release.split("\n  build:\n", 1)[1].split("\n  github-release:\n", 1)[0]
+    assert "runs-on: ubuntu-latest" in build
+    assert "databricks-protected-runner-group" not in build
