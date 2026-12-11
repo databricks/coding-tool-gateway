@@ -2804,3 +2804,64 @@ class TestPolicyReceipt:
         )
         with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version"):
             mc_mod.applied_policy_receipt(_state())
+
+
+class TestPolicyReceiptWithoutLogin:
+    """A probe reads the policy without starting a login; a configure still may."""
+
+    def test_expired_token_is_reported_without_starting_a_login(self, monkeypatch):
+        def expired(ws, profile):
+            raise RuntimeError("token expired")
+
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", expired)
+        monkeypatch.setattr(
+            mc_mod,
+            "get_databricks_token",
+            lambda *_a: pytest.fail("a probe must not start a login"),
+        )
+        with pytest.raises(mc_mod.ManagedCredentialUnavailable, match="token expired"):
+            mc_mod.applied_policy_receipt(_state(), allow_login=False)
+
+    def test_unauthorized_listing_is_reported_without_starting_a_login(self, monkeypatch):
+        monkeypatch.setattr(
+            mc_mod, "fetch_databricks_token_without_reauth", lambda ws, profile: "token"
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "get_databricks_token",
+            lambda *_a: pytest.fail("a probe must not start a login"),
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a, **_kw: ([], "HTTP 401 Unauthorized: credential rejected"),
+        )
+        with pytest.raises(mc_mod.ManagedCredentialUnavailable, match="HTTP 401"):
+            mc_mod.applied_policy_receipt(_state(), allow_login=False)
+
+    def test_configure_path_still_logs_in_when_allowed(self, monkeypatch):
+        logins: list[str] = []
+
+        def login(ws, profile):
+            logins.append(ws)
+            return "token"
+
+        monkeypatch.setattr(mc_mod, "get_databricks_token", login)
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda ws, tok, **_: ([RAW_MANIFEST], None),
+        )
+        manifest, _receipt = mc_mod.applied_policy_receipt(_state())
+        assert manifest == normalize_managed_config(RAW_MANIFEST)
+        assert logins

@@ -1508,3 +1508,44 @@ def test_remote_status_parses_only_a_receipt_with_a_sha(fake):
     assert good.cac is not None and good.cac_error is None
     malformed = cloud._status({"protocol": 2, "cac": {"update_time": "x"}, "cac_error": ""})
     assert malformed.cac is None and malformed.cac_error is None
+
+
+def test_probe_reports_an_expired_credential_without_starting_a_login(fake, monkeypatch, tmp_path):
+    """Scenario: the Sandbox's credential is present but expired, so the probe's token read fails.
+    Expected: the probe reports `credential expired`, and never reaches for a browser login."""
+    _probe_home(monkeypatch, tmp_path)
+
+    def expired(_ws, _profile):
+        raise RuntimeError("token expired")
+
+    monkeypatch.setattr(managed_config_mod, "fetch_databricks_token_without_reauth", expired)
+    monkeypatch.setattr(
+        managed_config_mod,
+        "get_databricks_token",
+        lambda *_a: pytest.fail("the probe must not start a login"),
+    )
+    payload = cloud_probe.status(WORKSPACE)
+    assert payload["cac"] is None
+    assert payload["cac_error"] == "credential expired"
+
+
+def test_expired_sandbox_credential_refuses_when_this_machine_applies_a_config(fake):
+    """Scenario: the Sandbox reports an expired credential and this machine applies a config.
+    Expected: refused before the agent, with the reason shown."""
+    fake.local_listing = [coding_agent_config()]
+    _sandbox_reports(fake, cac=None, cac_error="credential expired")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert "credential expired" in plain(result.output)
+
+
+def test_expired_sandbox_credential_warns_when_this_machine_applies_none(fake):
+    """Scenario: the Sandbox's credential expired and this machine applies no config.
+    Expected: the launch proceeds with a warning that the Sandbox was not verified."""
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=None, cac_error="credential expired")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "credential expired" in plain(result.output)

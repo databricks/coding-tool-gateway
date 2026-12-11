@@ -14,7 +14,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ucode.managed_config import ManagedPolicySpecIncompatible, applied_policy_receipt
+from ucode.managed_config import (
+    ManagedCredentialUnavailable,
+    ManagedPolicySpecIncompatible,
+    applied_policy_receipt,
+)
 from ucode.state import load_state
 
 # Bump when the JSON shape changes incompatibly. The launcher reads it before choosing a startup.
@@ -54,14 +58,17 @@ def _probe_state(state: dict, host: str) -> dict:
 def _applied_policy(state: dict, host: str, credential: bool) -> tuple[dict | None, str | None]:
     """The coding agent config this ug applies, read the way a launch reads it, without installing.
 
-    Without the Sandbox credential the read is skipped: it would have to fall back to a browser
-    login. Launch warnings go to stderr, which keeps this probe's stdout a single JSON object.
+    The probe runs non-interactively, so it never starts a login: without the Sandbox credential the
+    read is skipped, and an expired credential is reported rather than refreshed. Launch warnings go
+    to stderr, which keeps this probe's stdout a single JSON object.
     """
     if not credential:
         return None, "Sandbox-provided Databricks authentication is missing."
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            _, receipt = applied_policy_receipt(_probe_state(state, host))
+            _, receipt = applied_policy_receipt(_probe_state(state, host), allow_login=False)
+    except ManagedCredentialUnavailable:
+        return None, "credential expired"
     except ManagedPolicySpecIncompatible as exc:
         return None, str(exc)
     except (RuntimeError, OSError, ValueError) as exc:
