@@ -65,7 +65,9 @@ type Detail = {
   explanation?: RoutingExplanation;
   explanationModel?: string;
   showNumbers?: boolean;
+  proposedEffort?: string;
   routedEffort?: string;
+  effortWasRouted?: boolean;
   sessionId?: string;
   toolUseId?: string;
 };
@@ -151,7 +153,7 @@ function parseDecision(raw: string, id: string): Detail {
     routing_ms: d.routing_ms,
     rationale: typeof d.rationale === 'string' ? d.rationale : null,
     candidates: candidates as ModelOption[],
-    routedEffort: claudeEffort(d.effort),
+    proposedEffort: claudeEffort(d.effort),
     sessionId: typeof d.session_id === 'string' ? d.session_id : undefined,
     toolUseId: typeof d.tool_use_id === 'string' ? d.tool_use_id : undefined,
     explanation,
@@ -185,22 +187,23 @@ async function openDecision($: EngineInterface, options: PluginOptions, id: stri
       throw new Error(`decision command exited ${result.exitCode} or truncated output`);
     }
     const detail = parseDecision(result.stdout, id);
-    const proposedEffort = detail.routedEffort;
     // A decision is only a proposal; display an effort only after a spawn receipt.
-    detail.routedEffort = undefined;
-    if (proposedEffort && detail.sessionId === sessionId && detail.toolUseId) {
+    if (detail.proposedEffort && detail.sessionId === sessionId && detail.toolUseId) {
       const spawned = routedSpawnEffort(sessionId, detail.toolUseId);
       if (spawned) {
         detail.routedEffort = claudeEffort(spawned.effort);
-      } else {
+        detail.effortWasRouted = spawned.routed;
+      } else if (spawned === undefined) {
         try {
           const root = await $.env.get('UCODE_AGENT_LABELS_DIR');
           if (root) {
             const path = effortReceiptPath(root, sessionId, detail.toolUseId);
             if (await $.fs.exists(path)) {
               const receipt = JSON.parse(await $.fs.read(path));
-              if (receipt?.session_id === sessionId && receipt.tool_use_id === detail.toolUseId) {
+              if (receipt?.session_id === sessionId && receipt.tool_use_id === detail.toolUseId &&
+                  typeof receipt.routed === 'boolean') {
                 detail.routedEffort = claudeEffort(receipt.effort);
+                detail.effortWasRouted = receipt.routed;
               }
             }
           }
@@ -504,7 +507,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         children.push(labeledRow(labelWidth, 'Prompt preview: ', Text({ children: [detail.preview ?? '(prompt not recorded)'] })));
         if (detail.subagent) children.push(labeledRow(labelWidth, 'Agent type: ', Text({ children: [detail.subagent] })));
         children.push(labeledRow(labelWidth, 'Selected: ', Text({ color: 'green', bold: true, children: [shortModel(detail.selected, detail.selectedDisplayName)] })));
-        if (detail.routedEffort) children.push(labeledRow(labelWidth, 'Routed Effort: ', Text({ children: [detail.routedEffort] })));
+        if (detail.routedEffort) children.push(labeledRow(labelWidth, detail.effortWasRouted ? 'Routed Effort: ' : 'Effort: ', Text({ children: [detail.routedEffort] })));
         children.push(labeledRow(labelWidth, 'Routing Time: ', Text({ children: [`${(detail.routing_ms / 1000).toFixed(1)}s`] })));
         children.push(labeledRow(labelWidth, 'Rationale: ', Text({ children: [detail.rationale?.trim() || 'No rationale returned.'] })));
         children.push(Text({ dimColor: true, children: ['Candidates'] }));
