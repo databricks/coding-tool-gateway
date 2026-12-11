@@ -22,6 +22,7 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     # The entry point imports these, so they ship beside it unmodified.
     filenames = (
         "register.ts",
+        "background-wait.ts",
         "auto-model.ts",
         "constants.ts",
         "extra-body.ts",
@@ -202,6 +203,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTING_SAVINGS": "",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
+        "ENABLE_SMART_ROUTING_EFFORT": "",
         "ROUTER_POLICIES_VERSION": "",
         "unset": [
             key

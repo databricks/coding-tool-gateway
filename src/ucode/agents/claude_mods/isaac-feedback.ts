@@ -87,7 +87,7 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
       const overrides = JSON.parse(await $.fs.read(controls));
       const keys = [
         'ENABLE_SMART_ROUTING_V2', 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY', 'ENABLE_SMART_ROUTER_ORCHESTRATOR',
-        'ENABLE_SMART_ROUTING_SAVINGS', 'ENABLE_SMART_ROUTER_AUTO_MODE',
+        'ENABLE_SMART_ROUTING_SAVINGS', 'ENABLE_SMART_ROUTER_AUTO_MODE', 'ENABLE_SMART_ROUTING_EFFORT',
         'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', 'ROUTER_POLICIES_VERSION',
       ];
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)
