@@ -335,3 +335,76 @@ test("a missing gh is told the OS's install command, and every fix ends with a n
   });
   await assert.rejects(githubToken(account, { run: fakeGh({}) }), { message: /then start a new chat\.$/ });
 });
+
+test("a Databricks token that fails while gh runs is a seat failure, not an unhandled rejection", async () => {
+  const unhandled = [];
+  const listener = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", listener);
+  try {
+    const options = serveOptions({ config: { seatRelay: RELAY, loginHint: "Sign in to Databricks." } });
+    (await serveSeatModels(session(), options)).sync.stop();
+    const slowGh = async (argv) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return fakeGh()(argv);
+    };
+    const failing = { ...options, run: slowGh, token: async () => Promise.reject(Object.assign(new Error("no token"), { code: 1 })) };
+    await assert.rejects(serveSeatModels(session(), failing));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", listener);
+  }
+});
+
+test("GitHub not answering the re-check keeps serving the confirmed token", async () => {
+  const options = serveOptions();
+  (await serveSeatModels(session(), options)).sync.stop();
+  const offline = async (url, init) => {
+    if (String(url).endsWith("/user")) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } });
+    return fakeFetch()(url, init);
+  };
+  const s = session();
+  const served = await serveSeatModels(s, { ...options, fetchImpl: offline });
+  served.sync.stop();
+  assert.equal(s.syncs.length, 1);
+  assert.equal(s.syncs[0].providers[0].bearerToken, GH_TOKEN);
+});
+
+test("a changed model list is synced before the saved one's sync stops, and a broken one keeps it", async () => {
+  const options = serveOptions();
+  (await serveSeatModels(session(), options)).sync.stop();
+
+  const s = session();
+  const grown = [...CATALOG, { id: "gpt-5.9", name: "GPT-5.9", capabilities: { type: "chat" }, supported_endpoints: ["/responses"], policy: { state: "enabled" } }];
+  const served = await serveSeatModels(s, { ...options, fetchImpl: fakeFetch({ catalog: grown }) });
+  const next = await served.current;
+  served.sync.stop();
+  next.sync.stop();
+  assert.equal(s.syncs.length, 2);
+  assert.ok(s.syncs[1].models.some((model) => model.id === "databricks.gpt-5.9"));
+  assert.ok(next.rowsConfig.app.providers.flatMap((entry) => entry.models).some((row) => row.modelId === "databricks.gpt-5.9"));
+  assert.match(readFileSync(join(options.stateDir, CATALOG_FILE), "utf8"), /gpt-5\.9/);
+
+  const t = session();
+  const emptied = await serveSeatModels(t, { ...options, fetchImpl: fakeFetch({ catalog: [] }) });
+  assert.equal(await emptied.current, null);
+  emptied.sync.stop();
+  assert.equal(t.syncs.length, 1);
+  assert.match(readFileSync(join(options.stateDir, CATALOG_FILE), "utf8"), /gpt-5\.9/);
+});
+
+test("a saved catalog is only reused for the same workspace", async () => {
+  const options = serveOptions();
+  (await serveSeatModels(session(), options)).sync.stop();
+  const calls = [];
+  const other = { ...RELAY, gatewayBase: "https://other.example.com" };
+  const fetchImpl = async (url, init) => {
+    calls.push(String(url));
+    if (String(url) === "https://other.example.com/ai-gateway/v1/models") return Response.json({ data: CATALOG });
+    return fakeFetch()(url, init);
+  };
+  const served = await serveSeatModels(session(), { ...options, config: { ...options.config, seatRelay: other }, fetchImpl });
+  served.sync.stop();
+  assert.ok(calls.includes("https://other.example.com/ai-gateway/v1/models"));
+  assert.equal(await served.current, null);
+});

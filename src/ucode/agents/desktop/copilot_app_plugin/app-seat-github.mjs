@@ -38,6 +38,8 @@ const PLACEHOLDER_KEY = "ug-placeholder-not-a-secret";
 // The runtime asks for 32K output tokens and fails a turn on a model that advertises fewer.
 const MIN_OUTPUT_TOKENS = 32_000;
 
+// GitHub not answering the account check says nothing about the token.
+const TRANSIENT_CHECKS = ["github_unreachable", "github_check_failed"];
 // Each chat starts the extension again, which asks gh again.
 const RETRY = "start a new chat";
 
@@ -453,14 +455,17 @@ async function serveAccount(session, account, { config, token, invalidate, state
   const databricks = token().catch((error) => {
     throw new SeatError("no_databricks_token", config.loginHint ?? String(error?.message ?? error));
   });
+  // Awaited only once the model list is fetched, which a saved catalog defers.
+  databricks.catch(() => {});
   let github = await githubToken(account, lookup);
   const reused = lookup.checked(github);
   debug("seat.github", { kind: github.slice(0, 4), fp: fingerprint(github), reused, ms: now() - started });
-  // A reused confirmation is checked again after the sync; the sync stops when GitHub disagrees.
+  // A reused confirmation is checked again after the sync; the sync stops when GitHub says the
+  // token is someone else's or revoked, and keeps going when GitHub just didn't answer.
   const confirmed = reused
     ? checkLogin(account, github, lookup).then(() => null, (error) => error)
     : (writeChecked(stateDir, account, github), Promise.resolve(null));
-  const key = `${relay.providerService} ${account.login.toLowerCase()} ${account.apiHost}`;
+  const key = `${relay.gatewayBase} ${relay.providerService} ${account.login.toLowerCase()} ${account.apiHost}`;
   const owned = [...new Set([...(config.app?.ownedProviderIds ?? []), ...SEAT_PROVIDER_IDS])];
   const fetchCatalog = async () =>
     (await fetchSeatModels(relay, { githubToken: github, databricksToken: await databricks, apiHost: account.apiHost, fetchImpl, userAgent: relay.userAgent })).map(trimmed);
@@ -497,11 +502,18 @@ async function serveAccount(session, account, { config, token, invalidate, state
       },
       debug,
     });
-    await sync.start();
+    try {
+      await sync.start();
+    } catch (error) {
+      sync.stop();
+      throw error;
+    }
     return { sync, rowsConfig: { ...config, app: { providers: rows.app, ownedProviderIds: owned } } };
   };
   const served = await serve(catalog);
-  const refused = await confirmed;
+  const failed = await confirmed;
+  const refused = failed && !TRANSIENT_CHECKS.includes(failed.code) ? failed : null;
+  if (failed && !refused) debug("seat.recheck_skipped", { code: failed.code });
   if (refused) {
     served.sync.stop();
     await Promise.resolve()
@@ -512,22 +524,23 @@ async function serveAccount(session, account, { config, token, invalidate, state
     } catch {}
     throw refused;
   }
-  if (reused) writeChecked(stateDir, account, github);
+  if (reused && !failed) writeChecked(stateDir, account, github);
+  // The session keeps the saved catalog's providers until the new list's are synced.
   const current = fresh
     ? Promise.resolve(null)
-    : fetchCatalog().then(
-        async (listed) => {
+    : fetchCatalog()
+        .then(async (listed) => {
           if (JSON.stringify(listed) === JSON.stringify(catalog)) return null;
-          writeCatalog(stateDir, key, listed);
-          served.sync.stop();
-          fresh = true;
           checked = true;
-          return serve(listed);
-        },
-        (error) => {
-          debug("seat.catalog_failed", { message: String(error?.message ?? error) });
+          const next = await serve(listed);
+          served.sync.stop();
+          writeCatalog(stateDir, key, listed);
+          return next;
+        })
+        .catch((error) => {
+          checked = false;
+          debug("seat.catalog_failed", { code: error?.code ?? null, message: String(error?.message ?? error) });
           return null;
-        },
-      );
+        });
   return { account, ...served, current };
 }

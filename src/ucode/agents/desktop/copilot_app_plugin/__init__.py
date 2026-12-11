@@ -623,6 +623,13 @@ def seat_relay_provider(root: Path | None = None) -> str | None:
     return service if isinstance(service, str) and service else None
 
 
+def recorded_gh_path(root: Path | None = None) -> str | None:
+    """The GitHub CLI configure recorded for the installed extension, while it still exists."""
+    config = _read_extension_config(root or plugin_root())
+    path = config.get("ghPath") if config is not None else None
+    return path if isinstance(path, str) and os.path.isfile(path) else None
+
+
 def remove_headers_provider(settings_path: Path | None = None) -> bool:
     """Remove the ``telemetry.headersProvider`` running ``ug otel-headers`` that earlier builds
     wrote; another one stays. Returns whether it was removed."""

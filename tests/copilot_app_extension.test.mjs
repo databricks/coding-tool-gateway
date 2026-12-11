@@ -183,7 +183,7 @@ function startGateway(t) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ ...gateway, base: `http://127.0.0.1:${server.address().port}` })));
 }
 
-async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = false, appPid, slowHostMs, slowProxyMs } = {}) {
+async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = false, appPid, slowHostMs, slowProxyMs, fakeGh = false } = {}) {
   const app = new FakeApp();
   await app.listen();
   t.after(() => app.close());
@@ -212,14 +212,14 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
       app: { providers: [rows(CLAUDE, "claude")], ownedProviderIds: [CLAUDE] },
       seatRelay: { gatewayBase: gateway.base, providerService: "main.default.seat", askGitHub: false, userAgent: "ucode/1.0 (linux; x86_64)" },
       ...config,
-      ...(config.ghPath === "<dir>/gh" ? { ghPath: join(dir, "gh") } : {}),
+      ...(fakeGh ? { ghPath: join(dir, "gh"), ghDirs: [] } : {}),
     }),
   );
   if (rawConfig !== undefined) writeFileSync(join(dir, "config.json"), rawConfig);
   const log = join(dir, "fake.log");
   writeFileSync(log, "");
   const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !INHERITED_ENV.includes(key.toUpperCase())));
-  const spawnChild = ({ cwd } = {}) => spawn(process.execPath, ["--import", join(dir, "register.mjs"), join(dir, "extension.mjs")], {
+  const spawnChild = ({ cwd, env: extra = {} } = {}) => spawn(process.execPath, ["--import", join(dir, "register.mjs"), join(dir, "extension.mjs")], {
     cwd,
     env: {
       ...childEnv,
@@ -232,6 +232,7 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
       ...(slowHostMs ? { UG_FAKE_HOST: join(dir, "slow-host.mjs"), UG_FAKE_HOST_MS: String(slowHostMs) } : {}),
       ...(slowProxyMs ? { UG_FAKE_PROXY: join(dir, "slow-proxy.mjs"), UG_FAKE_PROXY_MS: String(slowProxyMs) } : {}),
       ...env,
+      ...extra,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -627,7 +628,8 @@ const SIGNED_IN = JSON.stringify({ isAuthenticated: true, host: "github.com", lo
 
 function seatSetup(t, { ghUser = "Octo", githubUser = "octo", events = [] } = {}) {
   return setup(t, {
-    config: { providers: [], models: [], app: { providers: [], ownedProviderIds: [CLAUDE] }, ghPath: "<dir>/gh" },
+    config: { providers: [], models: [], app: { providers: [], ownedProviderIds: [CLAUDE] } },
+    fakeGh: true,
     env: { ...RUNTIME_119, UG_FAKE_GITHUB_STATUS: SIGNED_IN, UG_FAKE_GH_USER: ghUser, UG_FAKE_GITHUB_USER: `gho_fake-gh-token ${githubUser}` },
     events,
   });
@@ -665,18 +667,36 @@ test("from runtime 1.0.119 the relay's models are ug's rows, signed in with gh's
 test("when gh isn't signed in as the app's account, nothing is served and the chat and ug status are told why", async (t) => {
   const run = await seatSetup(t, { ghUser: "someone-else", events: [{ type: "session.error", data: { statusCode: 401 } }] });
   const told = (entries) => kinds(entries, "log").filter((entry) => entry.level === "error" && /aren't available: the GitHub CLI isn't signed in as Octo/.test(entry.message));
-  await run.waitFor((entries) => told(entries).length >= 2 && existsSync(join(run.dir, RUNTIME_STATE_FILE)));
+  await run.waitFor((entries) => told(entries).length > 0 && kinds(entries, "ready").length > 0 && existsSync(join(run.dir, RUNTIME_STATE_FILE)));
   await run.terminate();
 
   const entries = run.entries();
   assert.equal(kinds(entries, "sync").length, 0);
   assert.equal(run.app.providers.size, 0);
-  assert.match(told(entries)[0].message, /^Databricks: GitHub Copilot models through main\.default\.seat aren't available: .*`gh auth login --hostname github\.com` as Octo/);
+  // Only the turn's 401 tells the chat: a line logged before the first turn isn't shown.
+  assert.equal(told(entries).length, 1);
+  assert.match(told(entries)[0].message, /^Databricks: GitHub Copilot models through main\.default\.seat aren't available: .*`gh auth login --hostname github\.com` as Octo, then start a new chat\.$/);
   const state = run.runtime();
   assert.equal(state.models, "seat_failed");
   assert.equal(state.seat.login, "Octo");
   assert.equal(state.seat.error, "gh_no_account");
   assert.match(state.seat.message, /isn't signed in as Octo/);
+});
+
+test("rows an earlier chat served stay in the picker after gh loses the account, so picking one says why", async (t) => {
+  const run = await seatSetup(t);
+  await run.waitFor(() => run.app.providers.size > 0 && existsSync(join(run.dir, RUNTIME_STATE_FILE)));
+  await run.terminate();
+  const served = [...run.app.providers.keys()];
+
+  writeFileSync(run.log, "");
+  const again = watch(t, run.spawnChild({ env: { UG_FAKE_GH_USER: "someone-else", UG_FAKE_EVENTS: JSON.stringify([{ type: "session.error", data: { statusCode: 401 } }]) } }), run.entries);
+  await again.waitFor((entries) => kinds(entries, "log").some((entry) => /aren't available/.test(entry.message)));
+  again.child.kill("SIGTERM");
+  await again.exited;
+
+  assert.deepEqual([...run.app.providers.keys()], served);
+  assert.equal(run.runtime().models, "seat_failed");
 });
 
 test("a gh token GitHub says is another account's is never used", async (t) => {

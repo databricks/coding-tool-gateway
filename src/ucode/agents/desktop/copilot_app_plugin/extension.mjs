@@ -146,6 +146,10 @@ const PROXIED_MESSAGE =
   "Databricks: this session's GitHub Copilot models aren't going through Unity Gateway, because a proxy " +
   "setting could route the relay's loopback requests through the proxy.";
 const RESYNCED_MESSAGE = "Databricks: the gateway rejected the session's Databricks token, so it has a new one now. Send the message again.";
+// A 401 on a seat row can be the gateway's, for the Databricks token, or GitHub's, for gh's.
+const SEAT_RESYNCED_MESSAGE = "Databricks: this chat's credentials were rejected, so it has new ones now. Send the message again.";
+const seatRejectedAgain = (providerService, login) =>
+  `Databricks: GitHub Copilot models through ${providerService} were rejected again. Check that the GitHub CLI is signed in as ${login} (\`gh auth status\`) and that \`ug status\` shows no problem, then start a new chat.`;
 const SEAT_REFUSED_MESSAGE =
   "Databricks: this session's GitHub Copilot models aren't going through Unity Gateway, because this " +
   "version of the GitHub Copilot app doesn't let ug's plugin redirect them. Use `ug copilot` or VS Code instead.";
@@ -323,28 +327,32 @@ async function main() {
         error: error?.code ?? "error",
         message: redact(message),
       };
-      say(seatMessage);
     }
   }
-  const rowsConfig = seat?.rowsConfig ?? config;
-  // Rows whose session has no provider for them only fail, so a runtime that refused the models
-  // gets none.
-  const restart =
-    seatRows && !seat
-      ? Promise.resolve(null)
-      : joined.models === "refused"
-      ? withRetries(() => withdrawInBackground(config, syncOptions, logSyncFailure)).then((result) => {
-          debug("withdraw", { result });
-          return null;
-        })
-      : withRetries(() => syncInBackground(rowsConfig, syncOptions, logSyncFailure)).then((synced) => {
-          debug("sync", { result: synced });
-          if (synced !== "changed") return null;
-          return launchRestart({ ...syncOptions, ugPath: config.ugPath }).then((launched) => {
-            debug("restart", { result: launched });
-            return launched;
-          });
-        });
+  const syncRows = (rowsConfig) =>
+    withRetries(() => syncInBackground(rowsConfig, syncOptions, logSyncFailure)).then((synced) => {
+      debug("sync", { result: synced });
+      if (synced !== "changed") return null;
+      return launchRestart({ ...syncOptions, ugPath: config.ugPath }).then((launched) => {
+        debug("restart", { result: launched });
+        return launched;
+      });
+    });
+  let restart;
+  if (seatRows && !seat) {
+    // The picker keeps seat rows an earlier chat wrote: picking one tells the chat what to fix,
+    // and the first new chat after the fix serves them without the restart new rows need.
+    restart = Promise.resolve(null);
+  } else if (joined.models === "refused") {
+    // Rows whose session has no provider for them only fail, so a runtime that refused the models
+    // gets none.
+    restart = withRetries(() => withdrawInBackground(config, syncOptions, logSyncFailure)).then((result) => {
+      debug("withdraw", { result });
+      return null;
+    });
+  } else {
+    restart = syncRows(seat?.rowsConfig ?? config);
+  }
   const toldRefusal = redirect ? redirectRefusedBefore(stateDir) : false;
   // Before anything else: the first turn's calls must already go through.
   if (redirect) {
@@ -375,8 +383,13 @@ async function main() {
       // App 1.6 shows an extension's error-level lines in the chat, and not its warnings.
       if (event.type === "session.error") {
         resynced.then((synced) => {
-          if (synced) say(sync.rejectedAgain ? config.loginHint : RESYNCED_MESSAGE);
-          else if (seat && seatMessage) say(seatMessage);
+          if (!synced) {
+            if (seat && seatMessage) say(seatMessage);
+          } else if (seat) {
+            say(sync.rejectedAgain ? seatRejectedAgain(config.seatRelay.providerService, seat.account.login) : SEAT_RESYNCED_MESSAGE);
+          } else {
+            say(sync.rejectedAgain ? config.loginHint : RESYNCED_MESSAGE);
+          }
         });
       }
       return;
@@ -387,13 +400,16 @@ async function main() {
   });
   // The relay's list changed since the saved one: the session and the picker get the new rows.
   const relisted = seat
-    ? seat.current.then(async (next) => {
-        if (!next) return null;
-        seat.sync = next.sync;
-        const synced = await withRetries(() => syncInBackground(next.rowsConfig, syncOptions, logSyncFailure));
-        debug("sync", { result: synced, why: "relisted" });
-        return synced === "changed" ? launchRestart({ ...syncOptions, ugPath: config.ugPath }) : null;
-      })
+    ? seat.current
+        .then((next) => {
+          if (!next) return null;
+          seat.sync = next.sync;
+          return syncRows(next.rowsConfig);
+        })
+        .catch((error) => {
+          debug("seat.relist_failed", { message: String(error?.message ?? error) });
+          return null;
+        })
     : Promise.resolve(null);
   const launched = (await restart) ?? (await relisted);
   if (launched) await tellRestart(session, launched);

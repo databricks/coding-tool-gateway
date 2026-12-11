@@ -749,12 +749,14 @@ def _copilot_app_gh_check(
     runtime: copilot_app_plugin.RuntimeState | None, provider: str
 ) -> _GhCheck:
     """gh is missing or too old, or isn't signed in as the account the plugin last saw in the app.
-    ug only checks that gh has a token for that account; it never reads it."""
+    ug only reads gh's account list, never a token."""
     needs = (
         f"The GitHub Copilot app gets GitHub Copilot models through {provider} only with the "
         "GitHub CLI (gh) signed in as the GitHub account the app uses."
     )
-    found = github_cli.find()
+    # The extension runs the recorded gh while it exists, else the newest in gh's folders.
+    recorded = copilot_app_plugin.recorded_gh_path()
+    found = (recorded, github_cli.version(recorded)) if recorded else github_cli.find()
     if found is None:
         return _GhCheck(
             f"{needs} {github_cli.install_hint()}, run `gh auth login` as that account, then "
@@ -769,7 +771,29 @@ def _copilot_app_gh_check(
         )
     login = runtime.seat_login if runtime else None
     host = (runtime.seat_host if runtime else None) or "github.com"
-    if not login or _gh_has_account(gh, host, login):
+    accounts = _gh_accounts(gh, host)
+    if accounts is None:
+        return _GhCheck(
+            f"ug couldn't ask the GitHub CLI at {gh} which accounts it's signed in to (it didn't "
+            "answer in time). The GitHub Copilot app's GitHub Copilot models through "
+            f"{provider} need it signed in as the GitHub account the app uses.",
+            gh,
+            login,
+            host,
+        )
+    if not login:
+        if accounts is not _UNLISTED and not accounts:
+            return _GhCheck(
+                f"{needs} It isn't signed in to {host}: run `gh auth login --hostname {host}` as "
+                f"that account, then {_SEAT_RETRY}.",
+                gh,
+                None,
+                host,
+            )
+        return _GhCheck(None, gh, None, host)
+    if any(account.casefold() == login.casefold() for account in accounts or ()):
+        return _GhCheck(None, gh, login, host)
+    if accounts is _UNLISTED and _gh_has_token(gh, host, login):
         return _GhCheck(None, gh, login, host)
     return _GhCheck(
         f"The GitHub CLI isn't signed in as {login}, the GitHub account the GitHub Copilot app "
@@ -782,24 +806,27 @@ def _copilot_app_gh_check(
     )
 
 
-def _gh_has_account(gh: str, host: str, login: str) -> bool:
+# A gh that can't list its accounts as JSON: only `gh auth token --user` can tell.
+_UNLISTED: list[str] = []
+
+
+def _gh_has_token(gh: str, host: str, login: str) -> bool:
     try:
         done = subprocess_cross_os.run(
             [gh, "auth", "token", "--hostname", host, "--user", login],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
         return False
-    return done.returncode == 0 or any(
-        account.casefold() == login.casefold() for account in _gh_accounts(gh, host)
-    )
+    return done.returncode == 0
 
 
-def _gh_accounts(gh: str, host: str, *, active: bool = False) -> list[str]:
+def _gh_accounts(gh: str, host: str, *, active: bool = False) -> list[str] | None:
     """gh's logins on ``host`` (only its active one with ``active``), from its account list, which
-    carries no tokens. gh matches ``--user`` case-sensitively, and GitHub logins aren't."""
+    carries no tokens; :data:`_UNLISTED` when this gh can't list them, None when it didn't answer.
+    gh matches ``--user`` case-sensitively, and GitHub logins aren't."""
     try:
         done = subprocess_cross_os.run(
             [gh, "auth", "status", "--hostname", host, "--json", "hosts"],
@@ -807,8 +834,16 @@ def _gh_accounts(gh: str, host: str, *, active: bool = False) -> list[str]:
             text=True,
             timeout=10,
         )
-        accounts = json.loads(done.stdout).get("hosts", {}).get(host, [])
-    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+    except subprocess.TimeoutExpired:
+        return None
+    except (OSError, subprocess.SubprocessError):
+        return _UNLISTED
+    try:
+        hosts = json.loads(done.stdout).get("hosts", {})
+    except (ValueError, AttributeError):
+        return _UNLISTED
+    accounts = hosts.get(host, []) if isinstance(hosts, dict) else []
+    if not isinstance(accounts, list):
         return []
     return [
         entry["login"]
@@ -835,7 +870,7 @@ def _offer_gh_sign_in(check: _GhCheck) -> bool:
         return False
     if not prompt_yes_no_default(f"Sign the GitHub CLI in as {check.login} now?", default=True):
         return False
-    active = _gh_accounts(check.gh, check.host, active=True)
+    active = _gh_accounts(check.gh, check.host, active=True) or []
     try:
         subprocess_cross_os.run(
             [check.gh, "auth", "login", "--hostname", check.host, "--web"], check=False
