@@ -882,8 +882,12 @@ export function register(on: On, options: PluginOptions): void {
     await waitForRootPublication($, rootPublication.pending);
     // The remembered request follows the task file's rule: a submission becomes the
     // request, except a routed spawn's completion notice, which answers an earlier one.
-    // Meta and command expansions are not submissions the task file ever sees.
-    if (!e.isMeta && !e.command) rememberSessionUserPrompt(e.text);
+    // Meta and command expansions are not submissions the task file ever sees, and the
+    // watchdog's own inspection turn is not a user request: none of these may displace
+    // the remembered request the router's briefs are pinned to.
+    if (!e.isMeta && !e.command && e.text !== backgroundWait.inspectionText) {
+      rememberSessionUserPrompt(e.text);
+    }
     await savingsPromptSubmit($, e, auto);
     return next(e);
   });
