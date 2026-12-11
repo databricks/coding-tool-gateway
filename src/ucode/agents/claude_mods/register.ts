@@ -2279,7 +2279,9 @@ async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker, cho
       $.process.run(
         [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
         { stdin: payload, timeoutMs: 5000 },
-      ).catch(() => {}));
+      ).catch(() => {
+        $.ui.log('Smart Router could not record the orchestrator root model.');
+      }));
   } catch {}
 }
 
