@@ -1571,7 +1571,8 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   expect(receipts.some(r => r.path === '/labels/session-effort/effort-explicit-call.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).routed === true)).toBe(true);
   // The receipt lives in the mod's runtime; the card shows what it recorded.
   const card = await $.ui.mount(row('explicit-call'));
-  expect(JSON.stringify(await card.drawn())).toContain('high');
+  const cardTree = JSON.stringify(await card.drawn());
+  expect(cardTree).toContain('"children":["Effort: "]},"high"]');
   await card.unmount();
 });
 
@@ -1589,7 +1590,7 @@ test('a non-Claude routed model keeps its native effort unchanged', async ($, on
     await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
     await $.agent.spawn({
       tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
-      subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+      subagentType: originalInput.subagent_type, parentModel: 'system.ai.gpt-6-1',
       provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
       permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', ...(effort ? { effort } : {}),
     });
@@ -1706,7 +1707,15 @@ test('unknown router effort never reaches the spawn', async ($, on) => {
   await $.tool.call({ tool: 'Agent', tool_use_id: 'unknown-effort', ...originalInput });
   await $.agent.spawn({
     tool_use_id: 'unknown-effort', prompt: originalInput.prompt, description: originalInput.description,
-    subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  expect(spawned.effort).toBe('low');
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'unknown-effort-unset', ...originalInput });
+  await $.agent.spawn({
+    tool_use_id: 'unknown-effort-unset', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
   });
