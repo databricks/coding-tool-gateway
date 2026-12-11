@@ -260,7 +260,7 @@ test('a late-loaded module that opted out drops an inherited default_model', asy
 
 // Each test runs a fresh module, so the reloaded-plugin test below seeds the store itself
 // with the snapshot a previous module captured; only the store survives a reload.
-const SNAPSHOTS = JSON.stringify([{id: 'reload-session', model: 'system.ai.claude-opus-5-5'}]);
+const SNAPSHOT = 'system.ai.claude-opus-5-5';
 
 test('a reloaded module keeps the first captured launch model', async ($, on) => {
   // The session's model has been switched since the capture the store still holds.
@@ -268,27 +268,25 @@ test('a reloaded module keeps the first captured launch model', async ($, on) =>
     on,
     { ...routed, CLAUDE_CODE_EXTRA_BODY: body },
     '2.1.290',
-    {store: {['launch-model']: SNAPSHOTS}, session: 'reload-session'},
+    {store: {['launch-model:reload-session']: SNAPSHOT}, session: 'reload-session'},
   );
   on('session.model', () => ({ value: 'system.ai.claude-haiku-4-5' }));
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
-    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: SNAPSHOT,
   });
 });
 
 test('a corrupt stored snapshot still starts and is overwritten', async ($, on) => {
-  const store: Record<string, unknown> = {'launch-model': 'not json'};
+  const store: Record<string, unknown> = {['launch-model:session-one']: {broken: true}};
   const env = setup(on, { ...routed, CLAUDE_CODE_EXTRA_BODY: body }, '2.1.290', {store});
   on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
     caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
   });
-  // Bad JSON reads as empty, so this capture rewrites the ring instead of wedging it.
-  expect(JSON.parse(String(store['launch-model']))[0]).toEqual({
-    id: 'session-one', model: 'system.ai.claude-opus-5-5',
-  });
+  // A stored value of the wrong shape reads as absent, so this capture overwrites it.
+  expect(store['launch-model:session-one']).toBe('system.ai.claude-opus-5-5');
 });
 
 test('a resume keeps the id but reports its own launch model', async ($, on) => {
@@ -307,9 +305,31 @@ test('a resume keeps the id but reports its own launch model', async ($, on) => 
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
     caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-haiku-4-5',
   });
-  expect(JSON.parse(String(store['launch-model']))[0]).toEqual({
-    id: 'session-one', model: 'system.ai.claude-haiku-4-5',
+  expect(store['launch-model:session-one']).toBe('system.ai.claude-haiku-4-5');
+});
+
+test('later sessions never drop an earlier session snapshot', async ($, on) => {
+  // Snapshots are keyed per session: any number of later starts leaves the first
+  // session's capture intact for its reload, where a shared ring lost it.
+  let session = 'session-one';
+  const store: Record<string, unknown> = {};
+  const env = setup(on, { ...routed, CLAUDE_CODE_EXTRA_BODY: body }, '2.1.290',
+    {store, session: () => session});
+  let model = 'system.ai.claude-opus-5-5';
+  on('session.model', () => ({ value: model }));
+  await $.session.start(start);
+  for (const later of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+    session = `session-later-${later}`;
+    model = `system.ai.claude-haiku-4-5-${later}`;
+    await $.session.start(start);
+  }
+  session = 'session-one';
+  env.CLAUDE_CODE_EXTRA_BODY = body;
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
   });
+  expect(store['launch-model:session-one']).toBe('system.ai.claude-opus-5-5');
 });
 
 test('a /clear session captures its own launch model', async ($, on) => {

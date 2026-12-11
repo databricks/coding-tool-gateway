@@ -343,7 +343,9 @@ model the session would have used. The mod reads the model once, at session star
   session's first launch.
 
 The managed mod files changed, so run bare or `--global` `ug configure` once after
-upgrading (`--user` and `UG_SKIP_OS_SETTINGS=1` runs don't install the recipe mod).
+upgrading (`--user` and `UG_SKIP_OS_SETTINGS=1` runs don't install the recipe mod). On a
+machine carrying the published-config marker, a bare run skips the machine-wide files, so
+only the administrator's managed or `--global` run updates the mod.
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running

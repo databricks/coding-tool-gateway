@@ -51,33 +51,11 @@ async function applyEntrypoint($: EngineInterface, interactive: boolean | undefi
 
 interface LaunchModel { value?: string; read?: boolean; gate?: boolean }
 
-// One stable ring key — the store is a persistent per-plugin file — keeps the newest
-// sessions' snapshots without growing with sessions.
-const LAUNCH_MODEL_KEY = 'launch-model';
-const LAUNCH_MODEL_KEEP = 8;
-
-interface LaunchSnapshot {id: string; model: string}
-
-function launchSnapshots(raw: unknown): LaunchSnapshot[] {
-  // Bad stored JSON reads as empty, so the next capture overwrites it.
-  let value = raw;
-  if (typeof raw === 'string') {
-    try {
-      value = JSON.parse(raw);
-    } catch {
-      return [];
-    }
-  }
-  return Array.isArray(value)
-    ? value.filter(
-        (entry): entry is LaunchSnapshot =>
-          typeof entry === 'object'
-          && entry !== null
-          && typeof entry.id === 'string'
-          && typeof entry.model === 'string',
-      )
-    : [];
-}
+// Snapshots live under a per-session key, like the `cowork:` state keys: no shared
+// read-modify-write can drop another session's entry, however many starts interleave.
+// The store API offers no enumeration or deletion, so bounding growth would need an
+// index key and bring that shared write back; each entry is one short model string.
+const launchModelKey = (id: string): string => `launch-model:${id}`;
 
 async function captureLaunchModel($: EngineInterface, launch: LaunchModel, reported: unknown): Promise<void> {
   if (launch.read) return;
@@ -117,27 +95,21 @@ async function resolveLaunchModel(
   if (typeof reported !== 'string' && knownFlags === null) return;
   try {
     // Keyed by session id so reloads preserve the first capture; '' records no model.
-    const id = await $.session.id();
-    const snapshots = launchSnapshots(await $.store.get(LAUNCH_MODEL_KEY));
-    const saved = snapshots.find(snapshot => snapshot.id === id);
+    const key = launchModelKey(await $.session.id());
+    const saved = await $.store.get(key);
     // The marker names this launch's model, so it also updates a resume that kept
     // the id; without one (a reload) the snapshot keeps the first capture.
     if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
       launch.read = true;
       launch.value = reported;
-    } else if (saved) {
+      if (saved !== reported) await $.store.set(key, reported);
+    } else if (typeof saved === 'string') {
       launch.read = true;
-      launch.value = saved.model || undefined;
+      launch.value = saved || undefined;
     } else {
+      // A stored value of any other shape reads as absent, so the capture overwrites it.
       await captureLaunchModel($, launch, reported);
-    }
-    // An unchanged newest entry skips the non-atomic read-modify-write entirely.
-    const model = launch.value ?? '';
-    if (snapshots[0]?.id !== id || snapshots[0].model !== model) {
-      await $.store.set(LAUNCH_MODEL_KEY, JSON.stringify(
-        [{id, model}, ...snapshots.filter(snapshot => snapshot.id !== id)]
-          .slice(0, LAUNCH_MODEL_KEEP),
-      ));
+      await $.store.set(key, launch.value ?? '');
     }
   } catch {
     // A store that cannot answer still starts the session: capture plainly.

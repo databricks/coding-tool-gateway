@@ -1448,8 +1448,12 @@ def launch_claude(
             # The model before first-prompt routing picks one: what the session would have
             # used without the router (print mode launches on its choice). Auto keeps its
             # alias-to-main-model mapping; static Auto without a launch model starts on the
-            # saved main model, which only the routing mod holds, so none is reported.
-            report_model = launch_model or default_model or ""
+            # saved main model, which only the routing mod holds, so none is reported. A
+            # forwarded `--model` drops ug's own, so an empty marker makes the mod fall
+            # back to the model the session actually starts on.
+            report_model = (
+                "" if has_explicit_model_arg(remaining) else (launch_model or default_model or "")
+            )
             if auto_picker and (
                 is_auto_model(report_model)
                 or (not report_model and not has_explicit_model_arg(remaining) and not resuming)
