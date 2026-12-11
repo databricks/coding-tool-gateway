@@ -89,6 +89,15 @@ class _Session:
         self.settings_update_id: str | None = None
         self.settings_update_event: asyncio.Event = asyncio.Event()
 
+    def _record_root_model(self) -> None:
+        if not self.target or not self.thread_id:
+            return
+        from ucode.smart_routing import orchestrator
+
+        orchestrator.record_session_root_model(
+            {"session_id": self.thread_id}, self.target, agent="codex"
+        )
+
     def on_tui_frame(self, raw: str) -> TuiFrameResult:
         try:
             msg = json.loads(raw)
@@ -124,6 +133,7 @@ class _Session:
                     return TuiFrameResult(raw, needs_settings_update=False)
                 decision = replace(decision, model=codex_routing.codex_model_id(decision.model))
                 self.target = decision.model
+                self._record_root_model()
                 if self.switch_message_fn is not None:
                     self.switch_message = self.switch_message_fn(decision.model, decision.rationale)
                 self.notice_pending = self.switch_message is not None
