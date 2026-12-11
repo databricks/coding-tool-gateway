@@ -660,6 +660,9 @@ def _delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
             state.get("transcript") == key
             and state.get("identity") == identity
             and state.get("session_id") == session
+            # A record from before the caller-agent signal has no key and no settled
+            # answer for it, so the transcript is scanned from its start once.
+            and isinstance(state.get("caller_agents"), bool)
             and isinstance(recorded, int)
             and 0 <= recorded <= status.st_size
         )

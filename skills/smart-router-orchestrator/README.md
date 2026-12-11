@@ -53,7 +53,9 @@ bytes appended since its last call, so long sessions stay within the hook timeou
 A Claude session whose transcript shows spawns of caller-defined agent types (a plugin or
 project agent, not `ug-smart-router:` roles and not Claude Code's built-ins) gets the same
 one-line step-aside, recorded in the same sidecar; spawns of `ug-smart-router:` agents are
-not refused for it, and subagent routing stays on.
+not refused for it, and subagent routing stays on. The Agent tool description keeps the
+orchestrator's delegation advice for such sessions; the step-aside notice's precedence rule
+covers it.
 
 Claude loads the bundled roles as `ug-smart-router:<role>` in its temporary
 routing plugin. Claude omits model overrides; its bundled roles default to Sonnet.

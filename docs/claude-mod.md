@@ -179,7 +179,10 @@ prompt names one, the same hooks deliver a short step-aside instead of the workf
 prompt counts only a plugin-qualified type name (`plugin:agent`); a bare project or user
 agent name in a prompt is not matched. The signal is recorded beside the session controls
 like the installed-skill one, spawns of `ug-smart-router:` agents are not refused for it,
-and subagent routing stays on. The orchestrator context also labels itself as system
+and subagent routing stays on. Unlike an installed-skill session, the Agent tool
+description keeps the orchestrator's delegation advice for such sessions: a caller-agent
+session has no competing built-in delegation rules to suppress, and the notice's
+precedence rule covers that advice. The orchestrator context also labels itself as system
 guidance from Unity Gateway, not the user's words, and defers to delegation instructions
 from the user, CLAUDE.md, a skill, a plugin agent or the existing prompt.
 

@@ -4068,3 +4068,15 @@ class TestCallerAgentYield:
         with transcript.open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(json.dumps(_user_line("more")) + "\n")
         assert orchestrator.caller_agents_active(payload) is True
+
+    def test_a_record_from_before_the_caller_agent_signal_is_rescanned(self, skill_session):
+        _install_plugin_agent(skill_session)
+        transcript = _write_lines(skill_session / "t.jsonl", _agent_call(_CALLER_PLUGIN_AGENT))
+        payload = _prompt_payload(transcript)
+        assert orchestrator.caller_agents_active(payload) is True
+        # A record written before the signal existed: no key, an offset past the spawn.
+        record = orchestrator.installed_skill_record_path(session_env.session_env_path())
+        state = json.loads(record.read_text())
+        del state["caller_agents"]
+        record.write_text(json.dumps(state), encoding="utf-8")
+        assert orchestrator.caller_agents_active(payload) is True

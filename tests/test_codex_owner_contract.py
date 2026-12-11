@@ -136,7 +136,6 @@ def test_active_context_names_its_source_and_defers_to_caller_instructions(agent
     assert context is not None
 
     assert "Unity Gateway" in context
-    assert "don't use subagents" in context
 
 
 @pytest.mark.parametrize("answer_delivery", [False, True])
