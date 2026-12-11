@@ -188,3 +188,113 @@ test('off discards a selection still returning from the router process', async (
   await call;
   expect(launched).toEqual([spawn('one')]);
 });
+
+for (const mode of ['recovered', 'parallel', 'failed-status']) {
+  test(`unavailable routing recovers for fresh children: ${mode}`, async ($, on) => {
+    const launched: any[] = [];
+    const env: Record<string, string> = {};
+    let initializing = true;
+    let failed = false;
+    on('session.id', () => ({value: 'session-one'}));
+    on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"]}'}));
+    on('env.set', ($, e) => {env[e.name] = e.value; return {value: undefined};});
+    on('process.run', ($, e) => {
+      const payload = JSON.parse(e.init.stdin);
+      if (payload.hook_event_name === 'NativeControl') {
+        if (!initializing && mode === 'failed-status' && !failed) {
+          failed = true;
+          throw new Error('Status temporarily unavailable');
+        }
+        return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({enabled: !initializing,
+          controls_path: '/session/one.cowork.json', router_name: 'task_v3', text: 'Routing availability'})}};
+      }
+      return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify(payload.hook_event_name === 'NativeRoute'
+        ? {model: payload.tool_use_id === 'two' ? 'selected-two' : 'selected-one', rationale: 'Recovered candidates'} : {})}};
+    });
+    const host = $;
+    on('tool.call', async ($, e) => {
+      await host.agent.spawn(spawn(e.tool_use_id));
+      return {result: 'Started'};
+    });
+    on('agent.spawn', ($, e) => {launched.push(e); return {agentId: `child-${e.tool_use_id}`, model: e.model ?? e.parentModel};});
+    await $.command.run({command: 'smart-router', args: 'on'});
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    initializing = false;
+    if (mode === 'parallel') {
+      await Promise.all(['one', 'two'].map(id => $.tool.call({tool: 'Agent', tool_use_id: id, ...input})));
+      expect(launched.find(e => e.tool_use_id === 'one')).toEqual({...spawn('one'), model: 'selected-one'});
+      expect(launched.find(e => e.tool_use_id === 'two')).toEqual({...spawn('two'), model: 'selected-two'});
+    } else {
+      await $.tool.call({tool: 'Agent', tool_use_id: 'one', ...input});
+      expect(launched[0]).toEqual(mode === 'failed-status' ? spawn('one') : {...spawn('one'), model: 'selected-one'});
+      if (mode === 'failed-status') {
+        await $.tool.call({tool: 'Agent', tool_use_id: 'two', ...input});
+        expect(launched[1]).toEqual({...spawn('two'), model: 'selected-two'});
+      }
+    }
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    expect(env.UCODE_SESSION_ENV_FILE).toBe('/session/one.cowork.json');
+    expect(env.SMART_ROUTER_NAME).toBe('task_v3');
+    expect(env.CLAUDE_CODE_EXTRA_BODY).toBeUndefined();
+  });
+}
+
+for (const mode of ['off-on', 'off-during-recovery']) {
+  test(`explicit controls supersede a pending recovery: ${mode}`, async ($, on) => {
+    let started!: () => void;
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => {started = resolve;});
+    const pending = new Promise<void>(resolve => {release = resolve;});
+    const launched: any[] = [];
+    const env: Record<string, string> = {};
+    const routingFlags: string[] = [];
+    let initializing = true;
+    let enabled = false;
+    on('session.id', () => ({value: 'session-one'}));
+    on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"]}'}));
+    on('env.set', ($, e) => {
+      env[e.name] = e.value;
+      if (e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY') routingFlags.push(e.value);
+      return {value: undefined};
+    });
+    on('process.run', async ($, e) => {
+      const payload = JSON.parse(e.init.stdin);
+      if (payload.hook_event_name === 'NativeControl') {
+        if (payload.action === 'status' && mode === 'off-during-recovery') {
+          started();
+          await pending;
+          return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({enabled: true,
+            controls_path: '/session/one.cowork.json', router_name: 'task_v3'})}};
+        }
+        if (!initializing) enabled = payload.action === 'on';
+        return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({enabled,
+          controls_path: '/session/one.cowork.json', router_name: 'task_v3', text: 'Routing controls'})}};
+      }
+      if (payload.hook_event_name === 'NativeRoute') {
+        if (mode === 'off-on') {started(); await pending;}
+        return {value: {exitCode: 0, stderr: '', stdout: '{"model":"selected-one","rationale":"Recovered"}'}};
+      }
+      return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
+    });
+    const host = $;
+    on('tool.call', async ($, e) => {
+      await host.agent.spawn(spawn(e.tool_use_id));
+      return {result: 'Started'};
+    });
+    on('agent.spawn', ($, e) => {launched.push(e); return {agentId: 'child', model: e.model ?? e.parentModel};});
+    await $.command.run({command: 'smart-router', args: 'on'});
+    initializing = false;
+    const call = $.tool.call({tool: 'Agent', tool_use_id: 'one', ...input});
+    expect(await Promise.race([waiting.then(() => 'pending'), call.then(() => 'finished')])).toBe('pending');
+    const off = $.command.run({command: 'smart-router', args: 'off'});
+    if (mode === 'off-on') {
+      await off;
+      await $.command.run({command: 'smart-router', args: 'on'});
+    }
+    release();
+    await Promise.all([call, off]);
+    expect(launched).toEqual([spawn('one')]);
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(mode === 'off-on' ? '1' : '0');
+    if (mode === 'off-during-recovery') expect(routingFlags.every(flag => flag === '0')).toBe(true);
+  });
+}

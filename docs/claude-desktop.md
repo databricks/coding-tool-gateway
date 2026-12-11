@@ -364,11 +364,11 @@ ug cowork-smart-routing on
 Desktop validates the configured model list when a session starts. A rejected list or failed
 check disables routing and automatic orchestration for that session; prompt and compaction
 hooks return disabled context. The saved setting stays on, so another session can validate
-independently. These context hooks read the cached verdict without authenticating or
-contacting the router again.
-Profile edits keep the last session verdict for these context hooks. Child routing
-validates changed candidates before selection. An empty profile disables routing;
-restore its models and use `/smart-router on` to enable that task again.
+independently. Profile edits revalidate once from status, prompt or compaction before
+orchestration resumes; unchanged inputs reuse the cached verdict. Child routing also
+validates changed candidates before selection. Empty or rejected inventories temporarily
+disable routing without changing the requested setting. Restoring a valid profile recovers
+routing automatically; an explicit `/smart-router off` remains off.
 Automatic orchestration requires a successful cached validation result. If startup
 authentication or local cache publication fails, normal work continues without automatic
 orchestration; a later child-routing request can retry.

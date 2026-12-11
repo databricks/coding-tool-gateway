@@ -459,9 +459,11 @@ Hook failures retain normal delegation; hooks check the saved preference before 
 The runtime also checks the selected Desktop profile's workspace URL and selector headers
 before authentication, so a retained plugin cannot route another workspace's assignments.
 CLI controls do not authenticate routing or call the shared route validator. Desktop validates
-the candidate list at session start. Prompt and compaction hooks require a cached successful
-verdict before enabling orchestration. Missing or rejected verdicts return disabled context
-without validation requests; startup authentication or cache-write failures allow later routing retries.
+the candidate list at session start. Profile changes revalidate once from status, prompt or
+compaction before enabling orchestration; unchanged inputs reuse the cached verdict.
+Temporary unavailability preserves requested routing and workspace inheritance. Restoring
+models revalidates and recovers, while explicit off stays off. Failed refresh authentication
+waits for changed inputs, routing, startup or explicit on before retrying.
 Routing needs no downloaded skills or connectors. This control does not enable CLI routing or MDM.
 Enabled Cowork plugins include their own `smart-router` skill and native on/off commands.
 Session toggles write only hashed, workspace/config/session-scoped `.cowork.json` controls,
