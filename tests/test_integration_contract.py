@@ -1362,7 +1362,6 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
     assert "include: ${{ fromJSON(needs.dedicated-cuj-plan.outputs.cujs) }}" in job
     assert 'pytest --confcutdir=tests/e2e_cuj "tests/e2e_cuj/${{ matrix.test }}"' in job
     assert 'UV_HTTP_TIMEOUT: "120"' in job and 'UV_HTTP_RETRIES: "6"' in job
-    assert "UG_CUJ1_WORKSPACE: ${{ secrets.UG_CUJ1_WORKSPACE }}" in job
     assert '"@github/copilot@$COPILOT_VERSION"' in job
     assert (
         "CODEX_VERSION: ${{ (matrix.test == 'test_cuj4_smart_routing.py' || "
@@ -1641,6 +1640,7 @@ def test_fork_integration_runs_only_authorized_pr_heads():
     assert "CONTRIBUTOR" not in workflow
     assert "only Databricks org members can run integration tests" in reject
     assert "set -euo pipefail" in authorize
+    assert "COMMENT_CREATED_AT: ${{ github.event.comment.created_at }}" in authorize
     assert '[[ "$sha" =~ ^[0-9a-f]{40}$ ]]' in authorize
     assert "state=pending" in authorize
     assert "needs: authorize" in gate
@@ -1672,19 +1672,81 @@ PR_HEAD_JQ = '[.head.sha, (.head.repo.full_name // "")] | @tsv'
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the authorize step runs bash on Linux")
 @pytest.mark.parametrize(
-    ("comment", "head_repo", "accepted", "reason"),
+    ("comment", "head_repo", "pushed_at", "comment_created_at", "accepted", "reason"),
     [
-        ("/integration-test", "fork/unity-gateway", True, ""),
-        (f"/integration-test {HEAD[:7]}", "fork/unity-gateway", True, ""),
-        (f"/integration-test {HEAD}", "fork/unity-gateway", True, ""),
-        ("/integration-test", "databricks/unity-gateway", True, ""),
-        ("/integration-test 1234567", "fork/unity-gateway", False, "the PR head is now 0123456"),
-        ("/integration-test please", "fork/unity-gateway", False, "use `/integration-test`"),
-        ("/integration-test", None, False, "fork repository no longer exists"),
+        ("/integration-test", "fork/unity-gateway", "", "", False, "full 40-character"),
+        (f"/integration-test {HEAD[:7]}", "fork/unity-gateway", "", "", False, "full 40-character"),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:00Z",
+            "2026-12-05T12:00:01Z",
+            True,
+            "",
+        ),
+        (f"/integration-test {HEAD}", "databricks/unity-gateway", "", "", True, ""),
+        (
+            f"/integration-test {'1' * 40}",
+            "fork/unity-gateway",
+            "",
+            "",
+            False,
+            "the PR head is now 0123456",
+        ),
+        ("/integration-test please", "fork/unity-gateway", "", "", False, "full 40-character"),
+        (f"/integration-test {HEAD}", None, "", "", False, "fork repository no longer exists"),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:02Z",
+            "2026-12-05T12:00:01Z",
+            False,
+            "pushed at or after",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:01Z",
+            "2026-12-05T12:00:01Z",
+            False,
+            "pushed at or after",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "",
+            "2026-12-05T12:00:01Z",
+            False,
+            "could not verify",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:00Z",
+            "",
+            False,
+            "could not verify",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "not-a-timestamp",
+            "2026-12-05T12:00:01Z",
+            False,
+            "could not verify",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "api-error",
+            "2026-12-05T12:00:01Z",
+            False,
+            "could not read",
+        ),
     ],
 )
-def test_fork_integration_authorize_pins_the_pr_head_or_the_reviewed_commit(
-    tmp_path, comment, head_repo, accepted, reason
+def test_fork_integration_authorize_requires_the_full_reviewed_head(
+    tmp_path, comment, head_repo, pushed_at, comment_created_at, accepted, reason
 ):
     workflow = _workflow("fork-integration.yml")
     authorize = workflow.split("\n  authorize:\n", 1)[1].split("\n  reject:\n", 1)[0]
@@ -1693,12 +1755,16 @@ def test_fork_integration_authorize_pins_the_pr_head_or_the_reviewed_commit(
     bin_dir.mkdir()
     # What real gh prints for that query; any other --jq expression gets no output and is refused.
     (tmp_path / "pr.tsv").write_text(f"{HEAD}\t{head_repo or ''}\n")
+    (tmp_path / "pushed-at").write_text(pushed_at)
     fake_gh = bin_dir / "gh"
     fake_gh.write_text(
         "#!/bin/sh\n"
         f'echo "$*" >> "{tmp_path}/calls"\n'
         f"case \"$*\" in 'api repos/databricks/unity-gateway/pulls/7 --jq {PR_HEAD_JQ}')"
-        f' cat "{tmp_path}/pr.tsv";; esac\n'
+        f' cat "{tmp_path}/pr.tsv";;\n'
+        "'api repos/fork/unity-gateway --jq .pushed_at // \"\"')\n"
+        f' [ "$(cat "{tmp_path}/pushed-at")" != api-error ] || exit 1\n'
+        f' cat "{tmp_path}/pushed-at";; esac\n'
     )
     fake_gh.chmod(0o755)
     output = tmp_path / "github-output"
@@ -1711,6 +1777,7 @@ def test_fork_integration_authorize_pins_the_pr_head_or_the_reviewed_commit(
             "PR_NUMBER": "7",
             "COMMENT_ID": "99",
             "COMMENT_BODY": comment,
+            "COMMENT_CREATED_AT": comment_created_at,
             "RUN_URL": "https://example/run",
         },
         capture_output=True,
