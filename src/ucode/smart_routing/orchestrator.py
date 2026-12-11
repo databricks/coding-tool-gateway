@@ -978,8 +978,8 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
     """
     from ucode.smart_routing import routing
 
-    if payload.get("agent_id") or _is_explorer_spawn(payload):
-        # A child shares the root's session id; its own spawns are its own routing.
+    if payload.get("agent_id") or _is_explorer_spawn(payload) or _keeps_routed_model(payload):
+        # Child, explorer, and reviewer spawns choose their own routing.
         return None
     if installed_skill_active(payload):
         # A skill invoked mid-turn directs the session's own spawns; the turn's pin
