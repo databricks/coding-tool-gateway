@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing';
-import { ANIMALS, savedRoutedDisplay } from '../hooks/subagent-routing.ts';
+import { ANIMALS, routedModels, savedRoutedDisplay } from '../hooks/subagent-routing.ts';
 
 const command = ['/bin/ug', 'claude-router-hook', 'route-subagent-mod'];
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
@@ -1528,4 +1528,67 @@ test('a consumer that stops reading closes the reply stream beneath', async ($, 
   await stream.next();
   await stream.return(undefined);
   expect(closed).toBe(true);
+});
+
+test('the routed effort rides the spawn unless the caller already set one', async ($, on) => {
+  const spawns: any[] = [];
+  let routedEffort: string | undefined = 'max';
+  on('session.id', () => ({ value: 'session-effort' }));
+  on('process.run', async () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    ...(routedEffort ? { effort: routedEffort } : {}),
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { model: 'claude-sonnet-5', agentId: `child-${e.tool_use_id}` }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  const spawnEvent = (tool_use_id: string, effort?: string) => ({
+    tool_use_id, prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+    provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
+    name: 'caller-address', permissionMode: 'default' as const,
+    parentAgentId: 'main', cwd: '/workspace', ...(effort ? { effort } : {}),
+  });
+  // The router sent an effort: the spawn carries it alongside the routed model.
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'effort-call', ...originalInput });
+  await $.agent.spawn(spawnEvent('effort-call'));
+  expect(spawns[0].model).toBe('system.ai.claude-sonnet-5');
+  expect(spawns[0].effort).toBe('max');
+  // The router sent none: the spawn event is untouched, exactly as before.
+  routedEffort = undefined;
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'no-effort-call', ...originalInput });
+  await $.agent.spawn(spawnEvent('no-effort-call'));
+  expect('effort' in spawns[1]).toBe(false);
+  // The caller's explicit effort wins over the router's, and the receipt keeps
+  // both truths: the effort the child launched with and the router's request.
+  routedEffort = 'max';
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'explicit-call', ...originalInput });
+  await $.agent.spawn(spawnEvent('explicit-call', 'low'));
+  expect(spawns[2].effort).toBe('low');
+  // The receipt lives in the mod's runtime; the card shows what it recorded.
+  const card = await $.ui.mount(row('explicit-call'));
+  expect(await card.find({ type: 'Text', text: 'low (not the routed max)' })).toBeDefined();
+  await card.unmount();
+});
+
+test('a spawn that kept its own effort shows the applied level as a red Text node', async ($, on) => {
+  on('session.id', () => ({ value: 'session-diverged-effort' }));
+  on('process.run', async () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task', effort: 'max',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => ({ model: 'claude-sonnet-5', agentId: `child-${e.tool_use_id}` }));
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'diverged-call', ...originalInput });
+  await $.agent.spawn({
+    tool_use_id: 'diverged-call', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+    provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
+    name: 'caller-address', permissionMode: 'default' as const,
+    parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  const ui = await $.ui.mount(row('diverged-call'));
+  expect(await ui.find({ type: 'Text', text: 'low (not the routed max)' })).toBeDefined();
+  await ui.unmount();
 });

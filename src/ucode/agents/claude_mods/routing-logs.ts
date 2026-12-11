@@ -48,6 +48,7 @@ type Decision = {
   selected_model: string;
   selected_model_display_name?: unknown;
   routing_ms: number;
+  effort?: unknown;
 };
 type Detail = {
   id: string;
@@ -64,6 +65,7 @@ type Detail = {
   explanation?: RoutingExplanation;
   explanationModel?: string;
   showNumbers?: boolean;
+  routedEffort?: string;
 };
 
 const shortModel = (model: string, displayName?: unknown): string =>
@@ -123,7 +125,8 @@ function parseDecision(raw: string, id: string): Detail {
     typeof (candidate as { model?: unknown }).model === 'string');
   if (data?.v !== 1 || !d || d.decision_id !== id || !validPrompt || !validOriginal ||
     typeof d.selected_model !== 'string' || !Number.isFinite(d.routing_ms) ||
-    (d.rationale !== null && typeof d.rationale !== 'string') || !validCandidates) {
+    (d.rationale !== null && typeof d.rationale !== 'string') || !validCandidates ||
+    (d.effort !== undefined && typeof d.effort !== 'string')) {
     throw new Error('invalid decision response');
   }
   const offeredModels = candidates.map(candidate => (candidate as { model: string }).model);
@@ -147,6 +150,7 @@ function parseDecision(raw: string, id: string): Detail {
     routing_ms: d.routing_ms,
     rationale: typeof d.rationale === 'string' ? d.rationale : null,
     candidates: candidates as ModelOption[],
+    routedEffort: typeof d.effort === 'string' && d.effort ? d.effort : undefined,
     explanation,
     explanationModel: explanation?.selectedModel,
     showNumbers: false,
@@ -470,6 +474,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         children.push(labeledRow(labelWidth, 'Prompt preview: ', Text({ children: [detail.preview ?? '(prompt not recorded)'] })));
         if (detail.subagent) children.push(labeledRow(labelWidth, 'Agent type: ', Text({ children: [detail.subagent] })));
         children.push(labeledRow(labelWidth, 'Selected: ', Text({ color: 'green', bold: true, children: [shortModel(detail.selected, detail.selectedDisplayName)] })));
+        if (detail.routedEffort) children.push(labeledRow(labelWidth, 'Routed Effort: ', Text({ children: [detail.routedEffort] })));
         children.push(labeledRow(labelWidth, 'Routing Time: ', Text({ children: [`${(detail.routing_ms / 1000).toFixed(1)}s`] })));
         children.push(labeledRow(labelWidth, 'Rationale: ', Text({ children: [detail.rationale?.trim() || 'No rationale returned.'] })));
         children.push(Text({ dimColor: true, children: ['Candidates'] }));
