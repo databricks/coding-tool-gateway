@@ -62,10 +62,6 @@ jobs:
             [[ "$requested" =~ ^[0-9a-f]{40}$ ]] \
               || refuse "use \`/integration-test <sha>\` with the full 40-character SHA of the head commit you reviewed."
             [[ "$sha" == "$requested" ]] || refuse "$mismatch"
-          else
-            [[ -z "$requested" || "$sha" == "$requested"* ]] || refuse "$mismatch"
-          fi
-          if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
             pushed_at=$(gh api "repos/$head_repo" --jq '.pushed_at // ""') \
               || refuse "could not read the fork repository's last push time."
             timestamp_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
@@ -74,6 +70,8 @@ jobs:
             # Repository push time includes pushes to other branches in the fork.
             [[ "$pushed_at" < "$COMMENT_CREATED_AT" ]] \
               || refuse "the fork repository was pushed at or after this comment. Review the head and comment again."
+          else
+            [[ -z "$requested" || "$sha" == "$requested"* ]] || refuse "$mismatch"
           fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" \
             -f content=eyes >/dev/null
@@ -105,7 +103,7 @@ jobs:
           COMMENTER: ${{ github.event.comment.user.login }}
         run: |
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body \
-            "Sorry @$COMMENTER, only Databricks org members can run integration tests. A maintainer can run \`/integration-test <sha>\` with the full 40-character head SHA after reviewing the changes."
+            "Sorry @$COMMENTER, only Databricks org members can run integration tests. After reviewing the changes, a maintainer can run \`/integration-test\` for same-repository PRs, optionally with a matching 7–40-character lowercase head SHA prefix. Fork PRs require \`/integration-test <sha>\` with the full 40-character reviewed head SHA."
 
   security-gate:
     name: Security Gate
