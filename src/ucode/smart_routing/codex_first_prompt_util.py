@@ -13,6 +13,8 @@ read or write (mode 0600), so a client can refuse to run any other::
 
 The client runs ``command`` with ``env`` added to its own environment and the prompt on stdin.
 The command prints the Codex model to switch the thread to, or nothing to keep its model.
+The client also sets ``CONVERSATION_ENV_VAR`` to the conversation the prompt belongs to, so
+the handoff the prompt hook reuses is scoped to that conversation alone.
 """
 
 from __future__ import annotations
@@ -34,6 +36,9 @@ from ucode.smart_routing.session_env import SESSION_ENV_VAR, effective_environme
 from ucode.ui import print_warning_err
 
 ROUTING_FILE_ENV_VAR = "UG_CODEX_FIRST_PROMPT_ROUTING_FILE"
+# The client sets this to the conversation the routed prompt belongs to, so the
+# handoff is scoped to that conversation and no other serving the same launch.
+CONVERSATION_ENV_VAR = "UG_CODEX_FIRST_PROMPT_CONVERSATION"
 # Bump on any incompatible change: clients parse the file.
 ROUTING_FILE_VERSION = 1
 ROUTE_COMMAND = "smart-router-first-prompt-route"
@@ -84,6 +89,7 @@ def route(
     token: Callable[[], str | None],
     available_models: list[str],
     provider: str | None = None,
+    conversation: str | None = None,
 ) -> str | None:
     """The Codex model for ``prompt``, or None to keep the thread's model.
 
@@ -113,12 +119,12 @@ def route(
         log=_log,
         **({"provider": provider} if provider else {}),
     )
-    # The helper is the app-server launch's first-prompt router, so its outcome is the
-    # turn's handoff: the prompt hook reuses it, failed selections included, instead of
-    # selecting the same prompt a second time.
+    # The helper is the app-server launch's first-prompt router for one conversation,
+    # so its outcome is that conversation's handoff: the prompt hook reuses it, failed
+    # selections included, instead of selecting the same prompt a second time.
     from ucode.smart_routing import orchestrator
 
-    orchestrator.record_external_first_prompt_decision(prompt, decision)
+    orchestrator.record_external_first_prompt_decision(prompt, decision, conversation)
     if decision is None:
         _log(f"[ROUTE] selection failed; keeping current model: {reason}")
         return None

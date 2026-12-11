@@ -50,13 +50,17 @@ def prompt_route_hook_groups(
     """
     from ucode.constants import AGENT_CODEX
     from ucode.smart_routing import orchestrator
+    from ucode.smart_routing.config import first_prompt_routing_enabled
 
     # Subagent-only presets satisfy the orchestration gate but never route the root's
     # prompt, so their launches stay free of the blocking prompt hook (and its deliver
-    # group); the standing context hook covers their prompts instead.
+    # group); the standing context hook covers their prompts instead. The launch builds
+    # its hooks before the new session's controls exist, so the gate reads the launch's
+    # own flags — an enclosing session's controls must not mask a launch that
+    # explicitly routes its prompts.
     if not (
         orchestrator.feature_enabled(agent=AGENT_CODEX)
-        and orchestrator.prompt_route_active(AGENT_CODEX)
+        and first_prompt_routing_enabled(agent=AGENT_CODEX)
     ):
         return {}
     prompt_argv = _routing_hook_argv(
