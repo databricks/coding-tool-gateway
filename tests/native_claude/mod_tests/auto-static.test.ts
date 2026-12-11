@@ -407,8 +407,11 @@ test('a static chooser save records the newly saved main model as the root', {
   await $.session.start(START);
   await $.command.run({ command: 'model', args: 'auto' });
   await session.choose(OTHER);
-  // The record runs detached off the save path; let its chain settle.
-  for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  // The record runs detached off the save path; poll for it, bounded.
+  for (let i = 0; i < 100
+    && !session.runs.some((argv: readonly string[]) => argv.includes('--record-root-model')); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
   expect(session.runs.find((argv: readonly string[]) => argv.includes('--record-root-model')))
     .toEqual(['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', OTHER]);
 });
