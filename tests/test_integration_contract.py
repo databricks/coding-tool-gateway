@@ -1674,16 +1674,21 @@ PR_HEAD_JQ = '[.head.sha, (.head.repo.full_name // "")] | @tsv'
 @pytest.mark.parametrize(
     ("comment", "head_repo", "accepted", "reason"),
     [
-        ("/integration-test", "fork/unity-gateway", True, ""),
-        (f"/integration-test {HEAD[:7]}", "fork/unity-gateway", True, ""),
+        ("/integration-test", "fork/unity-gateway", False, "full 40-character"),
+        (f"/integration-test {HEAD[:7]}", "fork/unity-gateway", False, "full 40-character"),
         (f"/integration-test {HEAD}", "fork/unity-gateway", True, ""),
-        ("/integration-test", "databricks/unity-gateway", True, ""),
-        ("/integration-test 1234567", "fork/unity-gateway", False, "the PR head is now 0123456"),
-        ("/integration-test please", "fork/unity-gateway", False, "use `/integration-test`"),
-        ("/integration-test", None, False, "fork repository no longer exists"),
+        (f"/integration-test {HEAD}", "databricks/unity-gateway", True, ""),
+        (
+            f"/integration-test {'1' * 40}",
+            "fork/unity-gateway",
+            False,
+            "the PR head is now 0123456",
+        ),
+        ("/integration-test please", "fork/unity-gateway", False, "full 40-character"),
+        (f"/integration-test {HEAD}", None, False, "fork repository no longer exists"),
     ],
 )
-def test_fork_integration_authorize_pins_the_pr_head_or_the_reviewed_commit(
+def test_fork_integration_authorize_requires_the_full_reviewed_head(
     tmp_path, comment, head_repo, accepted, reason
 ):
     workflow = _workflow("fork-integration.yml")
