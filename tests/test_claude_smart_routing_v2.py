@@ -3325,9 +3325,11 @@ def _prompt_payload(transcript: Path, **extra) -> dict:
 
 
 def _context(payload: dict) -> str:
-    return orchestrator.hook_output(payload, agent=AGENT_CLAUDE)["hookSpecificOutput"][
+    context = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)["hookSpecificOutput"][
         "additionalContext"
     ]
+    # The leading id line only marks the copy for deduplication; these tests compare the text.
+    return orchestrator.strip_context_id(context)
 
 
 def _todays_context() -> str:
