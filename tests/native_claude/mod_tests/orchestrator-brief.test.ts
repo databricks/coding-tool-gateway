@@ -4,9 +4,9 @@ import { canReviewRewrittenSpawn } from '../hooks/routing-state.ts';
 
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
 
-test('an unavailable review environment fails closed', async () => {
-  expect(await canReviewRewrittenSpawn(undefined as any)).toBe(false);
-  expect(await canReviewRewrittenSpawn({ env: { get: async () => { throw new Error('unavailable'); } } } as any)).toBe(false);
+test('an incomplete review guard fails closed', () => {
+  expect(canReviewRewrittenSpawn(undefined)).toBe(false);
+  expect(canReviewRewrittenSpawn({ serverReview: undefined } as any)).toBe(false);
 });
 
 test('a missing review guard leaves the original stream unchanged', async () => {
@@ -29,6 +29,29 @@ test('a missing review guard preserves a source stream failure', async () => {
     message = String(error);
   }
   expect(message).toContain('source failed');
+});
+
+test('an unavailable review environment keeps the original prompt', async () => {
+  const handlers: Record<string, any> = {};
+  const capture = ((event: string, ...args: any[]) => {
+    if (event === 'tool.call') handlers[event] = args.at(-1);
+  }) as any;
+  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
+  const engine = {
+    session: { id: async () => 'session-1', model: async () => 'root' },
+    env: { get: async () => { throw new Error('environment unavailable'); } },
+    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+      prompt: 'fix the parser\n\nParent note: inspect the parser',
+    }) }) },
+    clock: { now: () => 0, every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  let forwarded: any;
+  await handlers['tool.call'](engine,
+    { tool: 'Agent', tool_use_id: 'guard-error', ...originalInput },
+    async (event: any) => { forwarded = event; return { result: 'ok' }; });
+  expect(forwarded.prompt).toBe(originalInput.prompt);
 });
 
 test('a denied review clears the routed brief before a later spawn', async () => {

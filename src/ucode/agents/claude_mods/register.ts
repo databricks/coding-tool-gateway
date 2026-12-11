@@ -411,6 +411,19 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
   return current;
 }
 
+async function reviewableSpawn($: EngineInterface): Promise<boolean> {
+  try {
+    return canReviewRewrittenSpawn({
+      serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
+      nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
+      telemetry: await $.env.get('DISABLE_TELEMETRY'),
+      doNotTrack: await $.env.get('DO_NOT_TRACK'),
+    });
+  } catch {
+    return false;
+  }
+}
+
 async function readSessionEnvironment($: EngineInterface): Promise<Environment> {
   return { ...await readEnvironment($), ...await readSessionControls($) };
 }
@@ -1011,7 +1024,7 @@ export function register(on: On, options: PluginOptions): void {
     // The stream router takes the few calls it needs, as the validator follows `$` no further.
     const routing = {
       session: {id: () => $.session.id(), model: () => $.session.model()},
-      reviewableSpawn: () => canReviewRewrittenSpawn($),
+      reviewableSpawn: () => reviewableSpawn($),
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),

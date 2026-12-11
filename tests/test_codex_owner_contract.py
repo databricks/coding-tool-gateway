@@ -343,13 +343,13 @@ def _write_launch_price_cache(monkeypatch) -> Path:
 def test_hook_main_fails_open_on_a_malformed_payload(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["orchestrator", "--agent", "claude"])
     for raw in (
-        '{"hook_event_name": "PreToolUse", "tool_name": 7, "tool_input": {"a": {1, 2}}}',
+        '{"hook_event_name": "PreToolUse", "tool_name": 7, "tool_input": {"a": [1, 2]}}',
         "[1]",
         "{",
     ):
         monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
         orchestrator.main()
-        assert "deny" not in capsys.readouterr().out
+        assert capsys.readouterr().out == ""
     monkeypatch.setattr(orchestrator, "hook_output", lambda *a, **k: 1 / 0)
     monkeypatch.setattr(sys, "stdin", io.StringIO('{"hook_event_name": "PreToolUse"}'))
     orchestrator.main()
@@ -389,7 +389,9 @@ def test_claude_explorer_spawns_route_with_the_unchanged_menu(monkeypatch):
     )
     assert route is not None and route["model"] == "databricks-glm-5-3-flash"
     assert [model for model, _ in offered] == [
-        model for model, _ in v2._claude_route_options(models)
+        "system.ai.claude-opus-5-5",
+        "system.ai.claude-haiku-5-5",
+        "databricks-glm-5-3-flash",
     ]
 
 

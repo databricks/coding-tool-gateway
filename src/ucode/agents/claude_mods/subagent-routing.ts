@@ -31,6 +31,18 @@ const MAX_EXPLANATION_BYTES = 64 * 1024
 // A routed brief only prepends the user's task to the parent's own assignment, so one that
 // drops that assignment or outgrows the cap is not a brief and the spawn keeps its prompt.
 const MAX_BRIEF_CHARS = 200_000
+async function reviewableSpawn($: any): Promise<boolean> {
+  try {
+    return canReviewRewrittenSpawn({
+      serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
+      nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
+      telemetry: await $.env.get('DISABLE_TELEMETRY'),
+      doNotTrack: await $.env.get('DO_NOT_TRACK'),
+    })
+  } catch {
+    return false
+  }
+}
 const routedBrief = (brief: unknown, original: unknown): string | undefined =>
   typeof brief === 'string' && brief && brief.length <= MAX_BRIEF_CHARS
     && typeof original === 'string' && original.trim() !== ''
@@ -562,7 +574,7 @@ export const registerSubagentRouting = (
       discardBrief(record)
       return { deny: denied }
     }
-    const brief = record?.prompt && (await canReviewRewrittenSpawn($)) ? routedBrief(record.prompt, e.prompt) : undefined
+    const brief = record?.prompt && (await reviewableSpawn($)) ? routedBrief(record.prompt, e.prompt) : undefined
     if (brief && record) record.originalPrompt = e.prompt
     else discardBrief(record)
     let result
@@ -592,7 +604,7 @@ export const registerSubagentRouting = (
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
     // Never overwrite an edit made after the original input was reviewed.
-    const swapBrief = Boolean(route?.prompt) && (await canReviewRewrittenSpawn($))
+    const swapBrief = Boolean(route?.prompt) && (await reviewableSpawn($))
       && route?.originalPrompt === e.prompt
     const brief = swapBrief ? route?.prompt : undefined
     let result
