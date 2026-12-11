@@ -64,6 +64,56 @@ def test_reviewer_is_not_pinned_to_owner_model(monkeypatch, tmp_path, field, rol
     assert pick is not None and pick.model == "owner-model"
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ([{"model": "m1", "harness": "claude"}], (("m1", "claude"),)),
+        ([["m1", None]], (("m1", None),)),
+        ([{"model": 7, "harness": "claude"}], None),
+        ([["m1"]], None),
+    ],
+)
+def test_pinned_pick_validates_route_options(monkeypatch, tmp_path, options, expected):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "worker"}}
+    orchestrator._session_file(payload, "pick").write_text(
+        json.dumps({"model": "owner-model", "route_options": options})
+    )
+
+    pick = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE)
+
+    if expected is None:
+        assert pick is None
+    else:
+        assert pick is not None and pick.route_options == expected
+
+
+def test_root_record_ignores_disabled_orchestration(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: False)
+    payload = {"session_id": "s1"}
+
+    orchestrator.record_session_root_model(payload, "new-model", agent=AGENT_CLAUDE)
+
+    assert not orchestrator._session_file(payload, "root-model").exists()
+
+
+def test_root_record_replaces_complete_model_atomically(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    payload = {"session_id": "s1"}
+    record = orchestrator._session_file(payload, "root-model")
+    record.write_text("old-model")
+
+    with open_text_read_shared(record) as previous:
+        orchestrator.record_session_root_model(payload, "new-model", agent=AGENT_CLAUDE)
+        assert previous.read() == "old-model"
+
+    assert record.read_text() == "new-model"
+
+
 def test_reviewer_decline_explains_missing_prices(monkeypatch):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {}))
