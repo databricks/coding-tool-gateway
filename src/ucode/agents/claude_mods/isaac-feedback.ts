@@ -251,9 +251,10 @@ async function prepareRoutingOffObservation(
           }
         } catch {
           // A closing native engine can also refuse process dispatch synchronously.
+          try { $.ui.log('Automatic feedback handoff could not start.', { to: 'debug' }); } catch {}
         }
       };
-      // Fire both stages without awaiting; Isaac coalesces them by feedback_id.
+      // Isaac accepts either order; waiting could lose the commit when this engine exits.
       void send('prepare');
       return { confirm: () => { void send('commit'); } };
     }

@@ -834,8 +834,9 @@ The model picker and direct CLI retain their existing feedback rules.
 `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips their feedback requirement;
 unset or any other value preserves it. This flag does not disable native automatic
 capture or manual `/isaac-feedback`. Feedback settings remain independent of
-routing presets and on/off flags. Omnigent's Codex CLI still requires its
-menu-state marker; an already-collected marker prevents duplicate capture.
+routing presets and on/off flags. In Omnigent, Codex's CLI still requires the
+menu-state marker. Claude's native off uses `--feedback-collected` to suppress
+its automatic capture after Omnigent has collected feedback.
 
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next

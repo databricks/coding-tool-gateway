@@ -413,10 +413,11 @@ evidence. An invalid controls file remains unverified.
 
 Manual uploads belong to the running Claude session. Keep it open until completion;
 if interrupted, retry the saved evidence ID on the same machine. If capture did not
-finish, submit the feedback again. Automatic observations require Isaac's
-`feedback --automatic-observation` collector and bounded sampling worker from
-[the capture/intake change](https://3.gitspoke.cloud.databricks.com/databricks-eng-ghes/universe/pull/30030721).
-Older Isaac releases collect no automatic event; a rejected handoff is recorded
+finish, submit the feedback again. Automatic observations require an Isaac build
+with the `feedback --automatic-observation` collector and bounded sampling worker.
+The collector accepts prepare and commit in either order, using the same feedback
+ID and saved routing state. Builds without this collector capture no automatic
+event; a rejected handoff is recorded
 in Claude's debug log without interrupting off. Unconfirmed preparations create
 no report and are discarded when the sampler processes its expired queue entries.
 Evidence is collected in the background: the selected task stays fixed,

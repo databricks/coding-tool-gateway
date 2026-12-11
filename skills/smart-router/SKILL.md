@@ -77,7 +77,8 @@ The native command may queue an automatic observation of an actual on-to-off act
 existing collection permissions, audience and limits. It captures the session context
 without a comment or form and uploads in the background. Capture failure never
 prevents turning routing off. Do not run separate feedback commands or invent text.
-Use `isaac feedback` for a manual comment; Claude also supports `/isaac-feedback`.
+Users can separately run `isaac feedback` to add a manual comment, or invoke
+`/isaac-feedback` in Claude.
 
 The CLI fallback does not collect automatic observations.
 `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips its feedback requirement.
