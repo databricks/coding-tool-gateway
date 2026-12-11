@@ -859,6 +859,7 @@ class TestLaunchCodex:
         launches = []
         launch_owners = []
         launch_directories = []
+        actual_controls = []
         token_calls = []
         empty_discovery = source_model is None and catalog_source is None and failure is None
         if empty_discovery:
@@ -896,7 +897,10 @@ class TestLaunchCodex:
 
         def prepare_session(_agent, *, directory=None):
             launch_directories.append(directory)
-            return session_env_path
+            controls = directory / "env.json" if directory is not None else session_env_path
+            controls.write_text("{}")
+            actual_controls.append(controls)
+            return controls
 
         monkeypatch.setattr(v2, "_prepare_smart_router_session", prepare_session)
         monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
@@ -922,7 +926,7 @@ class TestLaunchCodex:
 
         def hand_off(argv):
             launches.append(argv)
-            owner = session_env_path.parent / ".codex-app-server.pid"
+            owner = actual_controls[-1].parent / ".codex-app-server.pid"
             launch_owners.append(owner.read_text() if owner.is_file() else None)
             config = tomllib.loads("\n".join(argv[1:-1][1::2]))
             if catalog := config.get("model_catalog_json"):
@@ -961,7 +965,7 @@ class TestLaunchCodex:
             "catalogs": catalogs,
             "config": config,
             "empty_discovery": empty_discovery,
-            "output": session_env_path.with_suffix(".models.json"),
+            "output": actual_controls[-1].with_suffix(".models.json"),
             "launch_catalogs": launch_catalogs,
             "launch_directories": launch_directories,
             "launch_owners": launch_owners,
@@ -998,6 +1002,78 @@ class TestLaunchCodex:
             session_env.codex_app_server_session_directory()
 
         assert sentinel.read_text() == "do not delete"
+
+    def test_pruning_continues_after_a_stale_directory_cannot_be_removed(
+        self, tmp_path, monkeypatch, metrics_recorder
+    ):
+        root = tmp_path / "sessions"
+        root.mkdir()
+        blocked = root / "ug-session-env-blocked"
+        removable = root / "ug-session-env-removable"
+        for directory in (blocked, removable):
+            directory.mkdir()
+            (directory / ".codex-app-server.pid").write_text("424242")
+        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
+        monkeypatch.setattr(
+            session_env.os, "kill", lambda *_args: (_ for _ in ()).throw(ProcessLookupError())
+        )
+        remove = session_env.shutil.rmtree
+
+        def remove_session(path):
+            if path == blocked:
+                raise PermissionError("read-only stale session")
+            remove(path)
+
+        monkeypatch.setattr(session_env.shutil, "rmtree", remove_session)
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert blocked.exists()
+        assert not removable.exists()
+        assert any(
+            labels["error_code"] == "permission_denied"
+            and labels["continued_with_fallback"] is True
+            for _, metric, _, labels in metrics_recorder.pending
+            if metric == v2.metrics.UG_CLI_ERROR
+        )
+
+    @pytest.mark.parametrize(
+        ("step", "error_type", "error_code"),
+        [
+            ("prune", PermissionError, "permission_denied"),
+            ("mark", RuntimeError, "operation_failed"),
+        ],
+    )
+    def test_app_server_launch_survives_cleanup_step_failure(
+        self, tmp_path, monkeypatch, native_catalog, metrics_recorder, step, error_type, error_code
+    ):
+        def fail(*_args, **_kwargs):
+            raise error_type("cleanup unavailable")
+
+        monkeypatch.setattr(
+            v2,
+            "prune_stale_codex_app_server_sessions"
+            if step == "prune"
+            else "mark_codex_app_server_session",
+            fail,
+        )
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=None,
+            catalog_source=None,
+            launch_source=None,
+        )
+
+        assert result["launch_owners"] == ([str(os.getpid())] if step == "prune" else [None])
+        assert any("cleanup" in warning.lower() for warning in result["warnings"])
+        assert any(
+            labels["error_code"] == error_code and labels["continued_with_fallback"] is True
+            for _, metric, _, labels in metrics_recorder.pending
+            if metric == v2.metrics.UG_CLI_ERROR
+        )
 
     def test_app_server_launch_survives_unsafe_session_root(
         self, tmp_path, monkeypatch, native_catalog, metrics_recorder
