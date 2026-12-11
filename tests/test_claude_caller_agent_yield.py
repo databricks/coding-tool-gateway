@@ -114,16 +114,17 @@ class TestCallerAgentYield:
         assert _context(self._compact_payload(transcript)) == _caller_agents_context()
 
     def test_prompt_naming_a_caller_agent_steps_aside_on_the_same_turn(self, skill_session):
-        _install_plugin_agent(skill_session)
-        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
-        payload = _prompt_payload(
-            transcript, prompt=f"Run the factory: {_CALLER_PLUGIN_AGENT} for each case."
+        # A plugin the launch loaded through --plugin-dir, with no cache entry: the
+        # recorded roots answer the mention before any spawn is recorded.
+        root = _launch_plugin(skill_session)
+        orchestrator.record_caller_plugin_roots(
+            session_env.session_env_path(), ["--plugin-dir", str(root), "--print"]
         )
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
+        payload = _prompt_payload(transcript, prompt="Run the factory: factory:lens for each case.")
         assert _context(payload) == _caller_mention_context()
         # A sentence-final period is punctuation, not part of the type name.
-        payload = _prompt_payload(
-            transcript, prompt=f"Run the factory with {_CALLER_PLUGIN_AGENT}."
-        )
+        payload = _prompt_payload(transcript, prompt="Run the factory with factory:lens.")
         assert _context(payload) == _caller_mention_context()
 
     def test_builtin_and_ug_agent_spawns_keep_the_workflow(self, skill_session):
@@ -189,26 +190,34 @@ class TestCallerAgentYield:
         # A type the loaded plugin does not define stays unavailable, cache or no cache.
         unavailable = _prompt_payload(transcript, prompt="run factory:absent today")
         assert _context(unavailable) == _todays_context()
-        # A prompt naming the plugin-dir agent yields on that turn...
-        mention = _prompt_payload(transcript, prompt="Run the factory: factory:lens for each case.")
-        assert _context(mention) == _caller_mention_context()
-        # ...and a recorded spawn of it settles the step-aside for the session.
+        # A recorded spawn of the plugin-dir agent settles the step-aside for the session;
+        # the mention shape itself is covered by the naming test above.
         transcript = _write_lines(skill_session / "t.jsonl", _agent_call("factory:lens"))
         payload = _prompt_payload(transcript)
         assert orchestrator.caller_agents_active(payload) is True
         assert _context(payload) == _caller_agents_context()
         assert _context(self._compact_payload(transcript)) == _caller_agents_context()
 
-    def test_the_record_takes_plugin_dirs_from_the_launch_options(self, skill_session):
-        # Both spellings count; after Claude's `--` separator every token is prompt text.
-        root = skill_session / "plugins" / "factory"
-        root.mkdir(parents=True)
-        controls = session_env.session_env_path()
-        orchestrator.record_caller_plugin_roots(
-            controls, ["-p", f"--plugin-dir={root}", "--", "--plugin-dir", str(root / "prompt")]
+    def test_plugin_dirs_named_after_the_prompt_separator_are_not_loaded(self, skill_session):
+        # Both spellings count before Claude's `--`; after it every token is prompt text,
+        # so a plugin named only there is never recorded as loaded.
+        loaded = _launch_plugin(skill_session)
+        ghost = skill_session / "plugins" / "ghost"
+        (ghost / ".claude-plugin").mkdir(parents=True)
+        (ghost / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps({"name": "ghost"}), encoding="utf-8"
         )
-        recorded = json.loads(orchestrator.caller_plugin_roots_path(controls).read_text())
-        assert [Path(value) for value in recorded["roots"]] == [root.resolve()]
+        (ghost / "agents").mkdir()
+        (ghost / "agents" / "spook.md").write_text("---\nname: spook\n---\n# spook\n")
+        orchestrator.record_caller_plugin_roots(
+            session_env.session_env_path(),
+            ["-p", f"--plugin-dir={loaded}", "--", "--plugin-dir", str(ghost)],
+        )
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
+        payload = _prompt_payload(transcript, prompt="run factory:lens today")
+        assert _context(payload) == _caller_mention_context()
+        payload = _prompt_payload(transcript, prompt="run ghost:spook today")
+        assert _context(payload) == _todays_context()
 
     def test_project_agent_under_the_cwd_counts(self, skill_session):
         project = skill_session / ".claude" / "agents"
@@ -231,7 +240,15 @@ class TestCallerAgentYield:
     def test_caller_agents_do_not_deny_ug_routed_spawns(self, skill_session, monkeypatch):
         _install_plugin_agent(skill_session)
         transcript = _write_lines(skill_session / "t.jsonl", _agent_call(_CALLER_PLUGIN_AGENT))
-        resolve = Mock(return_value=None)
+        decision = routing.RoutingDecision(model="system.ai.claude-sonnet-4-5")
+        resolve = Mock(
+            return_value=routing.SpawnRoute(
+                tool_input={"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+                task="do it",
+                decision=decision,
+                routed_model="system.ai.claude-sonnet-4-5",
+            )
+        )
         monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
         spawn = {
             "hook_event_name": "PreToolUse",
@@ -243,38 +260,34 @@ class TestCallerAgentYield:
         }
         assert orchestrator.caller_agents_active(spawn) is True
         assert v2.installed_skill_refusal(spawn, hook_output=False) is None
-        assert (
-            v2.route_claude_subagent(
-                spawn,
-                workspace="https://workspace.invalid",
-                token="t",
-                available_models=[],
-                hook_output=False,
-            )
-            is None
+        # Routing runs and hands back the routed model: the resolver is the seam that
+        # isolates the network decision, and its routed answer is the observable result.
+        routed = v2.route_claude_subagent(
+            spawn,
+            workspace="https://workspace.invalid",
+            token="t",
+            available_models=[],
+            hook_output=False,
         )
-        resolve.assert_called_once()
+        assert routed == {"model": "system.ai.claude-sonnet-4-5", "rationale": ""}
 
-    def test_the_record_carries_the_caller_agent_flag(self, skill_session):
+    def test_a_caller_agent_spawn_leaves_the_installed_skill_signal_unset(self, skill_session):
+        # The two readers stay separate: a caller-agent spawn settles only its own signal.
         _install_plugin_agent(skill_session)
         transcript = _write_lines(skill_session / "t.jsonl", _agent_call(_CALLER_PLUGIN_AGENT))
         payload = _prompt_payload(transcript)
         assert orchestrator.installed_skill_active(payload) is False
         assert orchestrator.caller_agents_active(payload) is True
-        record = json.loads(
-            orchestrator.installed_skill_record_path(session_env.session_env_path()).read_text()
-        )
-        assert record["installed"] is False
-        assert record["caller_agents"] is True
 
-    def test_the_caller_agent_signal_stays_settled_across_prompts(self, skill_session):
+    def test_the_caller_agent_signal_stays_settled_across_prompts(self, skill_session, monkeypatch):
         _install_plugin_agent(skill_session)
-        # The leading filler exceeds the identity window, so the appended line does not
-        # change the transcript's head bytes and the record's settled answer is what is read.
+        # A tiny identity window keeps the appended lines outside it without coupling
+        # the filler to the production window's size, so the record's settled answer is
+        # what is read.
+        monkeypatch.setattr(orchestrator, "_TRANSCRIPT_HEAD_BYTES", 8)
         transcript = skill_session / "t.jsonl"
-        filler = "x" * (orchestrator._TRANSCRIPT_HEAD_BYTES + 904)
         with transcript.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(_user_line(filler)) + "\n")
+            handle.write(json.dumps(_user_line("x" * 24)) + "\n")
             handle.write(json.dumps(_agent_call(_CALLER_PLUGIN_AGENT)) + "\n")
         payload = _prompt_payload(transcript)
         assert orchestrator.caller_agents_active(payload) is True
