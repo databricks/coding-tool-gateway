@@ -29,8 +29,7 @@ def test_reviewer_decline_explains_missing_prices(monkeypatch):
 
     reason = orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE)
 
-    assert reason is not None
-    assert "prices are unavailable" in reason
+    assert reason == orchestrator.UNPRICED_REVIEW_REASON
     assert "not cheaper" not in reason
 
 
@@ -51,6 +50,28 @@ def test_reviewer_price_gate_uses_strict_root_boundary(monkeypatch, child_rate, 
     result = orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE)
 
     assert result == (orchestrator.SELECTIVE_DECLINE_REASON if declined else None)
+
+
+def test_explorer_filter_excludes_models_without_cache_read_rates(monkeypatch, tmp_path):
+    root = pricing.ModelPrice(
+        input=Decimal(10), output=Decimal(10), cache_read=Decimal(10), cache_write_5m=Decimal(10)
+    )
+    cheap = pricing.ModelPrice(
+        input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
+    )
+    unpriced = pricing.ModelPrice(input=Decimal(1), output=Decimal(1), cache_write_5m=Decimal(1))
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": root, "cheap": cheap, "unpriced": unpriced}),
+    )
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "explorer"}}
+
+    assert orchestrator.explorer_route_models(
+        payload, ["unpriced", "cheap"], agent=AGENT_CLAUDE
+    ) == ["cheap"]
 
 
 def test_explorer_filter_log_records_empty_menu_and_root_fallback(monkeypatch, tmp_path):
