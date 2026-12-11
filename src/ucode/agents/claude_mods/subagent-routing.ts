@@ -36,9 +36,13 @@ const MAX_BRIEF_CHARS = 200_000
 export const VERBATIM_BRIEF_NOTE = 'Parent note:'
 // The task must be the user's own request as recorded by this session's prompt events.
 let sessionUserPrompt: string | undefined
+// One rule with the task file: any submitted prompt becomes the remembered request,
+// except a routed spawn's completion notice, which answers an earlier request rather
+// than starting one, so that earlier request stays what briefs are pinned to.
+const TASK_NOTIFICATION_ENVELOPE = /^<task-notification>[\s\S]*<\/task-notification>$/
 export function rememberSessionUserPrompt(text: unknown): void {
   const clean = typeof text === 'string' ? text.trim() : ''
-  if (clean) sessionUserPrompt = clean
+  if (clean && !TASK_NOTIFICATION_ENVELOPE.test(clean)) sessionUserPrompt = clean
 }
 const routedBrief = (brief: unknown, original: unknown): string | undefined => {
   if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
