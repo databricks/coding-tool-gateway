@@ -4385,14 +4385,14 @@ def test_failed_mod_before_outcome_does_not_suppress_legacy_hook(tmp_path, monke
     def fail(*_args, **_kwargs):
         raise RuntimeError("mod process failed")
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", fail)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", fail)
     kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
     with pytest.raises(RuntimeError):
         v2.route_claude_subagent(payload, **kwargs)
     assert not orchestrator._mod_route_marker(payload).is_file()
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
     )
     assert (
@@ -4469,7 +4469,7 @@ def test_one_spawn_reads_delegation_state_and_strict_controls_once(tmp_path, mon
     monkeypatch.setattr(session_env, "effective_environment", read_environment)
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
     )
     payload = {
@@ -4551,7 +4551,7 @@ def test_core_tool_heavy_turn_preserves_brief_and_pin_with_one_transcript_scan(
         calls.append(1)
         return routing.RoutingDecision(model="model"), None
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
 
     first = v2.route_claude_subagent({**payload, "tool_use_id": "t1"}, **kwargs)
     assert first.get("prompt") == "ship it\n\nParent note: implement"
@@ -4615,7 +4615,7 @@ def test_completed_mod_marker_is_consumed_without_duplicate_spawn_record(tmp_pat
     monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
     )
     payload = {

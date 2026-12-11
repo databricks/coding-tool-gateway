@@ -1045,7 +1045,7 @@ def test_core_parallel_owner_pin_arbitrates_model_and_effort(
             reasoning_effort="high" if name.endswith("_0") else None,
         ), None
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     if stale:
         orchestrator._session_file(payload, "pick").write_text(
             json.dumps({"model": "old", "task_sha256": hashlib.sha256(b"old").hexdigest()})
@@ -1075,7 +1075,7 @@ def test_core_owner_effort_override_preserves_pin(monkeypatch, core_owner_case):
         calls.append(1)
         return routing.RoutingDecision(model="model", reasoning_effort="high"), None
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     explicit = {**payload, "tool_input": {**payload["tool_input"], "effort": "low"}}
     first = v2.route_claude_subagent({**explicit, "tool_use_id": "t1"}, **kwargs)
     second = v2.route_claude_subagent({**payload, "tool_use_id": "t2"}, **kwargs)
@@ -1098,7 +1098,7 @@ def test_core_obsolete_owner_pin_recovers_and_reuses(monkeypatch, core_owner_cas
         calls.append(1)
         return routing.RoutingDecision(model="model"), None
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     first = v2.route_claude_subagent({**payload, "tool_use_id": "t1"}, **kwargs)
     second = v2.route_claude_subagent({**payload, "tool_use_id": "t2"}, **kwargs)
     assert first["model"] == second["model"] == "model"
@@ -1130,7 +1130,7 @@ def test_core_mid_session_cache_respects_workspace_selector(monkeypatch, tmp_pat
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (
             routing.RoutingDecision(model="system.ai.child"),
             None,
@@ -1183,7 +1183,7 @@ def test_core_legacy_hook_routes_only_when_mod_did_not_attempt(monkeypatch, tmp_
             else (None, "router failed")
         )
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     payload = {
         "session_id": "s1",
         "tool_use_id": "t1",
@@ -1215,7 +1215,7 @@ def test_core_composed_request_never_enters_routing_logs(monkeypatch, tmp_path, 
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (
             routing.RoutingDecision(model="model", rationale="ship it"),
             None,
