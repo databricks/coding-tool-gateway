@@ -27,6 +27,9 @@ ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR = "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
 ROUTER_POLICIES_VERSION_ENV_VAR = "ROUTER_POLICIES_VERSION"
+# Root model and price cache that the orchestrator compares routed children against.
+SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR = "UCODE_ORCHESTRATOR_ROOT_MODEL"
+SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR = "UCODE_ORCHESTRATOR_PRICE_CACHE"
 SMART_ROUTER_CONFIG_VERSION_ENV_VAR = "SMART_ROUTER_CONFIG_VERSION"
 ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR = "ISAAC_SMART_ROUTER_FEEDBACK"
 SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING_ENV_VAR = (
@@ -43,6 +46,10 @@ SMART_ROUTING_ENV_KEYS = (
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
 )
+# The orchestrator's root model and price cache stay out of SMART_ROUTING_ENV_KEYS:
+# they are launch-scoped values the launcher derives per session (never presets, and
+# never inherited by a child agent's launch, which derives its own), so each launch
+# captures and restores them itself instead of the preset machinery zeroing them.
 
 MODEL_PROVIDER_SERVICE_HEADER = "Databricks-Model-Provider-Service"
 
