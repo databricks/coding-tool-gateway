@@ -1224,31 +1224,35 @@ def prompt_route_output(
         if skill:
             # The user's installed skill owns the session's spawns this turn.
             return None
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": NATIVE_TURN_INSTRUCTION,
-            }
-        }
+        return _native_turn_output()
     # The turn's context carries the workflow with its bound owner contract, so
     # the root can put the contract in every child brief without waiting for a compaction.
-    workflow = active_context(agent)
-    delivery = _answer_delivery_context() if agent == AGENT_CLAUDE else ""
-    if workflow is None:
-        # An unreadable or corrupt skill never activates a half-trusted workflow.
-        _write_turn_path(native=True)
-        return None
     if agent == AGENT_CLAUDE:
-        # Claude's standing context already fills CLAUDE_ADDITIONAL_CONTEXT_LIMIT, so a
-        # delegate turn carries the compact workflow instead: the instruction plus the
-        # delivery note must never push the hook output past that cap.
+        # Claude's delegate context never uses the full standing text (its cap is already
+        # filled), so only the skill's readability is checked instead of building and
+        # discarding the whole context; the compact workflow carries the turn.
+        try:
+            skills.skill_entrypoint(skill_directory(), agent).read_text(encoding="utf-8")
+        except (OSError, UnicodeError, ValueError):
+            # An unreadable or corrupt skill never activates a half-trusted workflow.
+            _write_turn_path(native=True)
+            return None
         workflow = _compact_workflow_context()
+        delivery = _answer_delivery_context()
+    else:
+        workflow = active_context(agent)
+        if workflow is None:
+            # An unreadable or corrupt skill never activates a half-trusted workflow.
+            _write_turn_path(native=True)
+            return None
+        delivery = ""
     path = _session_file(payload, "pick")
     if path is None:
         # No session identity to pin for, so the turn cannot carry a pinned owner:
-        # it runs native like every other keystone failure.
+        # it runs native like every other keystone failure, with the instruction that
+        # supersedes the standing delegation guidance for the turn.
         _write_turn_path(native=True)
-        return None
+        return _native_turn_output()
     try:
         path.write_text(
             json.dumps(
@@ -1259,7 +1263,7 @@ def prompt_route_output(
     except OSError:
         # The pinned pick is the delegate turn's keystone: without it the turn runs native.
         _write_turn_path(native=True)
-        return None
+        return _native_turn_output()
     _write_turn_path(native=False)
     _mark_session(payload, "delegate")
     instruction = (
@@ -1279,6 +1283,16 @@ def prompt_route_output(
                 )
                 if part
             ),
+        }
+    }
+
+
+def _native_turn_output() -> dict:
+    """The hook output telling the root this turn runs as plain native work."""
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": NATIVE_TURN_INSTRUCTION,
         }
     }
 
@@ -1338,8 +1352,13 @@ def reset_turn(payload: dict) -> None:
     """
     for kind in ("delegated", "pick", "task"):
         path = _session_file(payload, kind)
-        if path is not None:
+        if path is None:
+            continue
+        try:
             path.unlink(missing_ok=True)
+        except OSError:
+            # Best-effort cleanup: an unusable path never blocks the new turn's route.
+            pass
     try:
         directory = session_env_path().parent
     except RuntimeError:
