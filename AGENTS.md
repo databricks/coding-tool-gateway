@@ -54,6 +54,24 @@ Tests live in `tests/`.
 - Request integration with a plain-text `/integration-test <sha>` comment containing the full 40-character reviewed head SHA, not a short hash or commit link. A push to any branch in a fork requires a fresh comment.
 - Do not modify generated or lock files unless the dependency graph intentionally changes.
 
+## Releasing
+
+Releases are cut by the [Release workflow](.github/workflows/release.yml): run it manually
+from `main` with the version (e.g. `0.2.2`). It runs the full CI gate, proves the tag
+builds (`uv build --no-sources --build-constraint build-constraints.txt --require-hashes`,
+`twine check --strict`, and wheel/sdist smoke tests; the build environment is hash-pinned by
+`build-constraints.txt` — regenerate it when the build-system requirements in
+`pyproject.toml` change; see the file's header), and only then tags `v<version>` and
+creates the GitHub Release. If the GitHub-release job fails after tagging, use
+"Re-run failed jobs" on the same run — re-dispatching would fail validation because
+the tag already exists.
+
+Publishing to PyPI happens afterwards through the central
+`databricks/secure-public-registry-releases-eng` pipeline (its `release-unity-gateway.yml`,
+onboarding pending): run it with ref `v<version>`, following its dry-run → TestPyPI → PyPI
+sequence. The central build must fetch full git history and tags (uv-dynamic-versioning
+derives the version from tags) and use the same build command as our Release workflow.
+
 ## CLI performance metrics
 
 Use `from ucode import metrics` for instrumentation. The recorder and helpers live in
