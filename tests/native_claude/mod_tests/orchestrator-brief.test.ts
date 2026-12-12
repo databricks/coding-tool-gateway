@@ -464,6 +464,46 @@ test('review gate requires both permission decisions to ask', () => {
   expect(hasReviewGate(undefined, undefined)).toBe(false);
 });
 
+for (const side of ['original', 'rewritten'] as const) {
+  for (const decision of ['allow', 'deny', 'throw'] as const) {
+    test(`the registered stream omits the brief when ${side} permission is ${decision}`, {
+      options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+    }, async ($, on) => {
+      mock.clock(on);
+      const brief = 'fix the parser\n\nParent note: inspect the parser';
+      const checked: string[] = [];
+      let routes = 0;
+      on('session.id', () => ({ value: 'session-1' }));
+      on('session.model', () => ({ value: 'root' }));
+      on('env.get', () => ({ value: undefined }));
+      on('settings.read', () => ({ value: {} }));
+      on('ui.log', () => ({ value: undefined }));
+      on('ui.invalidate', () => ({ value: undefined }));
+      on('tool.check', (_, e) => {
+        const prompt = (e.input as { prompt: string }).prompt;
+        checked.push(prompt);
+        const isTarget = (prompt === originalInput.prompt) === (side === 'original');
+        if (isTarget && decision === 'throw') throw new Error('permission check unavailable');
+        return { decision: isTarget && decision !== 'throw' ? decision : 'ask' };
+      });
+      on('process.run', () => { routes += 1; return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+        model: 'sonnet', rationale: '', prompt: brief,
+      }) } }; });
+      on('turn.step', async function* (_, e) {
+        yield { kind: 'tool', index: 0, id: `permission-${side}-${decision}`, name: 'Agent' };
+        yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+        yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+        return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: 'Agent', input: originalInput }], stopReason: 'tool_use', usage: null };
+      });
+      const chunks: any[] = [];
+      for await (const chunk of $.turn.step({ turnId: `permission-${side}-${decision}`, index: 0, model: 'root', messageCount: 1 })) chunks.push(chunk);
+      expect(routes).toBe(1);
+      expect(checked.sort()).toEqual([brief, originalInput.prompt].sort());
+      expect(JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json).prompt).toBe(originalInput.prompt);
+    });
+  }
+}
+
 test('the registered stream checks and launches the reviewed brief', {
   options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
 }, async ($, on) => {
