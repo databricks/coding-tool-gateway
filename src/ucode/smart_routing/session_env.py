@@ -98,6 +98,15 @@ def codex_app_server_session_directory() -> Path | None:
     return Path(tempfile.mkdtemp(prefix="ug-session-env-", dir=root)) if root else None
 
 
+def _process_alive(pid: int) -> None:
+    """Raise ProcessLookupError once the recorded process has exited.
+
+    PermissionError keeps meaning a live process owned by another user, so a
+    stale directory is removed only on ProcessLookupError.
+    """
+    os.kill(pid, 0)
+
+
 def prune_stale_codex_app_server_sessions() -> None:
     """Remove only owned exec-session directories whose recorded process has exited."""
     root = _codex_app_server_root(create=False)
@@ -114,7 +123,7 @@ def prune_stale_codex_app_server_sessions() -> None:
             pid = int(marker.read_text(encoding="utf-8"))
             if pid <= 1:
                 continue
-            os.kill(pid, 0)
+            _process_alive(pid)
         except ProcessLookupError:
             try:
                 shutil.rmtree(directory)
