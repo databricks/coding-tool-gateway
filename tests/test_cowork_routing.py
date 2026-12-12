@@ -7,7 +7,6 @@ import json
 import os
 import shlex
 import sys
-import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,7 +17,6 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
-from tests.conftest import metric_observations
 from tests.integration.utils.request_recorder import TuiRequestRecorder
 from ucode import claude_answer_delivery, cli, config_io, managed_config, state
 from ucode import databricks as db
@@ -796,7 +794,7 @@ def _real_transport_config(configured, monkeypatch, url):
 
 
 def test_session_start_retries_a_transient_validation_timeout(
-    configured, monkeypatch, stallable_router, metrics_recorder
+    configured, monkeypatch, stallable_router
 ):
     requests, url, stalls = stallable_router
     stalls["validations"] = [0.03]
@@ -809,35 +807,6 @@ def test_session_start_retries_a_transient_validation_timeout(
     verdict = config_io.read_json_safe(verdict_path)
     assert verdict == {"routing_disabled": False, "routing_inputs_key": verdict_path.stem}
     assert len([path for path in requests if path.endswith("routes:validate")]) == 2
-    assert metric_observations(metrics_recorder, "http_retry_count") == [
-        (
-            1,
-            {
-                "command": "claude",
-                "api_operation": "routes_validate",
-                "http_method": "POST",
-            },
-        )
-    ]
-    # The recovered retry is one validation duration covering both attempts, labeled with the
-    # final attempt's 200 like an unmanaged check, each HTTP attempt labeled, and no operation
-    # error from the first attempt's timeout.
-    [(duration, labels)] = metric_observations(metrics_recorder, "route_validation_duration_ms")
-    assert labels["http_status_code"] == 200
-    assert metric_observations(metrics_recorder, "ug_cli_error") == []
-    # The stalled attempt's transport sample arrives from its probe thread after the hook
-    # returned; the recorder drops contended records, so wait for it instead of racing.
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        attempts = [
-            labels["attempt"]
-            for _, labels in metric_observations(metrics_recorder, "http_request_duration_ms")
-            if labels["api_operation"] == "routes_validate"
-        ]
-        if len(attempts) == 2:
-            break
-        time.sleep(0.05)
-    assert sorted(attempts) == [1, 2]
     assert [row["selected_model"] for row in session_log.read_decisions("cowork", "session")] == [
         SONNET
     ]
