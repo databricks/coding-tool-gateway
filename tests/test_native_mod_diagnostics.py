@@ -18,9 +18,12 @@ def test_native_mod_diagnostics_records_timeout_without_output(tmp_path):
         "-c",
         f"import time; print({marker!r}, flush=True); time.sleep(15)",
     ]
+    # The helper times the child's whole lifetime from communicate(), so a readiness
+    # handshake is not expressible here; 5s keeps a cold-interpreter margin at a
+    # bounded per-run cost.
     with pytest.raises(subprocess.TimeoutExpired) as exc:
         run_native_mod_command(
-            args, command="test", test_name="sample.test.ts", timeout=10, diagnostics_dir=tmp_path
+            args, command="test", test_name="sample.test.ts", timeout=5, diagnostics_dir=tmp_path
         )
     # TimeoutExpired.output is bytes on POSIX but str on Windows, even with text=True.
     stdout = exc.value.stdout
