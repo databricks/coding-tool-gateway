@@ -320,16 +320,76 @@ test('enabling routing records the model selected while routing was off', async 
   const records: string[] = [];
   let finish!: () => void;
   const recorded = new Promise<void>((resolve) => { finish = resolve; });
-  let model = 'A';
   const engine = {
-    session: { id: async () => 's1', model: async () => model },
+    session: { id: async () => 's1', model: async () => 'B' },
     env: { get: async (name: string) => env[name], set: async (name: string, value: string | undefined) => { env[name] = value; } },
     fs: { read: async () => '{}' },
     process: { run: async (argv: string[]) => { if (argv.includes('--record-root-model')) { records.push(argv.at(-1)!); finish(); } return { exitCode: 0, stdout: '', stderr: '' }; } },
     ui: { invalidate() {}, log() {}, toast() {} },
   };
-  model = 'B';
   await hooks.at(-1)(engine, { args: 'on' });
   await recorded;
   expect(records).toEqual(['B']);
+});
+
+test('a model confirmation settles before the next prompt is forwarded', async () => {
+  const appends: any[] = [];
+  let promptHook: any;
+  const capture = ((event: string, ...args: any[]) => {
+    if (event === 'session.append' && args[0]?.door === 'command') appends.push(args.at(-1));
+    if (event === 'prompt.submit') promptHook = args.at(-1);
+  }) as On;
+  register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [], ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', routeCommand: ['/bin/ug'] });
+  let start!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => { start = resolve; });
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const env: Record<string, string | undefined> = { UCODE_SMART_ROUTER_PYTHON: '/ug/python', UCODE_SESSION_ENV_FILE: '/session/env.json', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
+  const engine = {
+    session: { id: async () => 's1', model: async () => 'B' },
+    env: { get: async (name: string) => env[name], set: async () => {} }, fs: { read: async () => '{}' },
+    process: { run: async (argv: string[]) => { if (argv.includes('--record-root-model')) { start(); await pending; } return { exitCode: 0, stdout: '', stderr: '' }; } },
+    ui: { invalidate() {}, log() {} },
+  };
+  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `B`</local-command-stdout>' }] } };
+  for (const hook of appends) await hook(engine, event, async () => ({}));
+  await started;
+  let forwarded = false;
+  const prompt = promptHook(engine, { text: 'next request' }, async () => { forwarded = true; return {}; });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(forwarded).toBe(false);
+  release();
+  await prompt;
+  expect(forwarded).toBe(true);
+});
+
+test('a prompt cannot overtake an in-flight model confirmation', async () => {
+  const appends: any[] = [];
+  let promptHook: any;
+  const capture = ((event: string, ...args: any[]) => {
+    if (event === 'session.append' && args[0]?.door === 'command') appends.push(args.at(-1));
+    if (event === 'prompt.submit') promptHook = args.at(-1);
+  }) as On;
+  register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [], ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', routeCommand: ['/bin/ug'] });
+  let releaseAppend!: () => void;
+  let releaseRecord!: () => void;
+  const appendPending = new Promise<void>((resolve) => { releaseAppend = resolve; });
+  const recordPending = new Promise<void>((resolve) => { releaseRecord = resolve; });
+  const env: Record<string, string | undefined> = { UCODE_SMART_ROUTER_PYTHON: '/ug/python', UCODE_SESSION_ENV_FILE: '/session/env.json', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
+  const engine = {
+    session: { id: async () => 's1', model: async () => 'B' }, env: { get: async (name: string) => env[name] },
+    fs: { read: async () => '{}' },
+    process: { run: async (argv: string[]) => { if (argv.includes('--record-root-model')) await recordPending; return { exitCode: 0, stdout: '', stderr: '' }; } },
+    ui: { invalidate() {}, log() {} },
+  };
+  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `B`</local-command-stdout>' }] } };
+  const appending = Promise.all(appends.map((hook) => hook(engine, event, async () => { await appendPending; return {}; })));
+  let forwarded = false;
+  const prompt = promptHook(engine, { text: 'next request' }, async () => { forwarded = true; return {}; });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(forwarded).toBe(false);
+  releaseRecord();
+  releaseAppend();
+  await Promise.all([appending, prompt]);
+  expect(forwarded).toBe(true);
 });

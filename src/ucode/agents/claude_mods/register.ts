@@ -742,7 +742,8 @@ export function register(on: On, options: PluginOptions): void {
   const backgroundWait = new WaitState();
   registerBackgroundWait(on, backgroundWait);
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
-  registerSavings(on, options, auto);
+  const rootPublication: RootPublicationState = {};
+  registerSavings(on, options, auto, rootPublication);
   const internalModels: string[] = [];
   const routingSync: RoutingSyncState = {
     verdict: options.startupValidation === '1' ? 'pending' : 'supported',
@@ -770,7 +771,6 @@ export function register(on: On, options: PluginOptions): void {
   const launchedEnabled = isRoutingEnabled(options);
   if (options.startupValidation !== '1') skipStartupValidation();
   let orchestratorActive = Boolean(options.orchestratorInstructions);
-  let pendingRootPublication: Promise<void> | undefined;
 
   function clearAutoSave(): void {
     autoSave = undefined;
@@ -879,6 +879,7 @@ export function register(on: On, options: PluginOptions): void {
 
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
+    await rootPublication.pending;
     await savingsPromptSubmit($, e, auto);
     return next(e);
   });
@@ -1149,7 +1150,7 @@ export function register(on: On, options: PluginOptions): void {
               await recordSavingsModelSwitch($, auto);
               // A static chooser save updates auto.variant without a native Set-model
               // append, so the root is recorded here or it stays on the previous model.
-              if (options.orchestratorInstructions) void recordOrchestratorRoot($, auto);
+              if (options.orchestratorInstructions) scheduleRootPublication($, auto, rootPublication);
               $.ui.invalidate('ui.render');
               await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => {
                 $.ui.toast('Auto saved. Press Esc to close the main model chooser.');
@@ -1594,11 +1595,7 @@ export function register(on: On, options: PluginOptions): void {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       enabled &&= !verdict?.disabled;
       await setRouting($, options, enabled, 'manual');
-      if (enabled && options.orchestratorInstructions) {
-        const pending = recordOrchestratorRoot($, auto);
-        pendingRootPublication = pending;
-        void pending.finally(() => { if (pendingRootPublication === pending) pendingRootPublication = undefined; });
-      }
+      if (enabled && options.orchestratorInstructions) scheduleRootPublication($, auto, rootPublication);
       showStatusBand();
       if (verdict?.disabled) {
         if (verdict.failed) warnValidationFailed();
@@ -1613,7 +1610,7 @@ export function register(on: On, options: PluginOptions): void {
     return {text: enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
   });
   registerStatusBand(on, auto, options);
-  registerSubagentRouting(on, options, auto, () => pendingRootPublication);
+  registerSubagentRouting(on, options, auto, () => rootPublication.pending);
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
     await completeBackgroundWait($, backgroundWait, e.agentId, e.isAborted).catch(() => {});
@@ -2244,6 +2241,13 @@ function flush($: EngineInterface): Promise<void> {
 }
 
 const rootPublications = new Map<string, Promise<void>>();
+type RootPublicationState = { pending?: Promise<void> };
+
+function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState): void {
+  const pending = recordOrchestratorRoot($, auto);
+  state.pending = pending;
+  void pending.finally(() => { if (state.pending === pending) state.pending = undefined; });
+}
 
 // Record the selected root through UG using the same session key the gates read.
 async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker): Promise<void> {
@@ -2391,7 +2395,7 @@ function renderUsageModels(ui: SavingsUi, usage: UsageSummary) {
   ] });
 }
 
-function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
+function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | undefined, rootPublication: RootPublicationState): void {
   // Handle usage before the routing controls, including when savings is disabled.
   // Claude's native /usage command remains unchanged.
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
@@ -2442,10 +2446,12 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       const content = e.message?.content;
       const setModel = Array.isArray(content) && content.some(block =>
         block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX));
+      if (!e.agentId && setModel && options.orchestratorInstructions) {
+        scheduleRootPublication($, auto, rootPublication);
+      }
       const result = await next(e);
-      if (!e.agentId && setModel) {
-        if (options.ENABLE_SMART_ROUTING_SAVINGS === '1') await recordSavingsModelSwitch($, auto);
-        if (options.orchestratorInstructions) void recordOrchestratorRoot($, auto);
+      if (!e.agentId && setModel && options.ENABLE_SMART_ROUTING_SAVINGS === '1') {
+        await recordSavingsModelSwitch($, auto);
       }
       return result;
     });

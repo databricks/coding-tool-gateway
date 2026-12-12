@@ -419,11 +419,11 @@ export function servingRootModel(selected: string, auto?: AutoPicker): string | 
 
 // Route each call once without altering the input auto mode may have reviewed.
 async function routeCall($: any, e: any): Promise<string | undefined> {
-  await routing.waitForRoot?.()
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
+  await routing.waitForRoot?.()
   let selected = ''
   try { selected = await $.session.model() } catch {}
   const rootModel = servingRootModel(selected, routing.auto)
