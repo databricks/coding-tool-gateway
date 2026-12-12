@@ -1249,12 +1249,40 @@ def test_core_missing_legacy_flag_defaults_to_writing_the_mod_route_marker(monke
     verified = {**missing, "tool_use_id": "t2", "_legacy_hook_registered": False}
     assert v2.route_claude_subagent(verified, **kwargs) is not None
     assert not orchestrator._mod_route_marker(verified).is_file()
-    # A disabled orchestrator registers no SessionEnd hook, so no marker is written
-    # at all: nothing else would clean one file per spawn.
+
+
+def test_core_disabled_orchestrator_still_dedupes_a_legacy_hook(monkeypatch, tmp_path):
+    from ucode.smart_routing import routing
+
+    calls = []
+
+    def select(*_args, **_kwargs):
+        calls.append(1)
+        return (routing.RoutingDecision(model="system.ai.claude-sonnet-5"), None)
+
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    # Subagent routing stays on while the orchestrator feature is off, so the mod
+    # still routes spawns and a legacy PreToolUse hook must not route them twice.
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    disabled = {**missing, "tool_use_id": "t3"}
-    assert v2.route_claude_subagent(disabled, **kwargs) is not None
-    assert not orchestrator._mod_route_marker(disabled).is_file()
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    kwargs = {
+        "workspace": "https://example.com",
+        "token": "token",
+        "available_models": ["system.ai.claude-sonnet-5"],
+    }
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "general-purpose", "prompt": "inspect"},
+    }
+    assert v2.route_claude_subagent(payload, **kwargs) is not None
+    assert v2.route_claude_subagent(payload, hook_output=True, **kwargs) is None
+    assert len(calls) == 1
 
 
 def test_core_composed_request_never_enters_routing_logs(monkeypatch, tmp_path, core_owner_case):

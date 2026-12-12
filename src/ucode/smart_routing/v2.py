@@ -1014,13 +1014,10 @@ def _route_claude_subagent(
 
     def complete(output: dict | None) -> dict | None:
         # Only an explicit False (the mod verified no legacy hook) skips the dedupe
-        # marker; a missing flag cannot vouch, so the marker is written. The gate on
-        # the orchestrator feature matches the SessionEnd hook that cleans markers.
-        if (
-            not hook_output
-            and orchestrator.feature_enabled(agent=AGENT_CLAUDE)
-            and payload.get("_legacy_hook_registered") is not False
-        ):
+        # marker; a missing flag cannot vouch, so the marker is written. The marker
+        # must not depend on the orchestrator feature: routing stays on with the
+        # orchestrator off, and a legacy hook would then route the spawn twice.
+        if not hook_output and payload.get("_legacy_hook_registered") is not False:
             orchestrator.note_mod_route(payload)
         return output
 
