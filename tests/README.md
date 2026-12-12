@@ -1775,9 +1775,9 @@ external discovery and the Claude CLI; they do not establish live search coverag
 including blank/non-string names, whitespace normalization, and an entirely invalid list.
 
 `test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
-and startup handoff/finish, non-interactive input, terminal/nonterminal sudo, and unmarked
-root/dry-run sudo paths. `test_interactive_picker.py` drives the real Questionary checkbox
-with space/Enter input and checks startup/configuration wait labels, nonterminal input,
+and startup handoff/finish, non-interactive input, terminal sudo with and without a password,
+and unmarked nonterminal, root, and dry-run sudo paths. `test_interactive_picker.py` drives the
+real Questionary checkbox with space/Enter input and checks startup/configuration wait labels, nonterminal input,
 and unmarked construction/skipped questions. These component checks do not verify live
 telemetry uploads.
 
