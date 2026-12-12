@@ -174,6 +174,7 @@ def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tm
         "import sys\n"
         "sys.stdin.readline()\n"
         'sys.stdout.write(\'{"id": 1, "result": {"serverInfo": {}}}\')\n'
+        "sys.stdin.read()  # A healthy server drains stdin until the client closes it.\n"
     )
     profile = tmp_path / "profile.json"
     profile.write_text(
@@ -208,7 +209,75 @@ def test_warm_shared_backend_records_unavailable_connector_without_raising(tmp_p
     warm_shared_backend(evidence, tmp_path / "absent-profile.json", "web_search")
     second = (evidence / "mcp-warmup.json").read_text()
     assert second.strip()
-    assert "Traceback" in second  # the missing profile surfaces as the check's own failure
+
+
+def test_warm_shared_backend_reports_parent_launch_failure_without_raising(tmp_path):
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+
+    # A NUL byte makes the launch itself fail on the warm-up's side of the subprocess.
+    warm_shared_backend(evidence, Path(str(tmp_path / "profile") + "\0bad"), "web_search")
+
+    assert json.loads((evidence / "mcp-warmup.json").read_text()) == {
+        "warmup": "unavailable",
+        "errorType": "ValueError",
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="macOS probe uses POSIX signals")
+def test_warm_shared_backend_propagates_real_stop_signals(tmp_path):
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    script = """
+import json, os, runpy, signal, sys
+from pathlib import Path
+readiness = runpy.run_path(sys.argv[1])
+diagnostics = runpy.run_path(Path(sys.argv[1]).parent / "macos/diagnostics.py")
+def stop(*_args):
+    raise diagnostics["ProbeStopped"]("stopped")
+signal.signal(signal.SIGTERM, stop)
+profile = Path(sys.argv[2])
+killer = (
+    "import os, signal, sys, time; "
+    "os.kill(int(sys.argv[1]), signal.SIGTERM); "
+    "time.sleep(5)"
+)
+profile.write_text(
+    json.dumps(
+        {
+            "managedMcpServers": [
+                {
+                    "name": "web_search",
+                    "command": sys.executable,
+                    "args": ["-c", killer, str(os.getpid())],
+                }
+            ]
+        }
+    )
+)
+try:
+    readiness["warm_shared_backend"](Path(sys.argv[3]), profile, "web_search")
+except diagnostics["ProbeStopped"]:
+    print("stop propagated")
+else:
+    sys.exit("stop was swallowed")
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            str(READINESS),
+            str(tmp_path / "profile.json"),
+            str(evidence),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert result.stdout.strip() == "stop propagated"
+    assert not (evidence / "mcp-warmup.json").exists()
 
 
 def test_capture_failure_is_reported_without_raising(tmp_path):

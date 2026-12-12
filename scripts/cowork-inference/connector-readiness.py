@@ -11,7 +11,8 @@ from pathlib import Path
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
-redact = runpy.run_path(str(Path(__file__).parent / "macos/diagnostics.py"))["redact"]
+_diagnostics = runpy.run_path(str(Path(__file__).parent / "macos/diagnostics.py"))
+redact = _diagnostics["redact"]
 
 
 class ConnectorTimeout(RuntimeError):
@@ -27,15 +28,13 @@ def log_checkpoint(log):
 
 
 def warm_shared_backend(evidence, profile_path, server_name):
-    """Start the shared MCP proxy backend before Desktop connects its first connector.
+    """Warm the shared MCP backend before a Desktop launch can race its cold start.
 
-    On a cold runner the backend's first spawn races the Cowork VM download and boot;
-    the relay's startup deadline expired there (run 48924375951: the connector parked
-    with `Connection closed` 20s after launch and Desktop's lazy retry never fired
-    within the probe deadline). Answering one MCP initialize through the connector
-    command from Desktop's profile leaves the backend running — and the interpreter
-    cache warm — before that contention begins. Warm-up evidence only: a failed
-    warm-up must not fail the probe.
+    A first backend spawn that races the Cowork VM boot parks Desktop's connector
+    for the whole probe deadline (see tests/failure_log/2026-12-12-cowork-mcp-
+    connector-cold-start.md). Answering one initialize through the profile's own
+    connector command leaves the backend running first. Warm-up evidence only: a
+    failed warm-up must not fail the launch.
     """
     try:
         check = process.run(
@@ -52,11 +51,17 @@ def warm_shared_backend(evidence, profile_path, server_name):
             stdin=subprocess.DEVNULL,
             timeout=150,
         )
-        output = (check.stdout or "") + (check.stderr or "")
+        output = redact((check.stdout or "") + (check.stderr or ""))
+    except TimeoutError:
+        # ProbeStopped means the probe was cancelled; whichever module copy raised it,
+        # the warm-up must let the stop through. A child timeout is TimeoutExpired.
+        raise
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         output = json.dumps({"warmup": "unavailable", "errorType": type(exc).__name__})
     try:
         (Path(evidence) / "mcp-warmup.json").write_text(output[-20_000:], encoding="utf-8")
+    except TimeoutError:
+        raise
     except OSError:
         pass  # Evidence-only: a broken evidence dir must not fail the Desktop launch.
 
