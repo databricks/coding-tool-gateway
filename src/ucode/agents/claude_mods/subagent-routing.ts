@@ -49,7 +49,7 @@ let mainTurnActive = false
 // session routed, matching the task file's synthetic_prompt rule: it answers an
 // earlier request rather than starting one, so it never becomes the remembered
 // request. Text a person types or pastes never matches a routed spawn.
-const ROUTED_TASK_NOTIFICATION = /^<task-notification>\s*<task-id>[^<]+<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]+)<\/tool-use-id>[\s\S]*<\/task-notification>\s*$/
+const ROUTED_TASK_NOTIFICATION = /^\s*<task-notification>\s*<task-id>[^<]+<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]+)<\/tool-use-id>[\s\S]*<\/task-notification>\s*$/
 // Every main-thread orchestrated spawn's tool-use id, noted before routing decides
 // anything, matching the task file's note_spawn: a fork or resume spawn, or one the
 // routing gates skip, still has its completion notice recognised.
@@ -487,8 +487,10 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
   }
   if (!agentId) {
     // The main turn ended; a submission queued mid-turn belongs to the next one.
+    // An aborted turn takes none of its queued submissions, so they are dropped.
     mainTurnActive = false
     activeMainTurn = undefined
+    if (aborted) queuedSubmissions.length = 0
   }
   if (!aborted) return
   cards.unplaced = []
