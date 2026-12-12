@@ -48,6 +48,19 @@ def test_background_completion_does_not_replace_user_prompt(monkeypatch, tmp_pat
     assert task.read_text() == untracked
 
 
+def test_explorer_filter_log_keeps_a_bounded_tail(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+
+    for _ in range(orchestrator._EXPLORER_FILTER_MAX_ENTRIES + 5):
+        orchestrator._record_explorer_filter({"session_id": "s1"}, ["model"], fallback=False)
+
+    log = orchestrator._session_file({"session_id": "s1"}, "explorer-filter")
+    assert log is not None
+    assert len(log.read_text(encoding="utf-8").splitlines()) == (
+        orchestrator._EXPLORER_FILTER_MAX_ENTRIES
+    )
+
+
 def test_explorer_filter_empty_menu_uses_root_fallback(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {"rate": 1}))

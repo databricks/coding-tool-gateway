@@ -112,7 +112,10 @@ from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
+    codex_app_server_session_directory,
     effective_environment,
+    mark_codex_app_server_session,
+    prune_stale_codex_app_server_sessions,
     session_env_path,
     start_session,
     validation_result_path,
@@ -1862,7 +1865,22 @@ def launch_codex(
         "You are a child agent completing the task assigned by your parent. "
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
-    session_env_path = _prepare_smart_router_session("codex")
+    app_server_directory = None
+    if app_server_launch and os.name != "nt":
+        try:
+            app_server_directory = codex_app_server_session_directory()
+        except (OSError, RuntimeError) as exc:
+            # atomic_write_json reports marker-write failures as RuntimeError, so a broken
+            # private root must degrade to the default session directory, not crash the launch.
+            metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+            print_warning(
+                "Could not use the app-server session directory; automatic cleanup is unavailable "
+                "for this launch."
+            )
+    if app_server_directory is None:
+        session_env_path = _prepare_smart_router_session("codex")
+    else:
+        session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (
@@ -1931,6 +1949,17 @@ def launch_codex(
             # The caller owns this app-server's address, model and clients, so run its
             # command as is.
             codex_first_prompt_util.write_routing_file(state, available_models)
+            if app_server_directory is not None:
+                try:
+                    prune_stale_codex_app_server_sessions()
+                except (OSError, RuntimeError) as exc:
+                    metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+                    print_warning("App-server session cleanup could not remove stale sessions.")
+                try:
+                    mark_codex_app_server_session(session_env_path)
+                except (OSError, RuntimeError) as exc:
+                    metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+                    print_warning("Could not record app-server cleanup ownership for this launch.")
             exec_or_spawn([binary, *config_args, *tool_args])
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()
