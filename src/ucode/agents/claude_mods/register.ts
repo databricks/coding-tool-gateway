@@ -898,7 +898,7 @@ export function register(on: On, options: PluginOptions): void {
     const survived = typeof (result as { text?: unknown } | undefined)?.text === 'string'
       ? (result as { text: string }).text : e.text;
     if (submission === 'request' && !dropped) rememberSessionUserPrompt(survived);
-    else if (submission === 'aux') rememberSessionAuxPrompt();
+    else if (submission === 'aux' && !dropped) rememberSessionAuxPrompt();
     return result;
   });
 

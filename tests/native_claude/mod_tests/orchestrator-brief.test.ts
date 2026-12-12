@@ -1302,7 +1302,7 @@ test('the remembered request survives a reshaped chain answer', async () => {
   const reviewed = await reviewedStreamInput(engine, originalInput, 'reshaped-brief');
   expect(reviewed.prompt).toBe(brief);
 });
-test('the queue order survives an aux entry, and a fresh session has no request', {
+test('a fresh session has no request to pin briefs to', {
   options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
 }, async ($, on) => {
   mock.clock(on);
@@ -1329,4 +1329,75 @@ test('the queue order survives an aux entry, and a fresh session has no request'
   // request to be pinned to, so it is dropped and the original prompt stands.
   const closed = await registeredStreamInput($, 'fresh-turn');
   expect(closed.prompt).toBe(originalInput.prompt);
+});
+
+test('a denied spawn leaves no pending brief for its own call', async () => {
+  const handlers: Record<string, any> = {};
+  const capture = ((event: string, ...args: any[]) => {
+    if (event === 'tool.call' || event === 'agent.spawn') handlers[event] = args.at(-1);
+  }) as any;
+  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
+  rememberSessionUserPrompt('fix the parser');
+  const engine = {
+    session: { id: async () => 'session-1', model: async () => 'root' },
+    env: { get: async () => undefined },
+    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+      prompt: 'fix the parser\n\nParent note: inspect the parser',
+    }) }) },
+    clock: { now: () => 0, every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  // While the call is pending, its own spawn is denied and the stream is re-read: the
+  // denial cleared the record, so the re-streamed brief keeps the original prompt.
+  const result = await handlers['tool.call'](engine, { tool: 'Agent', tool_use_id: 'denied-pending', ...originalInput }, async () => {
+    const blocked = await handlers['agent.spawn'](engine, { tool_use_id: 'denied-pending', prompt: originalInput.prompt },
+      async () => ({ deny: 'not approved' }));
+    expect(blocked.deny).toBe('not approved');
+    const afterDenial = await reviewedStreamInput(engine, originalInput, 'denied-pending');
+    expect(afterDenial.prompt).toBe(originalInput.prompt);
+    return { result: 'ok' };
+  });
+  expect(result).toEqual({ result: 'ok' });
+});
+
+test('a dropped notice mid-turn queues no slot', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  const briefs = [
+    'fix the parser\n\nParent note: inspect the parser',
+    'write the docs\n\nParent note: inspect the parser',
+  ];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: briefs.shift(),
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+  on('prompt.submit', (_$, e) => {
+    if (e.text?.startsWith('<task-notification>')) return { drop: 'notice dropped' };
+    return { text: e.text };
+  });
+  on('turn.complete', () => ({ text: '' }));
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: e.turnId === 'one' ? 'drop-note-spawn' : `${e.turnId}-spawn`, name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const first = await registeredStreamInput($, 'one');
+  expect(first.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+  // The notice is dropped while turn one still runs, so it must not hold the queue's
+  // order; the queued request after it is taken by the very next turn.
+  await $.prompt.submit({ text: '<task-notification><task-id>t</task-id><tool-use-id>drop-note-spawn</tool-use-id>x</task-notification>' });
+  await $.prompt.submit({ text: 'write the docs' });
+  await $.turn.complete({ answer: '', isAborted: false });
+  const next = await registeredStreamInput($, 'two');
+  expect(next.prompt).toBe('write the docs\n\nParent note: inspect the parser');
 });
