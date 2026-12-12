@@ -1119,13 +1119,18 @@ def test_core_mid_session_cache_respects_workspace_selector(monkeypatch, tmp_pat
     for key, value in launch.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
-    monkeypatch.delenv(orchestrator.SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, raising=False)
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     session_env.set_session_environment({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"})
     host = "https://shared.example.com"
     monkeypatch.setattr(workspace_state, "_active_host", host)
     monkeypatch.setattr(workspace_state, "_active_workspace_id", "111")
+    # The launch recorded its own workspace's cache path, as every real launch does; the
+    # mid-session selector change below must still price with the new workspace's rates.
+    monkeypatch.setenv(
+        orchestrator.SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
+        str(pricing.price_cache_path(tmp_path, host + "?w=111")),
+    )
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     monkeypatch.setattr(
