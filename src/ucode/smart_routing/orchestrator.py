@@ -175,6 +175,10 @@ REVIEW_NO_ROUTE_DECLINE_REASON = (
 )
 
 
+# The Claude mod reads this marker beside the session controls.
+TURN_NATIVE_MARKER = "orchestrator-turn-native"
+
+
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
     source = resolve_environment(env, agent=agent)
     return source.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) == "1"
@@ -993,6 +997,35 @@ def _write_private_text(path: Path, text: str) -> None:
     finally:
         if temporary is not None:
             _remove_state_file(temporary)
+
+
+def _turn_marker(payload: dict, agent: str) -> Path | None:
+    """The native-turn marker's path: session-keyed on Codex, mod-visible on Claude.
+
+    One launch directory serves several Codex conversations, so theirs is keyed by
+    session id like every other turn file. Claude's native mod reads the marker by its
+    fixed name beside the session controls, so that one stays unkeyed.
+    """
+    if agent == AGENT_CODEX:
+        return _session_file(payload, "turn-native")
+    try:
+        return session_env_path().parent / TURN_NATIVE_MARKER
+    except RuntimeError:
+        return None
+
+
+def _write_turn_path(payload: dict, *, agent: str, native: bool) -> None:
+    """Record this conversation's path; Claude retains its mod-visible launch marker."""
+    marker = _turn_marker(payload, agent)
+    if marker is None:
+        return
+    try:
+        if native:
+            _write_private_text(marker, "1")
+        else:
+            marker.unlink(missing_ok=True)
+    except OSError:
+        return
 
 
 def _remember_user_task(payload: dict, *, agent: str) -> None:
