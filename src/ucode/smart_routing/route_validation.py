@@ -220,16 +220,21 @@ def _validate_route_options(
     token: str,
     body: dict[str, Any],
     provider: str | None,
+    *,
+    accept_late: bool = False,
+    timeout: float | None = None,
 ) -> tuple[object, str | None]:
+    deadline = VALIDATION_TIMEOUT_SECONDS if timeout is None else timeout
     started = time.monotonic()
     payload, reason = _http_post_json(
         workspace_origin(workspace) + routing.VALIDATION_PATH,
         token,
         body,
-        timeout=VALIDATION_TIMEOUT_SECONDS,
+        timeout=deadline,
         headers={MODEL_PROVIDER_SERVICE_HEADER: provider} if provider else None,
     )
-    if not reason and time.monotonic() - started > VALIDATION_TIMEOUT_SECONDS:
+    # Unaccepted late results cannot overwrite their attempt's deadline.
+    if not accept_late and not reason and time.monotonic() - started > deadline:
         return None, ROUTE_VALIDATION_TIMED_OUT
     return payload, reason
 
@@ -246,6 +251,9 @@ def _probe(
     provider: str | None,
     outcome: dict[str, Any],
     timings: _NetworkTimings,
+    *,
+    accept_late: bool,
+    timeout: float | None = None,
 ) -> None:
     def trace(event: str, info: dict[str, Any]) -> None:
         # Diagnostic failures must not turn a successful validation into a failure.
@@ -254,11 +262,75 @@ def _probe(
 
     trace_token = _HTTP_TRACE.set(trace)
     try:
-        outcome["response"] = _validate_route_options(workspace, token, body, provider)
+        outcome["response"] = _validate_route_options(
+            workspace, token, body, provider, accept_late=accept_late, timeout=timeout
+        )
     except Exception:
         outcome["response"] = (None, CHECK_FAILED_REASON)
     finally:
         _HTTP_TRACE.reset(trace_token)
+
+
+def _isolated_probe(
+    workspace: str,
+    token: str,
+    body: dict[str, Any],
+    provider: str | None,
+    outcome: dict[str, Any],
+    timings: _NetworkTimings,
+    *,
+    accept_late: bool,
+    timeout: float | None = None,
+) -> None:
+    # Detached from the measurement so late annotations cannot label a moved-on attempt.
+    with metrics.without_measurement():
+        _probe(
+            workspace,
+            token,
+            body,
+            provider,
+            outcome,
+            timings,
+            accept_late=accept_late,
+            timeout=timeout,
+        )
+
+
+def _check_route_options_once(
+    workspace: str,
+    token: str,
+    body: dict[str, Any],
+    provider: str | None,
+    *,
+    retried: bool = False,
+    outcome: dict[str, Any] | None = None,
+    timeout: float | None = None,
+) -> tuple[object, str | None, str | None]:
+    outcome = {} if outcome is None else outcome
+    timings = _NetworkTimings()
+    # A retried attempt runs an isolated probe that accepts late results within its
+    # larger retry budget; a single attempt's late result cannot overwrite its deadline.
+    probe = threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(
+            _isolated_probe if retried else _probe,
+            workspace,
+            token,
+            body,
+            provider,
+            outcome,
+            timings,
+        ),
+        kwargs={"accept_late": retried, "timeout": timeout},
+        daemon=True,
+    )
+    probe.start()
+    probe.join(VALIDATION_TIMEOUT_SECONDS if timeout is None else timeout)
+    payload, reason = outcome.get("response", (None, ROUTE_VALIDATION_TIMED_OUT))
+    diagnostics = (
+        timings.summary() if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON else None
+    )
+    return payload, diagnostics, reason
 
 
 @metrics.timed(
@@ -269,21 +341,63 @@ def _check_route_options(
     token: str,
     body: dict[str, Any],
     provider: str | None,
+    *,
+    retry_on_timeout: bool = False,
+    timeout: float | None = None,
 ) -> tuple[object, str | None, str | None]:
-    outcome: dict[str, Any] = {}
-    timings = _NetworkTimings()
-    # The probe shares this measurement, so its HTTP status labels it; a late probe only fills `outcome`.
-    probe = threading.Thread(
-        target=contextvars.copy_context().run,
-        args=(_probe, workspace, token, body, provider, outcome, timings),
-        daemon=True,
-    )
-    probe.start()
-    probe.join(VALIDATION_TIMEOUT_SECONDS)
-    payload, reason = outcome.get("response", (None, ROUTE_VALIDATION_TIMED_OUT))
-    diagnostics = (
-        timings.summary() if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON else None
-    )
+    if not retry_on_timeout:
+        return _check_route_options_once(workspace, token, body, provider, timeout=timeout)
+    return _check_route_options_with_retry(workspace, token, body, provider, timeout=timeout)
+
+
+def _late_first_verdict(first: dict[str, Any]) -> tuple[object, str | None] | None:
+    """A late attempt-1 answer beats a double timeout only if it is a real verdict or a
+    definitive HTTP answer; an inconclusive transport failure is skipped."""
+    late = first.get("response")
+    if not isinstance(late, tuple):
+        return None
+    if _failure_reason(late[0], late[1]) is None:
+        return late[0], None
+    if isinstance(late[1], str) and HTTP_STATUS_PATTERN.match(late[1]):
+        return late[0], late[1]
+    return None
+
+
+def _check_route_options_with_retry(
+    workspace: str,
+    token: str,
+    body: dict[str, Any],
+    provider: str | None,
+    timeout: float | None = None,
+) -> tuple[object, str | None, str | None]:
+    """One bounded retry of a timed-out attempt inside the caller's single measurement.
+
+    Attempts are `http_attempt`-silent; a final transport failure reports at `routes_validate`,
+    deadline and check failures as `route_validation`."""
+    operation = metrics.api_operation(routing.VALIDATION_PATH)
+    first: dict[str, Any] = {}
+    with metrics.http_attempt(1):
+        payload, diagnostics, reason = _check_route_options_once(
+            workspace, token, body, provider, retried=True, outcome=first, timeout=timeout
+        )
+    if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
+        metrics.record(metrics.HTTP_RETRY_COUNT, 1, api_operation=operation, http_method="POST")
+        with metrics.http_attempt(2):
+            payload, diagnostics, reason = _check_route_options_once(
+                workspace, token, body, provider, retried=True, timeout=timeout
+            )
+    if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
+        if (late := _late_first_verdict(first)) is not None:
+            payload, reason = late
+            diagnostics = None
+    if reason and reason not in (ROUTE_VALIDATION_TIMED_OUT, CHECK_FAILED_REASON):
+        metrics.failure(operation, reason, continued_with_fallback=True)
+    # The probes are measurement-isolated, so the final attempt's status labels this
+    # operation, from the final reason — mirroring _http_send_json's own labeling.
+    if status := HTTP_STATUS_PATTERN.match(reason or ""):
+        metrics.annotate(http_status_code=int(status.group(1)))
+    elif reason is None:
+        metrics.annotate(http_status_code=200)
     return payload, diagnostics, reason
 
 
@@ -340,12 +454,23 @@ def validate(
     router_name: str,
     provider: str | None = None,
     available_harness: str = ROUTER_HARNESS_CLAUDE_CODE,
+    retry_on_timeout: bool = False,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
-    """Return the verdict; an unsupported list or a failed check disables routing."""
+    """Return the verdict; an unsupported list or a failed check disables routing.
+
+    ``retry_on_timeout`` adds one bounded retry of a timed-out attempt, for callers
+    whose budget covers a second deadline (Cowork's SessionStart hook). ``timeout``
+    overrides the per-attempt deadline."""
     started = time.monotonic()
     try:
         payload, diagnostics, reason = _check_route_options(
-            workspace, token, _request_body(route_options, router_name), provider
+            workspace,
+            token,
+            _request_body(route_options, router_name),
+            provider,
+            retry_on_timeout=retry_on_timeout,
+            timeout=timeout,
         )
     except Exception:
         payload, diagnostics, reason = None, None, CHECK_FAILED_REASON
