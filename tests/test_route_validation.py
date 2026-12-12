@@ -368,8 +368,7 @@ def test_retried_check_recovers_with_a_late_first_verdict(
 ):
     requests, url, stalls = stallable_router
     # Attempt 1's response is released to finish once attempt 2 is in flight, and attempt 2
-    # also misses its deadline: the late real verdict from inside the retry budget wins, and
-    # the wait stops there instead of running attempt 2's full deadline too.
+    # also misses its deadline: the late real verdict from inside the retry budget wins.
     stalls["validations"] = [RELEASE_VALIDATION, 0.05]
     release_first_response_when_retry_starts(requests, stalls)
     result = _retried_validate(monkeypatch, url)
@@ -388,7 +387,7 @@ def test_retried_check_recovers_with_a_late_first_verdict(
     [(duration, labels)] = metric_observations(
         metrics_recorder, metrics.ROUTE_VALIDATION_DURATION_MS
     )
-    assert 200 <= duration < 400  # ms: attempt 1's deadline, without attempt 2's full wait
+    assert duration > 350  # ms: both attempts' deadlines
     assert labels["http_status_code"] == 200
     assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
 

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ucode import metrics
 from ucode.databricks import (
     build_shared_base_urls,
     discover_model_services,
@@ -888,12 +889,14 @@ def stallable_router(metrics_recorder):
         validations = len([path for path in requests if path.endswith("routes:validate")])
         samples = [
             labels
-            for _, labels in metric_observations(metrics_recorder, "http_request_duration_ms")
+            for _, labels in metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
             if labels.get("api_operation") == "routes_validate"
         ]
         if len(samples) >= validations:
             break
         time.sleep(0.05)
+    else:
+        pytest.fail("stalled routes:validate probes did not record before teardown")
     server.server_close()
     thread.join()
 

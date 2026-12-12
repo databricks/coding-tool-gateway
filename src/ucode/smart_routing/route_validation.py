@@ -11,7 +11,7 @@ import contextvars
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from concurrent.futures import Future
 from contextlib import suppress
 from pathlib import Path
@@ -291,7 +291,6 @@ def _check_route_options_once(
     *,
     retried: bool = False,
     outcome: dict[str, Any] | None = None,
-    until: Callable[[], bool] | None = None,
 ) -> tuple[object, str | None, str | None]:
     outcome = {} if outcome is None else outcome
     timings = _NetworkTimings()
@@ -312,12 +311,7 @@ def _check_route_options_once(
         daemon=True,
     )
     probe.start()
-    deadline = time.monotonic() + VALIDATION_TIMEOUT_SECONDS
-    while True:
-        # `until` stops a retried wait early once the abandoned attempt's late verdict lands.
-        probe.join(0.02 if until else VALIDATION_TIMEOUT_SECONDS)
-        if not probe.is_alive() or (until is not None and until()) or time.monotonic() >= deadline:
-            break
+    probe.join(VALIDATION_TIMEOUT_SECONDS)
     payload, reason = outcome.get("response", (None, ROUTE_VALIDATION_TIMED_OUT))
     diagnostics = (
         timings.summary() if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON else None
@@ -349,7 +343,6 @@ def _check_route_options_with_retry(
 ) -> tuple[object, str | None, str | None]:
     """One bounded retry of a timed-out attempt, inside the caller's single measurement.
 
-    The retry's wait also stops early once the abandoned attempt's late verdict lands.
     Each attempt's own HTTP helper stays silent (`http_attempt`), like the model-services
     page retry loop. A final transport failure reports at the HTTP boundary exactly as an
     unmanaged attempt's helper would; deadline and check failures belong to the outer
@@ -365,24 +358,13 @@ def _check_route_options_with_retry(
         metrics.record(
             metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_validate", http_method="POST"
         )
-
-        def first_landed_a_verdict() -> bool:
-            late = first.get("response")
-            return isinstance(late, tuple) and _failure_reason(late[0], late[1]) is None
-
         with metrics.http_attempt(2):
             payload, diagnostics, reason = _check_route_options_once(
-                workspace,
-                token,
-                body,
-                provider,
-                retried=True,
-                outcome=second,
-                until=first_landed_a_verdict,
+                workspace, token, body, provider, retried=True, outcome=second
             )
     if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
         # A late real verdict from either attempt (freshest first) beats a double timeout; a
-        # definitive HTTP rejection stops the search, an inconclusive transport failure does not.
+        # definitive HTTP answer is adopted as the verdict, an inconclusive failure is skipped.
         for late in (second.get("response"), first.get("response")):
             if not isinstance(late, tuple):
                 continue
@@ -390,6 +372,7 @@ def _check_route_options_with_retry(
                 payload, diagnostics, reason = late[0], None, None
                 break
             if isinstance(late[1], str) and HTTP_STATUS_PATTERN.match(late[1]):
+                payload, diagnostics, reason = late[0], None, late[1]
                 break
     if reason and reason not in (ROUTE_VALIDATION_TIMED_OUT, CHECK_FAILED_REASON):
         metrics.failure("routes_validate", reason, continued_with_fallback=True)
