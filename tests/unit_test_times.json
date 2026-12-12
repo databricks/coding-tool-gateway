@@ -18,8 +18,8 @@
     315
    ],
    "tests/test_agent_cursor.py": [
-    0.09,
-    11
+    0.14,
+    24
    ],
    "tests/test_agent_gemini.py": [
     0.29,
@@ -838,8 +838,8 @@
     315
    ],
    "tests/test_agent_cursor.py": [
-    0.63,
-    11
+    0.8,
+    24
    ],
    "tests/test_agent_gemini.py": [
     1.77,
