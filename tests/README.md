@@ -1847,6 +1847,8 @@ The model-forwarding cases fix Codex's reported version at 0.165.0 so managed ro
 does not depend on an agent installed on the test runner.
 `test_smart_router.py` also runs each agent's orchestrator hook in a fresh Python
 process and requires enabled workflow context, covering hook-startup import cycles.
+Reviewer-outage component tests preserve the spawn while pricing is unavailable, including
+pending/failed refreshes, and decline the same fallback once root pricing is known.
 `test_codex_config.py` distinguishes native options and their
 values from positional prompts and utility subcommands. It reuses UG's model/config
 syntax instead of mirroring all native options. Other options with separate values
@@ -3245,3 +3247,14 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+Desktop startup/cleanup follow-up component coverage checks delayed sidebar transitions under
+startup deadlines, separate warm-up completion time, snapshot polling before relaunch,
+bounded setup-only relaunch without replaying functional work, fail-closed UI retries with
+rotated/unreadable/oversized evidence, legitimate missing-log recovery, and correlated
+failed-check quarantine handling at finalization. Missing shutdown markers after healthy stops,
+passed-check crashes and cleanup/evidence
+failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeout budget, and
+DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
+valid empty lists and bound independent cleanup steps. These Linux component checks do not
+establish native macOS recovery or identify the observed PAT timeout's network cause.

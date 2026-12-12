@@ -2257,8 +2257,10 @@ async function waitForRootPublication(
   try { await Promise.race([pending, deadline]); } finally { timer?.cancel(); }
 }
 
-function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState, selectedModel?: string): void {
-  const pending = recordOrchestratorRoot($, auto, selectedModel);
+function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState, selectedModel?: string, after?: Promise<void>): void {
+  const pending = after
+    ? waitForRootPublication($, after).then(() => recordOrchestratorRoot($, auto, selectedModel))
+    : recordOrchestratorRoot($, auto, selectedModel);
   state.pending = pending;
   void pending.finally(() => { if (state.pending === pending) state.pending = undefined; });
 }
@@ -2473,12 +2475,24 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
       const modelText = Array.isArray(content) ? content.find(block =>
         block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX))?.text : undefined;
       const setModel = typeof modelText === 'string';
-      const confirmedModel = setModel ? /^<local-command-stdout>Set model to (`+)([^`\n]+)\1/.exec(modelText)?.[2] : undefined;
+      const selectedText = setModel ? modelText.slice(MODEL_SET_PREFIX.length) : '';
+      const confirmedModel = /^(`+)([^`\n]+)\1/.exec(selectedText)?.[2]
+        ?? /^[^<\n]+/.exec(selectedText)?.[0]?.trim();
+      let finishAppend: (() => void) | undefined;
       if (!e.agentId && setModel && options.orchestratorInstructions) {
-        scheduleRootPublication($, auto, rootPublication,
-          confirmedModel && /^\S+$/.test(confirmedModel) && /[-.:/\[]/.test(confirmedModel) ? confirmedModel : undefined);
+        if (confirmedModel && /^[a-z0-9][a-z0-9._:/\[\]-]*$/.test(confirmedModel)) {
+          scheduleRootPublication($, auto, rootPublication, confirmedModel);
+        } else {
+          const settled = new Promise<void>((resolve) => { finishAppend = resolve; });
+          scheduleRootPublication($, auto, rootPublication, undefined, settled);
+        }
       }
-      const result = await next(e);
+      let result;
+      try {
+        result = await next(e);
+      } finally {
+        finishAppend?.();
+      }
       if (!e.agentId && setModel && options.ENABLE_SMART_ROUTING_SAVINGS === '1') {
         await recordSavingsModelSwitch($, auto);
       }
