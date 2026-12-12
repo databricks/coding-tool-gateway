@@ -96,6 +96,7 @@ test('model confirmations return immediately and publications remain ordered', a
   const engine = {
     session: { model: async () => model === 'A' ? firstModel : model, id: async () => 's1' },
     env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+    clock: { after: () => ({ cancel() {} }) },
     process: { run: (argv: string[]) => new Promise(resolve => pending.push({
       model: argv.at(-1)!, resolve: () => { stored = argv.at(-1)!; resolve({exitCode: 0}); },
     })) },
@@ -279,6 +280,7 @@ test('model changes start the recorder only while routing is enabled', async () 
   const engine = {
     session: { id: async () => 'off-session', model: async () => 'model' },
     env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? enabled : undefined },
+    clock: { after: () => ({ cancel() {} }) },
     process: { run: async (argv: readonly string[]) => { runs.push(argv); return { exitCode: 0 }; } },
     ui: { log: (message: string) => logs.push(message) },
   };
@@ -326,7 +328,7 @@ test('enabling routing records the model selected while routing was off', async 
   const engine = {
     session: { id: async () => 's1', model: async () => 'B' },
     env: { get: async (name: string) => env[name], set: async (name: string, value: string | undefined) => { env[name] = value; } },
-    fs: { read: async () => '{}' },
+    fs: { read: async () => '{}' }, clock: { after: () => ({ cancel() {} }) },
     process: { run: async (argv: string[]) => { if (argv.includes('--record-root-model')) { records.push(argv.at(-1)!); finish(); } return { exitCode: 0, stdout: '', stderr: '' }; } },
     ui: { invalidate() {}, log() {}, toast() {} },
   };
@@ -367,7 +369,7 @@ test('a model confirmation settles before the next prompt is forwarded', async (
   expect(forwarded).toBe(true);
 });
 
-for (const stalled of ['model', 'environment', 'process'] as const) {
+for (const stalled of ['session', 'model', 'environment', 'process'] as const) {
   test(`a stalled ${stalled} operation cannot hold the next prompt beyond the recorder deadline`, async () => {
     const appends: any[] = [];
     let promptHook: any;
@@ -381,7 +383,10 @@ for (const stalled of ['model', 'environment', 'process'] as const) {
     const entered = new Promise<void>((resolve) => { markEntered = resolve; });
     const deadlines: { ms: number; fire: () => void }[] = [];
     const engine = {
-      session: { id: async () => `stalled-${stalled}`, model: async () => {
+      session: { id: async () => {
+        if (stalled === 'session') { markEntered(); return unresolved; }
+        return `stalled-${stalled}`;
+      }, model: async () => {
         if (stalled === 'model') { markEntered(); return unresolved; }
         return 'B';
       } },
@@ -398,13 +403,114 @@ for (const stalled of ['model', 'environment', 'process'] as const) {
     await entered;
     let forwarded = false;
     const prompt = promptHook(engine, { text: 'next request' }, async () => { forwarded = true; return {}; });
-    expect(deadlines.map((deadline) => deadline.ms)).toEqual([5000]);
+    expect(deadlines.map((deadline) => deadline.ms)).toEqual([5000, 5000]);
     expect(forwarded).toBe(false);
-    deadlines[0].fire();
+    deadlines.at(-1)!.fire();
     await prompt;
     expect(forwarded).toBe(true);
   });
 }
+
+test('a later model switch recovers after a stalled publication expires', async () => {
+  const appends: any[] = [];
+  let promptHook: any;
+  const capture = ((event: string, ...args: any[]) => {
+    if (event === 'session.append' && args[0]?.door === 'command') appends.push(args.at(-1));
+    if (event === 'prompt.submit') promptHook = args.at(-1);
+  }) as On;
+  register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [] });
+  let releaseFirst!: (model: string) => void;
+  let enteredFirst!: () => void;
+  let publishedSecond!: () => void;
+  const first = new Promise<string>((resolve) => { releaseFirst = resolve; });
+  const firstEntered = new Promise<void>((resolve) => { enteredFirst = resolve; });
+  const secondPublished = new Promise<void>((resolve) => { publishedSecond = resolve; });
+  const deadlines: { ms: number; fire: () => void }[] = [];
+  const records: string[] = [];
+  let modelReads = 0;
+  const engine = {
+    session: { id: async () => 'recovery-session', model: async () => {
+      modelReads += 1;
+      if (modelReads === 1) { enteredFirst(); return first; }
+      return 'C';
+    } },
+    env: { get: async (name: string) => name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1'
+      : name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : undefined },
+    clock: { after: (ms: number, fire: () => void) => { deadlines.push({ ms, fire }); return { cancel() {} }; } },
+    process: { run: async (argv: string[]) => { records.push(argv.at(-1)!); if (argv.at(-1) === 'C') publishedSecond(); return { exitCode: 0 }; } },
+    ui: { invalidate() {}, log() {} },
+  };
+  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `B`</local-command-stdout>' }] } };
+  for (const hook of appends) await hook(engine, event, async () => ({}));
+  await firstEntered;
+  expect(deadlines.map((deadline) => deadline.ms)).toEqual([5000]);
+  deadlines[0].fire();
+  for (const hook of appends) await hook(engine, event, async () => ({}));
+  await secondPublished;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  releaseFirst('B');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(records).toEqual(['C']);
+  const timersBeforePrompt = deadlines.length;
+  let forwarded = false;
+  await promptHook(engine, { text: 'next request' }, async () => { forwarded = true; return {}; });
+  expect(forwarded).toBe(true);
+  expect(deadlines.length).toBe(timersBeforePrompt);
+});
+
+test('a later recorder waits for an in-flight recorder to exit', async () => {
+  const appends: any[] = [];
+  let promptHook: any;
+  const capture = ((event: string, ...args: any[]) => {
+    if (event === 'session.append' && args[0]?.door === 'command') appends.push(args.at(-1));
+    if (event === 'prompt.submit') promptHook = args.at(-1);
+  }) as On;
+  register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [] });
+  let releaseFirst!: () => void;
+  let firstStarted!: () => void;
+  let secondFinished!: () => void;
+  const firstWait = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const started = new Promise<void>((resolve) => { firstStarted = resolve; });
+  const finished = new Promise<void>((resolve) => { secondFinished = resolve; });
+  const deadlines: { ms: number; fire: () => void }[] = [];
+  const starts: string[] = [];
+  let model = 'A';
+  let stored = '';
+  const engine = {
+    session: { id: async () => 'process-order', model: async () => model },
+    env: { get: async (name: string) => name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1'
+      : name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : undefined },
+    clock: { after: (ms: number, fire: () => void) => {
+      let active = true;
+      deadlines.push({ ms, fire: () => { if (active) fire(); } });
+      return { cancel: () => { active = false; } };
+    } },
+    process: { run: async (argv: string[]) => {
+      const selected = argv.at(-1)!;
+      starts.push(selected);
+      if (selected === 'A') { firstStarted(); await firstWait; }
+      stored = selected;
+      if (selected === 'B') secondFinished();
+      return { exitCode: 0 };
+    } },
+    ui: { invalidate() {}, log() {} },
+  };
+  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `model`</local-command-stdout>' }] } };
+  for (const hook of appends) await hook(engine, event, async () => ({}));
+  await started;
+  const prompt = promptHook(engine, { text: 'next request' }, async () => ({}));
+  deadlines[0].fire();
+  deadlines.at(-1)!.fire();
+  await prompt;
+  model = 'B';
+  for (const hook of appends) await hook(engine, event, async () => ({}));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(starts).toEqual(['A']);
+  releaseFirst();
+  await finished;
+  expect(starts).toEqual(['A', 'B']);
+  expect(stored).toBe('B');
+});
 
 test('a prompt cannot overtake an in-flight model confirmation', async () => {
   const appends: any[] = [];

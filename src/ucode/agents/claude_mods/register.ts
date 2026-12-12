@@ -2247,10 +2247,13 @@ type RootPublicationState = { pending?: Promise<void> };
 
 async function waitForRootPublication(
   $: { clock: Pick<EngineInterface['clock'], 'after'> }, pending: Promise<void> | undefined,
+  onTimeout?: () => void,
 ): Promise<void> {
   if (!pending) return;
   let timer: { cancel: () => void } | undefined;
-  const deadline = new Promise<void>((resolve) => { timer = $.clock.after(ROOT_PUBLICATION_TIMEOUT_MS, resolve); });
+  const deadline = new Promise<void>((resolve) => {
+    timer = $.clock.after(ROOT_PUBLICATION_TIMEOUT_MS, () => { onTimeout?.(); resolve(); });
+  });
   try { await Promise.race([pending, deadline]); } finally { timer?.cancel(); }
 }
 
@@ -2263,25 +2266,36 @@ function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefine
 // Record the selected root through UG using the same session key the gates read.
 async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker): Promise<void> {
   try {
-    const session = await $.session.id();
-    const previous = rootPublications.get(session) ?? Promise.resolve();
+    let expired = false;
+    let session: string | undefined;
+    let captured: { model: string | undefined | null; python: string | undefined; enabled: boolean } | undefined;
+    const sessionRead = $.session.id().then((value) => { session = value; });
+    const selection = Promise.all([
+      sessionRead, $.session.model(), $.env.get('UCODE_SMART_ROUTER_PYTHON'), readSessionEnvironment($),
+    ]).then(([, selected, python, environment]) => {
+      captured = { model: servingRootModel(str(selected) ?? '', auto), python, enabled: isRoutingEnabled(environment) };
+    }, () => { if (!expired) $.ui.log('Smart Router could not record the orchestrator root model.'); });
+    const lookup = waitForRootPublication($, selection, () => { expired = true; });
+    await Promise.race([sessionRead, lookup]);
+    if (expired || !session) return;
+    const sessionId = session;
+    const previous = rootPublications.get(sessionId) ?? Promise.resolve();
     const publication = previous.then(async () => {
       try {
-        const model = servingRootModel(str(await $.session.model()) ?? '', auto);
-        const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
-        if (!model || !python || !isRoutingEnabled(await readSessionEnvironment($))) return;
+        await lookup;
+        if (expired || !captured?.model || !captured.python || !captured.enabled) return;
         const result = await $.process.run(
-          [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
-          { stdin: JSON.stringify({ session_id: session }), timeoutMs: ROOT_PUBLICATION_TIMEOUT_MS },
+          [captured.python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', captured.model],
+          { stdin: JSON.stringify({ session_id: sessionId }), timeoutMs: ROOT_PUBLICATION_TIMEOUT_MS },
         );
         if (result.exitCode !== 0) $.ui.log('Smart Router could not record the orchestrator root model.');
       } catch {
-        $.ui.log('Smart Router could not record the orchestrator root model.');
+        if (!expired) $.ui.log('Smart Router could not record the orchestrator root model.');
       }
     });
-    rootPublications.set(session, publication);
+    rootPublications.set(sessionId, publication);
     try { await publication; }
-    finally { if (rootPublications.get(session) === publication) rootPublications.delete(session); }
+    finally { if (rootPublications.get(sessionId) === publication) rootPublications.delete(sessionId); }
   } catch {}
 }
 
