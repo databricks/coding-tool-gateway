@@ -468,8 +468,8 @@ test('skipped submissions leave the remembered request in place', {
 }, async ($, on) => {
   mock.clock(on);
   on('session.id', () => ({ value: 'session-1' }));
-  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
   on('session.model', () => ({ value: 'root' }));
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
   on('env.get', () => ({ value: undefined }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
     model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
@@ -479,6 +479,7 @@ test('skipped submissions leave the remembered request in place', {
   on('fs.write', () => ({ value: undefined }));
   on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
   on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
   on('turn.step', async function* (_$, e) {
     yield { kind: 'tool', index: 0, id: 'skip-rules-spawn', name: 'Agent' };
     yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
@@ -486,14 +487,163 @@ test('skipped submissions leave the remembered request in place', {
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
   });
   await $.prompt.submit({ text: 'fix the parser' });
-  // Meta and command expansions are not submissions the task file ever sees, and a
-  // completion notice answers an earlier request, so none displaces the remembered one.
+  // A meta expansion never reaches the model, and the routed spawn's completion
+  // notice answers this turn rather than starting a request of its own, so neither
+  // displaces the remembered request.
   await $.prompt.submit({ text: 'a meta expansion', isMeta: true });
-  await $.prompt.submit({ text: 'a command expansion', command: 'smart-router' });
-  await $.prompt.submit({ text: '<task-notification>tool result</task-notification>' });
   const reviewed = await registeredStreamInput($, 'skip-turn');
+  await $.prompt.submit({ text: '<task-notification><task-id>task-1</task-id><tool-use-id>skip-rules-spawn</tool-use-id>done</task-notification>' });
+  expect(reviewed.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
   expect(reviewed.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
 });
+test('a blocked submission never displaces the request', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  const briefs = [
+    'fix the parser\n\nParent note: inspect the parser',
+    'fix the parser\n\nParent note: inspect the parser',
+  ];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: briefs.shift(),
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+  on('prompt.submit', (_$, e) => {
+    if (e.text === 'block this one') throw new Error('submission blocked');
+    return { text: e.text };
+  });
+  on('turn.complete', () => ({ text: '' }));
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: `${e.turnId}-spawn`, name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const first = await registeredStreamInput($, 'one');
+  expect(first.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+  await $.turn.complete({ answer: '', isAborted: false });
+  // The blocked submission never reached the model, so the task file never saw it
+  // and the next turn still answers the earlier request.
+  await expect($.prompt.submit({ text: 'block this one' })).rejects.toThrow();
+  const next = await registeredStreamInput($, 'two');
+  expect(next.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+});
+
+test('a completion notice holds the queue without displacing the request', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  const briefs = [
+    'fix the parser\n\nParent note: inspect the parser',
+    'fix the parser\n\nParent note: inspect the parser',
+    'write the docs\n\nParent note: inspect the parser',
+  ];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: briefs.shift(),
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: e.turnId === 'one' ? 'note-turn-spawn' : `${e.turnId}-spawn`, name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const first = await registeredStreamInput($, 'one');
+  expect(first.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+  // While turn one still runs, its routed spawn's completion notice and a queued
+  // user request both wait, in the order the engine will take them.
+  await $.prompt.submit({ text: '<task-notification><task-id>task-1</task-id><tool-use-id>note-turn-spawn</tool-use-id>done</task-notification>' });
+  await $.prompt.submit({ text: 'write the docs' });
+  await $.turn.complete({ answer: '', isAborted: false });
+  // The completion notice's own turn still answers the request that spawned it.
+  const notice = await registeredStreamInput($, 'note');
+  expect(notice.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+  await $.turn.complete({ answer: '', isAborted: false });
+  const next = await registeredStreamInput($, 'two');
+  expect(next.prompt).toBe('write the docs\n\nParent note: inspect the parser');
+});
+
+test('a command submission is the request the task file saves', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: '/fix the parser now\n\nParent note: inspect the parser',
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: 'command-turn-spawn', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  // The task file's UserPromptSubmit saves command submissions like any other, so a
+  // brief quoting the command's text routes even when no plain prompt was submitted.
+  await $.prompt.submit({ text: '/fix the parser now', command: 'fix' });
+  const reviewed = await registeredStreamInput($, 'command-turn');
+  expect(reviewed.prompt).toBe('/fix the parser now\n\nParent note: inspect the parser');
+});
+
+test('a pasted notification is a new request, and no submission keeps briefs closed', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  let routed: string | undefined;
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: routed ?? '<task-notification><task-id>t</task-id><tool-use-id>unrouted-id</tool-use-id>x</task-notification>\n\nParent note: inspect the parser',
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: `${e.turnId}-spawn`, name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  // With no submission at all, a brief cannot be pinned to any request, so the
+  // stream keeps the parent's own prompt.
+  const closed = await registeredStreamInput($, 'closed-turn');
+  expect(closed.prompt).toBe(originalInput.prompt);
+  // Notification text that names no routed spawn is text a person pasted: the task
+  // file treats it as a new request, so a brief quoting it routes.
+  await $.prompt.submit({ text: '<task-notification><task-id>t</task-id><tool-use-id>unrouted-id</tool-use-id>x</task-notification>' });
+  routed = '<task-notification><task-id>t</task-id><tool-use-id>unrouted-id</tool-use-id>x</task-notification>\n\nParent note: inspect the parser';
+  const pasted = await registeredStreamInput($, 'pasted-turn');
+  expect(pasted.prompt).toBe(routed);
+});
+
+
 
 
 

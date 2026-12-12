@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { beginSessionUserTurn, endSubagentRoutingTurn, registerSubagentRouting, rememberSessionUserPrompt, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
+import { beginSessionUserTurn, endSubagentRoutingTurn, isRoutedTaskNotification, registerSubagentRouting, rememberSessionAuxPrompt, rememberSessionUserPrompt, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -880,16 +880,19 @@ export function register(on: On, options: PluginOptions): void {
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
     await waitForRootPublication($, rootPublication.pending);
-    // The remembered request follows the task file's rule: a submission becomes the
-    // request, except a routed spawn's completion notice, which answers an earlier one.
-    // Meta and command expansions are not submissions the task file ever sees, and any
-    // prompt carrying the watchdog's inspection text is that inspection turn, not a
-    // user request: none of these may displace the remembered request briefs pin to.
-    if (!e.isMeta && !e.command && !carriesInspectionText(e.text, backgroundWait.inspectionText)) {
-      rememberSessionUserPrompt(e.text);
-    }
+    // The task file records the prompt the model actually takes: the task file's
+    // rule saves any submission, command or not, except a routed spawn's completion
+    // notice and the watchdog's inspection turn, so the remembered request is taken
+    // after the chain runs - a blocked or rewritten submission never displaces the
+    // request, and only the surviving text becomes it.
+    const submission = e.isMeta ? undefined
+      : carriesInspectionText(e.text, backgroundWait.inspectionText) || isRoutedTaskNotification(e.text) ? 'aux'
+      : 'request';
     await savingsPromptSubmit($, e, auto);
-    return next(e);
+    const result = await next(e);
+    if (submission === 'request') rememberSessionUserPrompt(e.text);
+    else if (submission === 'aux') rememberSessionAuxPrompt();
+    return result;
   });
 
   // Claude permits one unmatched turn.step handler, so orchestration and savings share it.

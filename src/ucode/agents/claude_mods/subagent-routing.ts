@@ -36,37 +36,48 @@ const MAX_BRIEF_CHARS = 200_000
 export const VERBATIM_BRIEF_NOTE = 'Parent note:'
 // The task must be the user's own request as recorded by this session's prompt events.
 // The task file's UserPromptSubmit runs when the model takes the prompt, never
-// mid-turn, so a submission queued while a turn still runs answers the next turn:
-// it waits instead of displacing the request the running turn's briefs are pinned to,
-// and the next main turn begins by taking it.
+// mid-turn, so submissions queue in the order the engine will take them and each
+// main turn begins by taking the next one: a completion notice or the watchdog's
+// inspection holds the queue's place without displacing the request, and a user
+// request becomes the remembered request on the turn that takes it.
+type SessionSubmission = { request: boolean; text?: string }
 let sessionUserPrompt: string | undefined
-let queuedUserPrompt: string | undefined
+let queuedSubmissions: SessionSubmission[] = []
 let activeMainTurn: string | undefined
 let mainTurnActive = false
-// Only a whole task-notification envelope is a completion notice, matching the task
-// file's synthetic_prompt rule: it answers an earlier request rather than starting
-// one, so it never becomes the remembered request.
-const TASK_NOTIFICATION_ENVELOPE = /^<task-notification>[\s\S]*<\/task-notification>$/
+// A whole, well-formed notification envelope whose tool-use id names a spawn this
+// session routed, matching the task file's synthetic_prompt rule: it answers an
+// earlier request rather than starting one, so it never becomes the remembered
+// request. Text a person types or pastes never matches a routed spawn.
+const ROUTED_TASK_NOTIFICATION = /^<task-notification>\s*<task-id>[^<]+<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]+)<\/tool-use-id>[\s\S]*<\/task-notification>\s*$/
+export function isRoutedTaskNotification(text: unknown): boolean {
+  if (typeof text !== 'string') return false
+  const routed = ROUTED_TASK_NOTIFICATION.exec(text)
+  return routed !== null && (records.has(routed[1]) || attempted.has(routed[1]))
+}
 export function rememberSessionUserPrompt(text: unknown): void {
   const clean = typeof text === 'string' ? text.trim() : ''
-  if (!clean || TASK_NOTIFICATION_ENVELOPE.test(clean)) return
-  if (mainTurnActive) queuedUserPrompt = clean
+  if (!clean) return
+  if (mainTurnActive) queuedSubmissions.push({ request: true, text: clean })
   else {
-    // A submission with no running turn starts its own; a queued entry was never
-    // taken by a turn, so the fresh request replaces it rather than going stale.
+    // A submission with no running turn starts its own; queued entries were never
+    // taken by a turn, so the fresh request replaces them rather than going stale.
     sessionUserPrompt = clean
-    queuedUserPrompt = undefined
+    queuedSubmissions.length = 0
   }
+}
+export function rememberSessionAuxPrompt(): void {
+  // A completion notice or the watchdog's inspection turn runs between user turns;
+  // it never becomes the request, but mid-turn it still holds the queue's order.
+  if (mainTurnActive) queuedSubmissions.push({ request: false })
 }
 export function beginSessionUserTurn(turnId: string | undefined, agentId?: string): void {
   if (agentId) return
   if (mainTurnActive && activeMainTurn === turnId) return
   activeMainTurn = turnId
   mainTurnActive = true
-  if (queuedUserPrompt !== undefined) {
-    sessionUserPrompt = queuedUserPrompt
-    queuedUserPrompt = undefined
-  }
+  const next = queuedSubmissions.shift()
+  if (next?.request && next.text !== undefined) sessionUserPrompt = next.text
 }
 const routedBrief = (brief: unknown, original: unknown): string | undefined => {
   if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
@@ -665,7 +676,7 @@ export const registerSubagentRouting = (
   routing.autoModels = auto?.models.map(row => row.autoModel)
   // A fresh registration is a fresh session: no remembered or queued user request.
   sessionUserPrompt = undefined
-  queuedUserPrompt = undefined
+  queuedSubmissions = []
   mainTurnActive = false
   activeMainTurn = undefined
   for (const state of [names, pending, records, anchors]) state.clear()
