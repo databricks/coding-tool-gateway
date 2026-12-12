@@ -4860,7 +4860,7 @@ def test_huge_turn_skips_brief_without_reusing_an_unverified_task(
     orchestrator._session_file(payload, "task").write_text("old request")
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
     )
     result = v2.route_claude_subagent(
