@@ -1874,7 +1874,12 @@ def test_failed_reviewer_route_is_declined_when_cheaper_model_is_not_established
     monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
-    monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {}))
+    price = pricing.ModelPrice(
+        input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
+    )
+    monkeypatch.setattr(
+        orchestrator, "_orchestrator_context", lambda *_args: ("root", {"root": price})
+    )
     monkeypatch.setattr(
         v2.routing.urllib.request,
         "urlopen",
@@ -1882,6 +1887,7 @@ def test_failed_reviewer_route_is_declined_when_cheaper_model_is_not_established
     )
     payload = {
         "session_id": "s1",
+        "root_model": "root",
         "tool_name": "Agent",
         "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
     }
@@ -2278,7 +2284,7 @@ def test_reviewer_is_allowed_while_price_refresh_is_unavailable(
 ):
     import threading
 
-    cache = tmp_path / "prices.json"
+    cache = pricing.price_cache_path(tmp_path, "https://example.com")
     controls = tmp_path / "env.json"
     controls.write_text("{}")
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: controls)
@@ -2328,6 +2334,19 @@ def test_reviewer_is_allowed_while_price_refresh_is_unavailable(
             "urlopen",
             lambda *_args, **_kwargs: (_ for _ in ()).throw(TimeoutError("timed out")),
         )
+        assert (
+            v2.route_claude_subagent(
+                payload,
+                workspace="https://example.com",
+                token="token",
+                available_models=["review-model"],
+            )
+            is None
+        )
+        price = pricing.ModelPrice(
+            input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
+        )
+        pricing.write_price_cache(cache, {"root": price})
         assert v2.route_claude_subagent(
             payload,
             workspace="https://example.com",
