@@ -1229,7 +1229,7 @@ def test_core_missing_legacy_flag_defaults_to_writing_the_mod_route_marker(monke
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (
             routing.RoutingDecision(model="system.ai.claude-sonnet-5"),
             None,
