@@ -1126,13 +1126,18 @@ def test_core_mid_session_cache_respects_workspace_selector(monkeypatch, tmp_pat
     for key, value in launch.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
-    monkeypatch.delenv(orchestrator.SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, raising=False)
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     session_env.set_session_environment({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"})
     host = "https://shared.example.com"
     monkeypatch.setattr(workspace_state, "_active_host", host)
     monkeypatch.setattr(workspace_state, "_active_workspace_id", "111")
+    # The launch recorded its own workspace's cache path, as every real launch does; the
+    # mid-session selector change below must still price with the new workspace's rates.
+    monkeypatch.setenv(
+        orchestrator.SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
+        str(pricing.price_cache_path(tmp_path, host + "?w=111")),
+    )
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     monkeypatch.setattr(
@@ -1211,6 +1216,46 @@ def test_core_legacy_hook_routes_only_when_mod_did_not_attempt(monkeypatch, tmp_
     )
     assert unrelated["hookSpecificOutput"]["permissionDecision"] == "allow"
     assert len(calls) == 2
+
+
+def test_core_missing_legacy_flag_defaults_to_writing_the_mod_route_marker(monkeypatch, tmp_path):
+    from ucode.smart_routing import routing
+
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setattr(
+        v2,
+        "_request_claude_routing_decision",
+        lambda *_args, **_kwargs: (
+            routing.RoutingDecision(model="system.ai.claude-sonnet-5"),
+            None,
+        ),
+    )
+    kwargs = {
+        "workspace": "https://example.com",
+        "token": "token",
+        "available_models": ["system.ai.claude-sonnet-5"],
+    }
+    # A caller predating the _legacy_hook_registered contract (the mod on today's
+    # main) sends no flag, so a missing flag must still write the marker; otherwise
+    # a legacy PreToolUse hook routes the same spawn a second time.
+    missing = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "general-purpose", "prompt": "inspect"},
+    }
+    assert v2.route_claude_subagent(missing, **kwargs) is not None
+    assert orchestrator._mod_route_marker(missing).is_file()
+    # An explicit False, sent once the mod has read settings and verified no legacy
+    # hook is registered, is the only value that skips the marker.
+    verified = {**missing, "tool_use_id": "t2", "_legacy_hook_registered": False}
+    assert v2.route_claude_subagent(verified, **kwargs) is not None
+    assert not orchestrator._mod_route_marker(verified).is_file()
 
 
 def test_core_composed_request_never_enters_routing_logs(monkeypatch, tmp_path, core_owner_case):

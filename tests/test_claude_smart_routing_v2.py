@@ -4655,6 +4655,8 @@ def test_mod_routes_without_legacy_hook_leave_no_markers(
             "session_id": "s1",
             "tool_use_id": f"tool-{index}",
             "tool_name": "Agent",
+            # The mod read the session settings and verified no legacy hook is registered.
+            "_legacy_hook_registered": False,
             "tool_input": {"subagent_type": "worker", "prompt": "inspect"},
         }
         assert (
