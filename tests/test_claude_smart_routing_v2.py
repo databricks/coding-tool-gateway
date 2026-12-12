@@ -4630,12 +4630,20 @@ def test_unknown_auto_alias_is_not_used_as_a_serving_root(tmp_path, monkeypatch,
 def test_session_end_removes_private_task_and_completed_markers(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     payload = {"session_id": "s1", "tool_use_id": "t1", "hook_event_name": "SessionEnd"}
-    task = orchestrator._session_file(payload, "task")
-    task.write_text("private request")
+    paths = [
+        orchestrator._session_file(payload, kind)
+        for kind in ("task", "pick", "delegated", "root-model", "spawned-tool-uses")
+    ]
+    paths.append(paths[1].with_name(paths[1].name + ".lock"))
+    for path in paths:
+        path.write_text("private request")
+    other = orchestrator._session_file({"session_id": "other"}, "task")
+    other.write_text("other session")
     orchestrator.note_mod_route(payload)
     assert orchestrator.mod_route_recorded(payload)
     assert orchestrator.hook_output(payload, agent=AGENT_CLAUDE) is None
-    assert not task.exists()
+    assert not any(path.exists() for path in paths)
+    assert other.read_text() == "other session"
     assert not orchestrator.mod_route_recorded(payload)
 
 
@@ -4707,3 +4715,46 @@ def test_reviewer_allowed_when_switched_root_cannot_be_priced(monkeypatch, root_
     monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("new-root", prices))
     payload = {"session_id": "s1", "tool_input": {"subagent_type": "reviewer"}}
     assert orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE) is None
+
+
+@pytest.mark.parametrize("prompt", [None, "gAAAAA" + "fake_token"])
+def test_reviewer_without_plaintext_or_model_is_not_declined(monkeypatch, prompt):
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    rate = pricing.ModelPrice(
+        input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
+    )
+    monkeypatch.setattr(
+        orchestrator, "_orchestrator_context", lambda *_args: ("root", {"root": rate})
+    )
+    payload = {
+        "session_id": "s1",
+        "root_model": "root",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "reviewer", "prompt": prompt},
+    }
+    result = v2.route_claude_subagent(
+        payload, workspace="https://example.com", token="token", available_models=["root"]
+    )
+    assert result is None
+
+
+def test_spawn_history_keeps_only_recent_entries(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "worker"}}
+    for index in range(260):
+        orchestrator.note_spawn({**payload, "tool_use_id": f"t{index}"}, agent=AGENT_CLAUDE)
+    rows = orchestrator._session_file(payload, "spawned-tool-uses").read_text().splitlines()
+    assert rows == [f"t{index}" for index in range(4, 260)]
+
+
+def test_native_brief_delimiter_matches_python():
+    import re
+
+    source = (
+        Path(__file__).resolve().parents[1] / "src/ucode/agents/claude_mods/subagent-routing.ts"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"export const VERBATIM_BRIEF_NOTE = '([^']+)'", source)
+    assert match is not None
+    assert match.group(1) == orchestrator.VERBATIM_BRIEF_NOTE

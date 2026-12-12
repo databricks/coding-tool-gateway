@@ -1086,11 +1086,12 @@ def _route_claude_subagent(
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None:
         if claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
-            fallback = (
+            named_model = (
                 routing.explicit_spawn_model(brief_input.get("model"))
                 if isinstance(brief_input, dict)
                 else None
-            ) or orchestrator._session_root_model(payload, AGENT_CLAUDE)
+            )
+            fallback = named_model or orchestrator._session_root_model(payload, AGENT_CLAUDE)
             if (
                 routing_attempted
                 and "reviewer" in orchestrator.spawn_roles(payload)
@@ -1103,7 +1104,11 @@ def _route_claude_subagent(
                     else orchestrator.REVIEW_ROUTER_FAILURE_REASON
                 )
             else:
-                decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
+                decline = (
+                    orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
+                    if named_model or routing_attempted
+                    else None
+                )
                 if decline == orchestrator.SELECTIVE_DECLINE_REASON:
                     decline = orchestrator.REVIEW_NO_ROUTE_DECLINE_REASON
             if decline:

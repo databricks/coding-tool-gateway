@@ -35,10 +35,11 @@ export const claudeEffort = (value: unknown): string | undefined =>
 // A routed brief only prepends the user's task to the parent's own assignment, so one that
 // drops that assignment or outgrows the cap is not a brief and the spawn keeps its prompt.
 const MAX_BRIEF_CHARS = 200_000
+export const VERBATIM_BRIEF_NOTE = 'Parent note:'
 const routedBrief = (brief: unknown, original: unknown): string | undefined => {
   if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
       || typeof original !== 'string' || !original.trim()) return undefined
-  const suffix = `\n\nParent note: ${original.trim()}`
+  const suffix = `\n\n${VERBATIM_BRIEF_NOTE} ${original.trim()}`
   return brief.endsWith(suffix) && brief.slice(0, -suffix.length).trim() ? brief : undefined
 }
 const isObject = (value: unknown): value is Record<string, any> =>
@@ -536,11 +537,24 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
     for (const [index, call] of calls) {
       try { inputs.set(index, JSON.parse(call.json || '{}')) } catch { /* leave the call as the model wrote it */ }
     }
-    // A call that cannot be routed goes on as the model wrote it; it must not cost the reply.
+    const rewritten = new Map<number, string>()
+    // Routing and any needed permission checks run concurrently for a batch of calls.
     await Promise.all([...calls].map(async ([index, call]) => {
-      if (!inputs.has(index)) return
+      const input = inputs.get(index)
+      if (!input) return
       try {
-        await routeCall($, { ...inputs.get(index), tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
+        await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
+        const record = records.get(call.id)
+        if (!record) return
+        const brief = routedBrief(record.prompt, input.prompt)
+        const label = { ...input, description: heading(record) }
+        let changed = label
+        if (brief && typeof $.reviewableRewrite === 'function') {
+          const candidate = { ...label, prompt: brief }
+          try { if (await $.reviewableRewrite(call.tool, input, candidate)) changed = candidate } catch {}
+        }
+        discardBrief(record)
+        rewritten.set(index, JSON.stringify(changed))
       } catch {
         $.ui.log('Smart Router could not route this subagent; using its original settings.')
       }
@@ -551,17 +565,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       if (!call) { yield chunk; continue }
       if (written.has(chunk.index)) continue
       written.add(chunk.index)
-      const record = records.get(call.id)
-      const input = inputs.get(chunk.index)
-      if (!record || !input) { yield { ...chunk, json: call.json }; continue }
-      const brief = routedBrief(record.prompt, input.prompt)
-      const changed = { ...input, description: heading(record), ...(brief ? { prompt: brief } : {}) }
-      let approved = false
-      if (typeof $.reviewableRewrite === 'function') {
-        try { approved = await $.reviewableRewrite(call.tool, input, changed) } catch {}
-      }
-      discardBrief(record)
-      yield { ...chunk, json: approved ? JSON.stringify(changed) : call.json }
+      yield { ...chunk, json: rewritten.get(chunk.index) ?? call.json }
     }
     held.length = 0
     calls.clear()

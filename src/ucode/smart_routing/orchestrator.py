@@ -1019,6 +1019,7 @@ _TASK_NOTIFICATION = re.compile(
 )
 # Recognition only needs recent ids; the tail read bounds a long session's cost.
 _SPAWNED_TOOL_USES_TAIL_BYTES = 65536
+_SPAWNED_TOOL_USES_MAX_ENTRIES = 256
 
 
 def note_spawn(payload: object, *, agent: str) -> None:
@@ -1044,9 +1045,20 @@ def note_spawn(payload: object, *, agent: str) -> None:
     if not isinstance(tool_use_id, str) or not tool_use_id or path is None:
         return
     try:
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(tool_use_id + "\n")
-    except OSError as error:
+        with path.with_name(path.name + ".lock").open("a+") as lock:
+            acquire_exclusive_file_lock(lock)
+            try:
+                try:
+                    entries = path.read_text(encoding="utf-8").splitlines()
+                except FileNotFoundError:
+                    entries = []
+                entries.append(tool_use_id)
+                _write_private_text(
+                    path, "\n".join(entries[-_SPAWNED_TOOL_USES_MAX_ENTRIES:]) + "\n"
+                )
+            finally:
+                release_file_lock(lock)
+    except (OSError, RuntimeError, UnicodeError) as error:
         _log_state_failure("spawn tracking write", error)
         return
 
@@ -1724,8 +1736,13 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
     if event == "SessionEnd" and agent == AGENT_CLAUDE:
         task = _session_file(payload, "task")
         if task is not None:
-            _remove_state_file(task)
             suffix = task.name.removeprefix("orchestrator-task-")
+            for kind in ("task", "pick", "delegated", "root-model", "spawned-tool-uses"):
+                path = _session_file(payload, kind)
+                if path is not None:
+                    _remove_state_file(path)
+                    if kind in ("pick", "spawned-tool-uses"):
+                        _remove_state_file(path.with_name(path.name + ".lock"))
             for marker in task.parent.glob(f"orchestrator-mod-route-*-{suffix}"):
                 _remove_state_file(marker)
         return None
