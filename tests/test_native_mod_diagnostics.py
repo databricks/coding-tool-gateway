@@ -22,7 +22,11 @@ def test_native_mod_diagnostics_records_timeout_without_output(tmp_path):
         run_native_mod_command(
             args, command="test", test_name="sample.test.ts", timeout=2, diagnostics_dir=tmp_path
         )
-    assert marker.encode() in exc.value.stdout
+    # TimeoutExpired.output is bytes on POSIX but str on Windows, even with text=True.
+    stdout = exc.value.stdout
+    if isinstance(stdout, bytes):
+        stdout = stdout.decode()
+    assert stdout is not None and marker in stdout
     artifacts = list(tmp_path.glob("*.json"))
     assert len(artifacts) == 1
     contents = artifacts[0].read_text()
