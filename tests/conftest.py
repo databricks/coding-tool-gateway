@@ -191,7 +191,11 @@ def _isolate_product_selectors(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_route_validation(monkeypatch):
+def _isolate_route_validation(request, monkeypatch):
+    """Stub the validation transport; tests marked real_validation_transport opt out and hit
+    their own loopback server with the real transport."""
+    if request.node.get_closest_marker("real_validation_transport"):
+        return
     from ucode.smart_routing import route_validation
 
     monkeypatch.setattr(

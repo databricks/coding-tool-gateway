@@ -775,7 +775,7 @@ def test_explicit_off_wins_during_on_validation(configured, monkeypatch):
 
 
 def _real_transport_config(configured, monkeypatch, url):
-    """Point the hook at a loopback router and run the real HTTP transport against it."""
+    """Point the hook at a loopback router whose stall outlasts the real 10 s deadline."""
     for name in (
         "http_proxy",
         "https_proxy",
@@ -785,19 +785,18 @@ def _real_transport_config(configured, monkeypatch, url):
         "ALL_PROXY",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(route_validation, "_http_post_json", db._http_post_json)
-    # The shrunk deadline keeps the stall-based timeout fast instead of sleeping 10 s.
-    monkeypatch.setattr(route_validation, "VALIDATION_TIMEOUT_SECONDS", 0.2)
     # The enabled preference is saved per workspace, so move it to the loopback one.
     state.save_state({**state.load_state(), "workspace": url})
     return {**configured, "workspace": url}
 
 
+@pytest.mark.real_validation_transport
 def test_session_start_retries_a_transient_validation_timeout(
     configured, monkeypatch, stallable_router
 ):
     requests, url, stalls = stallable_router
-    stalls["validations"] = [0.03]
+    # 1.2 s per byte trickles past the real 10 s deadline without tripping the socket timeout.
+    stalls["validations"] = [1.2]
     config = _real_transport_config(configured, monkeypatch, url)
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
     start = cowork_routing.hook_output(session, config)
