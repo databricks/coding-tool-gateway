@@ -81,6 +81,28 @@ test('a model confirmation publishes its new model while native still reports th
   expect({ published, reads }).toEqual({ published: ['model-after'], reads: [] });
 });
 
+for (const spelling of ['`opus`', 'opus']) {
+  test(`a ${spelling} confirmation records the alias before the native model updates`, async () => {
+    const appendHooks: any[] = [];
+    const capture = ((event: string, filter: any, handler: any) => {
+      if (event === 'session.append' && filter?.door === 'command') appendHooks.push(handler);
+    }) as On;
+    register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.' });
+    const published: string[] = [];
+    const engine = {
+      session: { id: async () => 'alias-session', model: async () => 'old-model' },
+      env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+      clock: { after: () => ({ cancel() {} }) },
+      process: { run: async (argv: string[]) => { published.push(argv.at(-1)!); return { exitCode: 0 }; } },
+      ui: { log() {} },
+    };
+    const event = { message: { content: [{ type: 'text', text: `<local-command-stdout>Set model to ${spelling}</local-command-stdout>` }] } };
+    for (const hook of appendHooks) await hook(engine, event, async () => ({}));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(published).toEqual(['opus']);
+  });
+}
+
 for (const label of ['``Sonnet 5 (Comfort)``', '`Haiku`', 'Haiku']) {
   test(`a confirmation display label ${label} records the session model`, async () => {
   const appendHooks: any[] = [];

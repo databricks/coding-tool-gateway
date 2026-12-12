@@ -2473,10 +2473,12 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
       const modelText = Array.isArray(content) ? content.find(block =>
         block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX))?.text : undefined;
       const setModel = typeof modelText === 'string';
-      const confirmedModel = setModel ? /^<local-command-stdout>Set model to (`+)([^`\n]+)\1/.exec(modelText)?.[2] : undefined;
+      const selectedText = setModel ? modelText.slice(MODEL_SET_PREFIX.length) : '';
+      const confirmedModel = /^(`+)([^`\n]+)\1/.exec(selectedText)?.[2]
+        ?? /^[^<\n]+/.exec(selectedText)?.[0]?.trim();
       if (!e.agentId && setModel && options.orchestratorInstructions) {
         scheduleRootPublication($, auto, rootPublication,
-          confirmedModel && /^\S+$/.test(confirmedModel) && /[-.:/\[]/.test(confirmedModel) ? confirmedModel : undefined);
+          confirmedModel && /^[a-z0-9][a-z0-9._:/\[\]-]*$/.test(confirmedModel) ? confirmedModel : undefined);
       }
       const result = await next(e);
       if (!e.agentId && setModel && options.ENABLE_SMART_ROUTING_SAVINGS === '1') {
