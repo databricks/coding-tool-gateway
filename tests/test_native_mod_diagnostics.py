@@ -10,14 +10,11 @@ import pytest
 from tests.native_claude.command_diagnostics import run_native_mod_command
 
 
-# The timeout path always burns its full deadline, so only run it where the
-# diagnostics feature is enabled (the native-mod CI job) instead of every
-# default pytest run.
-@pytest.mark.skipif(
-    not os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS"),
-    reason="timeout-path test only runs where native mod diagnostics are enabled",
-)
 def test_native_mod_diagnostics_records_timeout_without_output(tmp_path):
+    # Warm the interpreter first so the child's start is quick and deterministic;
+    # the helper times the child's whole lifetime from communicate(), so a slow
+    # cold start would otherwise eat the short timeout before the marker prints.
+    subprocess.run([sys.executable, "-c", "pass"], check=True)
     marker = "private-command-output"
     args = [
         sys.executable,
@@ -25,12 +22,9 @@ def test_native_mod_diagnostics_records_timeout_without_output(tmp_path):
         "-c",
         f"import time; print({marker!r}, flush=True); time.sleep(15)",
     ]
-    # The helper times the child's whole lifetime from communicate(), so a readiness
-    # handshake is not expressible here; 5s keeps a cold-interpreter margin at a
-    # bounded per-run cost.
     with pytest.raises(subprocess.TimeoutExpired) as exc:
         run_native_mod_command(
-            args, command="test", test_name="sample.test.ts", timeout=5, diagnostics_dir=tmp_path
+            args, command="test", test_name="sample.test.ts", timeout=2, diagnostics_dir=tmp_path
         )
     # TimeoutExpired.output is bytes on POSIX but str on Windows, even with text=True.
     stdout = exc.value.stdout
