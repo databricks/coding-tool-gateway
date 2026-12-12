@@ -1,5 +1,5 @@
 import type { EngineInterface, On, PluginOptions, PromptOrigin } from 'claude-code';
-import { GRACE_MS, PLUGIN_NAME, SUPERVISION_STOPPED_MESSAGE, WaitState, registerBackgroundWait } from './background-wait.ts';
+import { GRACE_MS, PLUGIN_NAME, SUPERVISION_STOPPED_MESSAGE, WaitState, carriesInspectionText, registerBackgroundWait } from './background-wait.ts';
 import {
   endStatusBandTurn,
   holdStatusBand,
@@ -882,10 +882,10 @@ export function register(on: On, options: PluginOptions): void {
     await waitForRootPublication($, rootPublication.pending);
     // The remembered request follows the task file's rule: a submission becomes the
     // request, except a routed spawn's completion notice, which answers an earlier one.
-    // Meta and command expansions are not submissions the task file ever sees, and the
-    // watchdog's own inspection turn is not a user request: none of these may displace
-    // the remembered request the router's briefs are pinned to.
-    if (!e.isMeta && !e.command && e.text !== backgroundWait.inspectionText) {
+    // Meta and command expansions are not submissions the task file ever sees, and any
+    // prompt carrying the watchdog's inspection text is that inspection turn, not a
+    // user request: none of these may displace the remembered request briefs pin to.
+    if (!e.isMeta && !e.command && !carriesInspectionText(e.text, backgroundWait.inspectionText)) {
       rememberSessionUserPrompt(e.text);
     }
     await savingsPromptSubmit($, e, auto);
@@ -896,7 +896,7 @@ export function register(on: On, options: PluginOptions): void {
   on('turn.step', async function* ($, e, forward) {
     // A main turn beginning takes the queued submission, if any, as its request, so
     // prompts queued mid-turn never displace the request the running turn answers.
-    beginSessionUserTurn(e.turnId, e.agentId)
+    beginSessionUserTurn(e.turnId, e.agentId);
     if (auto && !e.agentId) routingSync.turnActive = true;
     if (auto && !e.agentId && !switchingAuto && !manualOffRequest) await syncAutoRouting($, options, auto, routingSync);
     let current: Environment | undefined;

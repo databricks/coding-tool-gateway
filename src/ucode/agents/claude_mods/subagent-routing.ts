@@ -51,7 +51,12 @@ export function rememberSessionUserPrompt(text: unknown): void {
   const clean = typeof text === 'string' ? text.trim() : ''
   if (!clean || TASK_NOTIFICATION_ENVELOPE.test(clean)) return
   if (mainTurnActive) queuedUserPrompt = clean
-  else sessionUserPrompt = clean
+  else {
+    // A submission with no running turn starts its own; a queued entry was never
+    // taken by a turn, so the fresh request replaces it rather than going stale.
+    sessionUserPrompt = clean
+    queuedUserPrompt = undefined
+  }
 }
 export function beginSessionUserTurn(turnId: string | undefined, agentId?: string): void {
   if (agentId) return

@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing';
 import { registerSubagentRouting, rememberSessionUserPrompt, routeAgentStream, servingRootModel } from '../hooks/subagent-routing.ts';
+import { carriesInspectionText } from '../hooks/background-wait.ts';
 import { canReviewRewrittenSpawn, hasReviewGate } from '../hooks/routing-state.ts';
 
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
@@ -397,6 +398,7 @@ test('a queued prompt does not displace the running turn request', {
   on('fs.write', () => ({ value: undefined }));
   on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
   on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
   on('turn.step', async function* (_$, e) {
     yield { kind: 'tool', index: 0, id: e.turnId === 'one' ? 'turn-one-spawn' : 'turn-two-spawn', name: 'Agent' };
     yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
@@ -409,9 +411,57 @@ test('a queued prompt does not displace the running turn request', {
   await $.prompt.submit({ text: 'fix the parser' });
   const reviewed = await registeredStreamInput($, 'one');
   expect(reviewed.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+  await $.turn.complete({ answer: '', isAborted: false });
   const next = await registeredStreamInput($, 'two');
   expect(next.prompt).toBe('write the docs\n\nParent note: inspect the parser');
 });
+test('an untaken queued prompt does not displace a later request', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  const briefs = [
+    'fix the parser\n\nParent note: inspect the parser',
+    'rename the module\n\nParent note: inspect the parser',
+  ];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: briefs.shift(),
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: e.turnId === 'one' ? 'stale-one-spawn' : 'stale-three-spawn', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    // A queued prompt that never gets its turn must not go stale over a later request.
+    if (e.turnId === 'one') await $.prompt.submit({ text: 'write the docs' });
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const first = await registeredStreamInput($, 'one');
+  expect(first.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+  await $.turn.complete({ answer: '', isAborted: false });
+  await $.prompt.submit({ text: 'rename the module' });
+  const next = await registeredStreamInput($, 'three');
+  expect(next.prompt).toBe('rename the module\n\nParent note: inspect the parser');
+});
+
+test('only a prompt carrying the inspection text is the inspection turn', () => {
+  const inspection = 'Background work has made no observed progress within its inactivity window: child-1. Inspect these existing agents once.';
+  expect(carriesInspectionText(inspection, inspection)).toBe(true);
+  // A wrapped or merged copy still carries the inspection, so it is not a user request.
+  expect(carriesInspectionText(`First: ${inspection} Then continue.`, inspection)).toBe(true);
+  expect(carriesInspectionText('fix the parser', inspection)).toBe(false);
+  expect(carriesInspectionText('fix the parser', undefined)).toBe(false);
+  expect(carriesInspectionText(undefined, inspection)).toBe(false);
+});
+
 
 test('skipped submissions leave the remembered request in place', {
   options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
