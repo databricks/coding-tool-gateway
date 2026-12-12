@@ -21,6 +21,14 @@ paths, MCP checkpoint handoff, cleanup after
 saved-state load failure and policy restoration only after confirmed shutdown. A real subprocess
 check verifies process identity with launch arguments. Native repeated-run validation is pending.
 
+macOS Cowork jobs can reuse the compressed vendor rootfs download from successful
+scheduled main Hosted runs. Each job still expands and validates the image, creates
+fresh session state, boots the VM and passes all readiness and functional checks.
+Scheduled GPT runs and explicit-ref runs stay cold; callers can also set `vm_cache: false`.
+The cache key changes with the pinned Desktop build or cache helper. Cache failures
+fall back to the normal download. `vm-cache.json` in the evidence artifact reports
+whether a restored entry was accepted or rejected; the Actions restore step reports misses.
+
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.
