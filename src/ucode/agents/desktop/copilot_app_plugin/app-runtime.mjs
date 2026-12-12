@@ -119,6 +119,7 @@ export function createProviderSync(
     providers,
     models,
     token,
+    wire = (value) => providers.map(({ bearerTokenProvider, ...provider }) => ({ ...provider, bearerToken: value })),
     invalidate = () => {},
     now = Date.now,
     schedule = setTimeout,
@@ -149,8 +150,8 @@ export function createProviderSync(
     } catch (error) {
       throw new TokenFailure(String(error?.message ?? error));
     }
-    const wire = providers.map(({ bearerTokenProvider, ...provider }) => ({ ...provider, bearerToken: value }));
-    await within(timeoutMs, Promise.resolve().then(() => session.rpc.provider.sync({ providers: wire, models })));
+    const wired = await wire(value);
+    await within(timeoutMs, Promise.resolve().then(() => session.rpc.provider.sync({ providers: wired, models })));
     publishedAt = now();
     lastWhy = runningWhy;
     published = value;

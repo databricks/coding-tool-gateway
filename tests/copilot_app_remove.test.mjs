@@ -256,6 +256,7 @@ async function runExtension(t, options, { joinFails = false, config = {}, appPid
     "app-system-proxy.mjs",
     "app-seat-relay.mjs",
     "app-seat-redirect.mjs",
+    "app-seat-github.mjs",
   ]) {
     copyFileSync(join(SOURCE, name), join(dir, name));
   }

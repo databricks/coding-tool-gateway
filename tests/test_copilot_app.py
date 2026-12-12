@@ -364,7 +364,17 @@ class TestPluginRows:
                 for row in provider.models
             ]
         assert set(copilot_app.OWNED_PROVIDER_IDS) >= {r.provider["id"] for r in rows}
-        assert len(copilot_app.OWNED_PROVIDER_IDS) == 3
+        assert len(copilot_app.OWNED_PROVIDER_IDS) == 6
+
+    def test_revert_owns_the_seat_rows_the_extension_writes(self):
+        # app-seat-github.mjs SEAT_PROVIDER_IDS; its node test pins the same ids.
+        seat_ids = {
+            "3c626340-c16a-56fb-b7d4-8b71b6e97884",
+            "b78d67b6-9aa1-574a-9aa1-2a81dd6653bb",
+            "e4e0262e-4ba9-5af8-817e-290eae2dded5",
+        }
+
+        assert seat_ids <= set(copilot_app.OWNED_PROVIDER_IDS)
 
     def test_the_plugin_rows_and_the_picker_rows_agree(self):
         desired = copilot_app.desired_providers(
