@@ -784,6 +784,13 @@ jobs:
           if [ -n "${UG_COWORK_PYTHON:-}" ]; then
             "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-pat.py revoke --state "$RUNNER_TEMP/cowork-pat-id"
           fi
+      - name: Inspect downloaded VM cache
+        run: python3 scripts/cowork-inference/macos/inspect-vm-cache.py
+      - name: Save experimental VM cache files
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cowork-vm-cache-probe
+          key: cowork-vm-cache-probe-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}
       - name: Upload Cowork inference evidence
         timeout-minutes: 3
         if: always()

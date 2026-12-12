@@ -1,0 +1,32 @@
+name: Cowork VM cache experiment
+
+on:
+  push:
+    branches: [masonc08/experiment/cowork-vm-cache-20261212]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cowork-vm-cache-experiment-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  security-gate:
+    permissions:
+      actions: read
+    uses: ./.github/workflows/security-gate.yml
+
+  inspect:
+    if: github.repository == 'databricks/unity-gateway' && github.ref == 'refs/heads/masonc08/experiment/cowork-vm-cache-20261212'
+    needs: security-gate
+    uses: ./.github/workflows/cowork.yml
+    with:
+      windows_sources: '[]'
+      staging_checks: '[]'
+      macos_sources: >-
+        [{"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60}]
+    secrets:
+      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
