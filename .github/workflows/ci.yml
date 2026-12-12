@@ -479,6 +479,10 @@ jobs:
       - *budget-setup-done
       - *quarantine-download
       - name: Validate and test the mod entry point
+        env:
+          # runner context is unavailable in job-level env, so set the
+          # diagnostics directory on the step that reads it.
+          UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
           cowork_tests=()
@@ -486,6 +490,16 @@ jobs:
             cowork_tests+=(tests/native_claude/test_cowork_display.py)
           fi
           uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml"
+      - name: Retain native mod timeout diagnostics
+        # Reruns can turn a timed-out test green, and a job cancelled at its
+        # timeout-minutes may already hold timeout JSON; upload whenever
+        # diagnostics exist, even after cancellation.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: native-mod-timeouts-${{ matrix.claude-version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-mod-diagnostics/
+          if-no-files-found: ignore
       - *budget-check
 
   vscode-extension:
