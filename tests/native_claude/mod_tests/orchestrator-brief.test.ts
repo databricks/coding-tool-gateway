@@ -511,3 +511,43 @@ test('resuming a child does not wait for a pending root publication', async () =
   expect(forwarded).toBe(true);
   await call;
 });
+
+test('the same call routes once while root publication is pending', async () => {
+  let hook: any;
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => { release = resolve; });
+  let requests = 0;
+  registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+    { routeCommand: ['/bin/ug'] } as any, undefined, () => barrier);
+  const engine = {
+    session: { id: async () => 's1', model: async () => 'root' }, env: { get: async () => undefined },
+    process: { run: async () => { requests += 1; return { exitCode: 0, stderr: '', stdout: JSON.stringify({ model: 'sonnet', rationale: '' }) }; } },
+    clock: { now: () => 0, every: () => ({ cancel() {} }) }, ui: { invalidate() {}, log() {} },
+  };
+  const input = { tool: 'Agent', tool_use_id: 'same', prompt: 'inspect', subagent_type: 'worker' };
+  const calls = [hook(engine, input, async () => ({ result: 'ok' })), hook(engine, input, async () => ({ result: 'ok' }))];
+  release();
+  await Promise.all(calls);
+  expect(requests).toBe(1);
+});
+
+test('an Auto call skipped while routing is off can route after enable', async () => {
+  let hook: any;
+  let requests = 0;
+  let enabled = '0';
+  const auto = { models: [{ autoModel: 'ug-auto-test', model: 'root', label: 'Root' }], model: 'ug-auto-test', mainModel: 'root', storeKey: 'model', description: 'Auto' };
+  registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+    { routeCommand: ['/bin/ug'] } as any, auto);
+  const engine = {
+    session: { id: async () => 's1', model: async () => 'ug-auto-test' },
+    env: { get: async (name: string) => name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? enabled : undefined },
+    process: { run: async () => { requests += 1; return { exitCode: 0, stderr: '', stdout: JSON.stringify({ model: 'sonnet', rationale: '' }) }; } },
+    clock: { now: () => 0, every: () => ({ cancel() {} }) }, ui: { invalidate() {}, log() {} },
+  };
+  const input = { tool: 'Agent', tool_use_id: 'same', prompt: 'inspect', subagent_type: 'worker' };
+  await hook(engine, input, async () => ({ result: 'ok' }));
+  expect(requests).toBe(0);
+  enabled = '1';
+  await hook(engine, input, async () => ({ result: 'ok' }));
+  expect(requests).toBe(1);
+});

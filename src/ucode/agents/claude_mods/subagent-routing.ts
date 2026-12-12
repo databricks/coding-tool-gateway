@@ -424,14 +424,23 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
   await routing.waitForRoot?.()
+  if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
+  const { tool, tool_use_id, agentId, ...input } = e
+  if (tool_use_id) attempted.add(tool_use_id)
   let selected = ''
   try { selected = await $.session.model() } catch {}
   const rootModel = servingRootModel(selected, routing.auto)
-  if (autoModels && (
-    !autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()
-  )) return
-  const { tool, tool_use_id, agentId, ...input } = e
-  if (tool_use_id) attempted.add(tool_use_id)
+  if (autoModels) {
+    try {
+      if (!autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()) {
+        if (tool_use_id) attempted.delete(tool_use_id)
+        return
+      }
+    } catch (error) {
+      if (tool_use_id) attempted.delete(tool_use_id)
+      throw error
+    }
+  }
   let route
   let sessionId: string | undefined
   let refusal: string | undefined
