@@ -763,7 +763,7 @@ def _http_send_json(
     token: str,
     payload: dict | None,
     *,
-    timeout: int = 10,
+    timeout: float = 10,
     allow_empty_body: bool = False,
     headers: dict[str, str] | None = None,
 ) -> tuple[dict | list | None, str | None]:
@@ -847,7 +847,7 @@ def _http_post_json(
     token: str,
     payload: dict,
     *,
-    timeout: int = 10,
+    timeout: float = 10,
     headers: dict[str, str] | None = None,
 ) -> tuple[dict | list | None, str | None]:
     """POST a JSON body to an endpoint. Returns (payload, None) on success,
