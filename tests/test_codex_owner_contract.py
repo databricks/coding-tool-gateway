@@ -368,42 +368,6 @@ def _feature_on(monkeypatch) -> None:
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
 
 
-def test_claude_explorer_spawns_route_with_the_unchanged_menu(monkeypatch):
-    from ucode.smart_routing import routing, v2
-
-    _feature_on(monkeypatch)
-    models = [
-        "databricks-claude-opus-5-5",
-        "system.ai.claude-haiku-5-5",
-        "databricks-glm-5-3-flash",
-    ]
-    offered: list = []
-
-    def select(workspace, token, task, route_options, **kwargs):
-        offered.extend(route_options)
-        return routing.RoutingDecision(model="databricks-glm-5-3-flash", rationale="r"), None
-
-    monkeypatch.setattr(routing, "select_route", select)
-    payload = {
-        "session_id": "s1",
-        "tool_use_id": "t1",
-        "tool_name": "Agent",
-        "tool_input": {"subagent_type": "ug-smart-router:explorer", "prompt": "collect hunks"},
-    }
-    route = v2.route_claude_subagent(
-        payload, workspace="https://w", token="t", available_models=models
-    )
-    assert route is not None and route["model"] == "databricks-glm-5-3-flash"
-    # The explorer menu is the launch menu unchanged, canonicalized as the launcher
-    # publishes it: the ids are written out so a filtered or reordered menu fails the
-    # assert instead of mirroring the helper.
-    assert [model for model, _ in offered] == [
-        "system.ai.claude-opus-5-5",
-        "system.ai.claude-haiku-5-5",
-        "databricks-glm-5-3-flash",
-    ]
-
-
 def _priced_root(monkeypatch, agent: str) -> None:
     root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
     monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, root)

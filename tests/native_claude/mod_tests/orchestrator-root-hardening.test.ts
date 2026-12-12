@@ -9,12 +9,6 @@ const OPTIONS = { orchestratorInstructions: 'Delegate under the orchestrator.', 
 const settle = async () => {
   for (let i = 0; i < 40; i++) await new Promise((resolve) => setTimeout(resolve, 5));
 };
-// Wait for `count` detached records to land, bounded, so a negative assert cannot pass
-// only because the record is still in flight.
-const recorded = async (runs: unknown[], count = 1) => {
-  for (let i = 0; i < 100 && runs.length < count; i++) await new Promise((resolve) => setTimeout(resolve, 5));
-};
-
 async function confirmModel($: any, model: string): Promise<void> {
   try {
     await $.session.append({
@@ -76,6 +70,8 @@ test('a non-model command append records nothing', async () => {
   }) as any;
   register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.' });
   const runs: { argv: readonly string[]; stdin: unknown }[] = [];
+  let firstRecorded!: () => void;
+  const recorded = new Promise<void>((resolve) => { firstRecorded = resolve; });
   const engine = {
     session: { id: async () => 'session-1', model: async () => 'switched-model' },
     env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python'
@@ -83,6 +79,7 @@ test('a non-model command append records nothing', async () => {
     clock: { now: () => 0, every: () => ({ cancel() {} }), after: () => ({ cancel() {} }) },
     process: { run: async (argv: readonly string[], init: { stdin: unknown }) => {
       runs.push({ argv, stdin: init.stdin });
+      firstRecorded();
       return { exitCode: 0 };
     } },
     ui: { log: () => {} },
@@ -91,9 +88,11 @@ test('a non-model command append records nothing', async () => {
   const plainEvent = { message: { content: [{ type: 'text', text: '<local-command-stdout>Command queued</local-command-stdout>' }] } };
   const next = async () => ({});
   await Promise.all(hooks.map(hook => hook(engine, modelEvent, next)));
-  await new Promise(resolve => setTimeout(resolve, 0));
+  // The control record is waited out deterministically before the plain append runs.
+  await recorded;
   await Promise.all(hooks.map(hook => hook(engine, plainEvent, next)));
-  await new Promise(resolve => setTimeout(resolve, 0));
+  // A spurious second record lands within this bounded window or not at all.
+  for (let i = 0; i < 40; i++) await new Promise((resolve) => setTimeout(resolve, 5));
   expect(runs).toEqual([recordedRoot('switched-model')]);
 });
 
