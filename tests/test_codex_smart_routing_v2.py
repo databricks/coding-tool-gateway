@@ -999,7 +999,7 @@ class TestLaunchCodex:
             sentinel.write_text("do not delete")
             root.symlink_to(victim, target_is_directory=True)
         else:
-            root.mkdir()
+            root.mkdir(mode=0o700)
             if unsafe == "group-writable":
                 root.chmod(0o777)
             sentinel = root / "keep"
