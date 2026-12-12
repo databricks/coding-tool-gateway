@@ -1113,10 +1113,15 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
     if synthetic_prompt(payload):
         # A completion notice continues the turn; the remembered task stands.
         return True
-    for kind in ("delegated", "pick"):
-        previous = _session_file(payload, kind)
-        if previous is not None:
-            _remove_state_file(previous)
+    if not _prompt_route_claimed(payload):
+        # No route hook has published this prompt's decision yet, so any pick and
+        # delegated marker still standing belong to the previous turn and go; once a
+        # route hook has run for this prompt, its state is the current turn's fresh
+        # publication and a later standing hook must leave it in place.
+        for kind in ("delegated", "pick"):
+            previous = _session_file(payload, kind)
+            if previous is not None:
+                _remove_state_file(previous)
     try:
         _write_private_text(path, prompt)
     except OSError as error:
@@ -1866,6 +1871,18 @@ def _prompt_claim_digest(payload: dict) -> str | None:
     if turn is None:
         return None
     return hashlib.sha256(f"{session}\0{turn}\0{prompt}".encode()).hexdigest()[:32]
+
+
+def _prompt_route_claimed(payload: dict) -> bool:
+    """Whether a route hook already claimed this prompt event's routing call.
+
+    The standing prompt hook consults this before clearing earlier delegate state:
+    once a route hook has run for this prompt, its pick and delegated marker are the
+    current turn's fresh publication, not the previous turn's leftovers.
+    """
+    digest = _prompt_claim_digest(payload)
+    claim = _session_file(payload, f"prompt-routed-{digest[:16]}") if digest else None
+    return claim is not None and claim.is_file()
 
 
 def prompt_route_claim(payload: dict, *, agent: str) -> bool:
