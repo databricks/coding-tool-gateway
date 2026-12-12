@@ -349,7 +349,6 @@ def _check_route_options_with_retry(
     operation, which the CLI path also reports as `route_validation`.
     """
     first: dict[str, Any] = {}
-    second: dict[str, Any] = {}
     with metrics.http_attempt(1):
         payload, diagnostics, reason = _check_route_options_once(
             workspace, token, body, provider, retried=True, outcome=first
@@ -360,20 +359,18 @@ def _check_route_options_with_retry(
         )
         with metrics.http_attempt(2):
             payload, diagnostics, reason = _check_route_options_once(
-                workspace, token, body, provider, retried=True, outcome=second
+                workspace, token, body, provider, retried=True
             )
     if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
-        # A late real verdict from either attempt (freshest first) beats a double timeout; a
+        # Attempt 1 had the whole retry window to answer, so its late real verdict beats a
+        # double timeout; attempt 2's join just expired, so it has nothing late to offer. A
         # definitive HTTP answer is adopted as the verdict, an inconclusive failure is skipped.
-        for late in (second.get("response"), first.get("response")):
-            if not isinstance(late, tuple):
-                continue
+        late = first.get("response")
+        if isinstance(late, tuple):
             if _failure_reason(late[0], late[1]) is None:
                 payload, diagnostics, reason = late[0], None, None
-                break
-            if isinstance(late[1], str) and HTTP_STATUS_PATTERN.match(late[1]):
+            elif isinstance(late[1], str) and HTTP_STATUS_PATTERN.match(late[1]):
                 payload, diagnostics, reason = late[0], None, late[1]
-                break
     if reason and reason not in (ROUTE_VALIDATION_TIMED_OUT, CHECK_FAILED_REASON):
         metrics.failure("routes_validate", reason, continued_with_fallback=True)
     # The probes are measurement-isolated, so the final attempt's status labels this

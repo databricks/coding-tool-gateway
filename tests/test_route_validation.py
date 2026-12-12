@@ -412,12 +412,13 @@ def test_retried_check_reports_a_definitive_failure_once(
     ] == [("routes_validate", "http_503")]
 
 
-def test_retried_check_prefers_a_definitive_retry_failure_over_a_late_verdict(
+def test_retried_check_prefers_an_in_time_retry_failure_over_a_late_first_verdict(
     monkeypatch, stallable_router, metrics_recorder
 ):
     requests, url, stalls = stallable_router
-    # Attempt 1's late 200 arrives inside the retry budget, but attempt 2's definitive 503
-    # answer (gated on attempt 1 completing, so the order is runner-independent) wins.
+    # Attempt 1's late 200 arrives inside the retry budget, but attempt 2 answers a definitive
+    # 503 inside its own deadline (gated on attempt 1 completing, so the order is
+    # runner-independent), so its in-time answer wins and no late verdict is consulted.
     stalls["validations"] = [RELEASE_VALIDATION, AFTER_FIRST_VALIDATION]
     stalls["validate_status"] = [200, 503]
     release_first_response_when_retry_starts(requests, stalls)
