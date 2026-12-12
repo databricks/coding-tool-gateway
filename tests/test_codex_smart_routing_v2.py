@@ -1121,6 +1121,7 @@ class TestLaunchCodex:
         ("step", "error_type", "error_code"),
         [
             ("prune", PermissionError, "permission_denied"),
+            ("mark", RuntimeError, "operation_failed"),
             ("marker", PermissionError, "permission_denied"),
         ],
     )
@@ -1132,6 +1133,8 @@ class TestLaunchCodex:
 
         if step == "prune":
             monkeypatch.setattr(v2, "prune_stale_codex_app_server_sessions", fail)
+        elif step == "mark":
+            monkeypatch.setattr(v2, "mark_codex_app_server_session", fail)
         else:
             monkeypatch.setattr(session_env, "_write_pid_marker", fail)
         uid = tmp_path.stat().st_uid
@@ -1147,7 +1150,9 @@ class TestLaunchCodex:
             launch_source=None,
         )
 
-        assert result["launch_owners"] == ([str(os.getpid())] if step == "prune" else [None])
+        # The marker exists from creation, so only a failed marker write falls back
+        # to the default session directory; a failed prune or late mark keeps it.
+        assert result["launch_owners"] == ([str(os.getpid())] if step != "marker" else [None])
         assert any("cleanup" in warning.lower() for warning in result["warnings"])
         assert any(
             labels["error_code"] == error_code and labels["continued_with_fallback"] is True

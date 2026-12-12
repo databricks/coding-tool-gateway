@@ -114,6 +114,7 @@ from ucode.smart_routing.session_env import (
     SessionFileWrites,
     codex_app_server_session_directory,
     effective_environment,
+    mark_codex_app_server_session,
     prune_stale_codex_app_server_sessions,
     session_env_path,
     start_session,
@@ -1956,6 +1957,11 @@ def launch_codex(
                 except (OSError, RuntimeError) as exc:
                     metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
                     print_warning("App-server session cleanup could not remove stale sessions.")
+                try:
+                    mark_codex_app_server_session(session_env_path)
+                except (OSError, RuntimeError) as exc:
+                    metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+                    print_warning("Could not record app-server cleanup ownership for this launch.")
             exec_or_spawn([binary, *config_args, *tool_args])
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()

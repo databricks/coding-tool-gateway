@@ -107,6 +107,15 @@ def _write_pid_marker(directory: Path) -> None:
     atomic_write_json(directory / _CODEX_APP_SERVER_PID_FILE, os.getpid())
 
 
+def mark_codex_app_server_session(controls: Path) -> None:
+    """Record the PID that survives the app-server exec.
+
+    Writing the marker is idempotent: the directory is already marked at
+    creation, and this re-record keeps any later ownership claim harmless.
+    """
+    _write_pid_marker(controls.parent)
+
+
 def codex_app_server_session_directory() -> Path | None:
     """Create one private app-server launch directory when POSIX ownership is available."""
     root = _codex_app_server_root(create=True)
