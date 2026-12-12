@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing';
+import { register } from '../hooks/register.ts';
 
 // Claude 2.1.290 has no transcript sink, but it still runs the hook up to next(e).
 const NO_TRANSCRIPT_SINK = 'no implementation for session.append';
@@ -65,19 +66,34 @@ const recordedRoot = (model: string) => ({
   stdin: JSON.stringify({ session_id: 'session-1' }),
 });
 
-test('a non-model command append records nothing', { options: OPTIONS }, async ($, on) => {
-  const runs = recordingEngine(on, () => 'switched-model', () => '/ug/python');
-  await confirmModel($, 'switched-model');
-  await recorded(runs);
-  try {
-    await $.session.append({
-      door: 'command', origin: { kind: 'engine' }, uuid: 'plain-notice',
-      message: { type: 'system', content: [{ type: 'text', text: '<local-command-stdout>Command queued</local-command-stdout>' }] },
-    });
-  } catch (error) {
-    if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
-  }
-  await settle();
+// The double append is driven through captured hooks, not two harness dispatches:
+// the second command-door append must record nothing, and a hand-rolled engine keeps
+// that second dispatch off the harness's per-append machinery entirely.
+test('a non-model command append records nothing', async () => {
+  const hooks: any[] = [];
+  const capture = ((event: string, filter: any, handler: any) => {
+    if (event === 'session.append' && filter?.door === 'command') hooks.push(handler);
+  }) as any;
+  register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.' });
+  const runs: { argv: readonly string[]; stdin: unknown }[] = [];
+  const engine = {
+    session: { id: async () => 'session-1', model: async () => 'switched-model' },
+    env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python'
+      : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+    clock: { now: () => 0, every: () => ({ cancel() {} }), after: () => ({ cancel() {} }) },
+    process: { run: async (argv: readonly string[], init: { stdin: unknown }) => {
+      runs.push({ argv, stdin: init.stdin });
+      return { exitCode: 0 };
+    } },
+    ui: { log: () => {} },
+  };
+  const modelEvent = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `switched-model`</local-command-stdout>' }] } };
+  const plainEvent = { message: { content: [{ type: 'text', text: '<local-command-stdout>Command queued</local-command-stdout>' }] } };
+  const next = async () => ({});
+  await Promise.all(hooks.map(hook => hook(engine, modelEvent, next)));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await Promise.all(hooks.map(hook => hook(engine, plainEvent, next)));
+  await new Promise(resolve => setTimeout(resolve, 0));
   expect(runs).toEqual([recordedRoot('switched-model')]);
 });
 

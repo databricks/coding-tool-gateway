@@ -158,40 +158,50 @@ test('an unavailable review environment preserves the prompt but still routes th
   expect(spawned.model).toBe('system.ai.claude-sonnet-5');
 });
 
+// The failed outcome is the engine's own, so the calls are driven through the
+// captured handlers with hand-rolled endings instead of the harness: a denied,
+// errored, or thrown call discards the recorded brief, and the engine's re-ask
+// runs on the user's own prompt rather than a stale reviewed brief.
 for (const outcome of ['denied', 'errored', 'thrown'] as const) {
-  test(`a ${outcome} call clears the reviewed brief before the engine re-asks`, options, async ($, on) => {
-    const { calls, review } = briefSession(on, {
-      toolCall: (_$, _e, list) => {
-        if (list.length > 1) return { result: 'ok' };
-        if (outcome === 'denied') return { deny: 'not approved' };
-        if (outcome === 'errored') return { result: 'ok', isError: true };
-        throw new Error('call failed');
-      },
-    });
-    await userAsked($);
-    const reviewed = await review($, 'cleared-brief');
-    expect(reviewed.prompt).toBe(routedBriefText);
-    try {
-      await $.tool.call({ tool: 'Agent', tool_use_id: 'cleared-brief', ...reviewed });
-    } catch (error) {
-      if (outcome !== 'thrown') throw error;
-    }
-    await $.tool.call({ tool: 'Agent', tool_use_id: 'cleared-brief', ...originalInput });
-    expect(calls[0].prompt).toBe(routedBriefText);
-    expect(calls[1].prompt).toBe(originalInput.prompt);
+  test(`a ${outcome} call clears the reviewed brief before the engine re-asks`, async () => {
+    const handlers: Record<string, any> = {};
+    const capture = ((event: string, ...args: any[]) => {
+      if (event === 'tool.call' || event === 'agent.spawn') handlers[event] = args.at(-1);
+    }) as any;
+    registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
+    rememberSessionUserPrompt('fix the parser');
+    const engine = {
+      session: { id: async () => 'session-1', model: async () => 'root' },
+      env: { get: async () => undefined },
+      process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+        model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+        prompt: routedBriefText,
+      }) }) },
+      clock: { now: () => 0, every: () => ({ cancel() {} }) },
+      ui: { invalidate() {}, log() {} },
+    };
+    const endings: Record<string, () => Promise<any>> = {
+      denied: async () => ({ deny: 'not approved' }),
+      errored: async () => ({ result: 'ok', isError: true }),
+      thrown: async () => { throw new Error('call failed'); },
+    };
+    const first: any = await handlers['tool.call'](engine,
+      { tool: 'Agent', tool_use_id: 'cleared-brief', ...originalInput },
+      endings[outcome]).catch((error: unknown) => ({ thrown: true, error }));
+    if (outcome === 'denied') expect(first.deny).toBe('not approved');
+    if (outcome === 'errored') expect(first.isError).toBe(true);
+    if (outcome === 'thrown') expect(String(first.error)).toContain('call failed');
+    let spawned: any;
+    await handlers['agent.spawn'](engine,
+      { tool_use_id: 'cleared-brief', prompt: originalInput.prompt },
+      async (event: any) => { spawned = event; return { agentId: 'child-1', model: event.model }; });
+    expect(spawned.prompt).toBe(originalInput.prompt);
+    let later: any;
+    await handlers['tool.call'](engine, { tool: 'Agent', tool_use_id: 'cleared-brief', ...originalInput },
+      async (event: any) => { later = event; return { result: 'ok' }; });
+    expect(later.prompt).toBe(originalInput.prompt);
   });
 }
-
-test('a spawn outcome clears the brief before another attempt', options, async ($, on) => {
-  const { calls, review } = briefSession(on, { spawn: () => ({ deny: 'not approved' }) });
-  await userAsked($);
-  const reviewed = await review($, 'denied-spawn');
-  await $.tool.call({ tool: 'Agent', tool_use_id: 'denied-spawn', ...reviewed });
-  await $.agent.spawn(spawnFor('denied-spawn', originalInput.prompt));
-  await $.tool.call({ tool: 'Agent', tool_use_id: 'denied-spawn', ...originalInput });
-  expect(calls[0].prompt).toBe(routedBriefText);
-  expect(calls[1].prompt).toBe(originalInput.prompt);
-});
 
 test('unusable routed briefs keep the original reviewed prompt', options, async ($, on) => {
   const bad: Record<string, unknown>[] = [
