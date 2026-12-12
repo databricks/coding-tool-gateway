@@ -261,27 +261,28 @@ def record_caller_plugin_roots(controls: Path, native_args: list[str]) -> None:
 
 
 def sync_hooks(doc: dict, *, agent: str) -> None:
+    argv = [sys.executable, "-m", HOOK_MODULE, "--agent", agent]
+    hook = {
+        "type": "command",
+        "command": shlex.join(argv),
+        "timeout": 5,
+    }
+    if agent == AGENT_CODEX:
+        hook["command_windows"] = subprocess.list2cmdline(argv)
     groups = {}
+    if agent == AGENT_CLAUDE:
+        # SessionEnd also removes the mod-route dedupe markers routing writes with the
+        # orchestrator feature off, so its cleanup registers for every routed session;
+        # the context-delivery events stay gated on the feature.
+        groups["SessionEnd"] = [{"hooks": [hook]}]
     if feature_enabled(agent=agent):
-        argv = [sys.executable, "-m", HOOK_MODULE, "--agent", agent]
-        hook = {
-            "type": "command",
-            "command": shlex.join(argv),
-            "timeout": 5,
-        }
-        if agent == AGENT_CODEX:
-            hook["command_windows"] = subprocess.list2cmdline(argv)
-        groups = {
-            "UserPromptSubmit": [{"hooks": [hook]}],
-            "SessionStart": [
-                {
-                    "matcher": "compact|resume" if agent == AGENT_CLAUDE else "compact",
-                    "hooks": [hook],
-                }
-            ],
-        }
-        if agent == AGENT_CLAUDE:
-            groups["SessionEnd"] = [{"hooks": [hook]}]
+        groups["UserPromptSubmit"] = [{"hooks": [hook]}]
+        groups["SessionStart"] = [
+            {
+                "matcher": "compact|resume" if agent == AGENT_CLAUDE else "compact",
+                "hooks": [hook],
+            }
+        ]
     sync_managed_hooks(doc, HOOK_MODULE, groups)
 
 

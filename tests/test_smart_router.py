@@ -147,6 +147,21 @@ def test_record_root_model_cli_writes_the_readers_record(tmp_path, monkeypatch, 
         assert orchestrator._session_root_model(payload, agent) == "system.ai.claude-opus-4-8"
 
 
+def test_session_end_cleanup_registers_without_the_orchestrator_feature(monkeypatch):
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    settings = {}
+    orchestrator.sync_hooks(settings, agent=AGENT_CLAUDE)
+    # Routing writes mod-route markers with the orchestrator feature off, so the cleanup
+    # that removes them must register for every routed session.
+    assert "SessionEnd" in settings["hooks"]
+    assert "UserPromptSubmit" not in settings["hooks"]
+    assert "SessionStart" not in settings["hooks"]
+    codex = {}
+    orchestrator.sync_hooks(codex, agent=AGENT_CODEX)
+    assert "SessionEnd" not in codex.get("hooks", {})
+
+
 def test_record_session_root_model_clears_when_the_orchestrator_is_off(tmp_path, monkeypatch):
     monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(tmp_path / "env.json"))
     payload = {"session_id": "s1"}

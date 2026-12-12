@@ -1085,23 +1085,16 @@ def _route_claude_subagent(
                 else None
             )
             fallback = named_model or orchestrator._session_root_model(payload, AGENT_CLAUDE)
-            if (
-                routing_attempted
-                and "reviewer" in orchestrator.spawn_roles(payload)
-                and not orchestrator.installed_skill_active(payload)
-                and orchestrator._delegating_turn(payload, AGENT_CLAUDE)
+            # selective_decline itself checks the reviewer role, an installed skill and a
+            # delegating turn, so its verdict on the fallback prices decides both branches.
+            fallback_decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
+            if routing_attempted and fallback_decline:
                 # The router is down, so the pick falls back to the session's root; deny only
                 # when the price gates would decline that fallback anyway. Unknown prices keep
                 # the spawn, exactly as selective_decline treats them.
-                and orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
-            ):
                 decline = orchestrator.REVIEW_ROUTER_FAILURE_REASON
             else:
-                decline = (
-                    orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
-                    if named_model or routing_attempted
-                    else None
-                )
+                decline = fallback_decline if (named_model or routing_attempted) else None
                 if decline == orchestrator.SELECTIVE_DECLINE_REASON:
                     decline = orchestrator.REVIEW_NO_ROUTE_DECLINE_REASON
             if decline:
