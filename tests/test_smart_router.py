@@ -2307,7 +2307,7 @@ def test_reviewer_is_allowed_while_price_refresh_is_unavailable(
     )
     started, release, completed = threading.Event(), threading.Event(), threading.Event()
 
-    def fetch(*_args):
+    def fetch(*_args, **_kwargs):
         started.set()
         if refresh_state == "pending":
             assert release.wait(5)
