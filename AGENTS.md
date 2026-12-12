@@ -607,3 +607,14 @@ Fields live in the VS Code user `settings.json`. `ug`'s extension writes them wh
 | `chat.defaultModel` | Ignore | Create/replace unless the developer set their own | The config's `default_model` for Copilot, when VS Code's models include it: the model new chat conversations start on |
 
 </details>
+
+<details>
+<summary>GitHub Copilot app</summary>
+
+Fields live in GitHub Copilot's device managed settings (`/etc/github-copilot/managed-settings.json` on Linux, `/Library/Application Support/GitHubCopilot/managed-settings.json` on macOS, `%ProgramFiles%\GitHubCopilot\managed-settings.json` on Windows), which every Copilot client on the machine reads, for every user. Only bare `ug configure` writes them (a terminal and `sudo`; on Windows, elevated). `--global`, `--user` and `UG_SKIP_OS_SETTINGS` skip them.
+
+| Field | Without managed config | With managed config | Notes |
+|-------|------------------------|---------------------|-------|
+| `copilotInferenceUrl` | Create/replace | Create/replace | Only for a seat-relay Model Provider Service on Copilot runtime 1.0.119 or later: `http://127.0.0.1:<port>/<path secret>`, ug's relay login service, written only once the relay answers. A value ug didn't write, or an administrator's `copilotInferenceAuthProvider`, is left alone. Revert removes it, then stops the relay |
+
+</details>
