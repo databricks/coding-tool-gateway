@@ -29,6 +29,11 @@ on:
         type: string
         default: ''
         required: false
+      vm_cache:
+        description: Reuse the compressed macOS VM download; false exercises cold provisioning
+        type: boolean
+        default: true
+        required: false
       strict:
         description: Run unsoftened, and only the quarantined checks plus the journeys they depend on
         type: boolean
@@ -607,6 +612,20 @@ jobs:
         with:
           path: ${{ runner.temp }}/macos-desktop-runtime
           key: cowork-runtime-v3-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - name: Restore Cowork VM download
+        if: ${{ inputs.vm_cache && inputs.ref == '' && !(github.event_name == 'schedule' && matrix.source.id == 'databricks-gpt') }}
+        id: cowork-vm-cache
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cowork-vm-download-cache
+          key: cowork-vm-rootfs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}-${{ hashFiles('scripts/cowork-inference/macos/vm-cache.py') }}
+      - name: Validate and install Cowork VM download
+        if: ${{ steps.cowork-vm-cache.outputs.cache-hit == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python scripts/cowork-inference/macos/vm-cache.py restore
       - name: Install UG checkout
         env:
           COWORK_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-cache.outputs.cache-hit }}
@@ -784,6 +803,20 @@ jobs:
           if [ -n "${UG_COWORK_PYTHON:-}" ]; then
             "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-pat.py revoke --state "$RUNNER_TEMP/cowork-pat-id"
           fi
+      - name: Stage Cowork VM download
+        if: ${{ success() && inputs.vm_cache && inputs.ref == '' && !inputs.strict && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && matrix.source.id == 'databricks' && steps.cowork-vm-cache.outputs.cache-hit != 'true' && steps.cowork-file.outcome == 'success' && steps.cowork-skill.outcome == 'success' && steps.cowork-mcp.outcome == 'success' && steps.cowork-routing-on.outcome == 'success' && steps.cowork-routing-off.outcome == 'success' }}
+        id: cowork-vm-stage
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python scripts/cowork-inference/macos/vm-cache.py stage
+      - name: Save Cowork VM download
+        if: ${{ success() && steps.cowork-vm-stage.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cowork-vm-download-cache
+          key: cowork-vm-rootfs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}-${{ hashFiles('scripts/cowork-inference/macos/vm-cache.py') }}
       - name: Upload Cowork inference evidence
         timeout-minutes: 3
         if: always()
