@@ -1873,7 +1873,9 @@ def launch_codex(
     if app_server_launch and os.name != "nt":
         try:
             app_server_directory = codex_app_server_session_directory()
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
+            # atomic_write_json reports marker-write failures as RuntimeError, so a broken
+            # private root must degrade to the default session directory, not crash the launch.
             metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
             print_warning(
                 "Could not use the app-server session directory; automatic cleanup is unavailable "

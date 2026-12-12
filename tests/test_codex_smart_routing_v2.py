@@ -1025,6 +1025,22 @@ class TestLaunchCodex:
         assert marker.is_file()
         assert marker.read_text() == str(os.getpid())
 
+    def test_a_failed_marker_write_removes_the_directory(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env.os, "getuid", lambda: tmp_path.stat().st_uid, raising=False)
+
+        def fail_write(*_args, **_kwargs):
+            # atomic_write_json reports marker failures as RuntimeError, never OSError.
+            raise RuntimeError("marker write failed")
+
+        monkeypatch.setattr(session_env, "_write_pid_marker", fail_write)
+
+        with pytest.raises(RuntimeError):
+            session_env.codex_app_server_session_directory()
+
+        root = tmp_path / f"ug-codex-app-server-{tmp_path.stat().st_uid}"
+        assert not list(root.glob("ug-session-env-*"))
+
     def test_pruning_continues_after_a_stale_directory_cannot_be_removed(
         self, tmp_path, monkeypatch, metrics_recorder
     ):
@@ -1122,7 +1138,7 @@ class TestLaunchCodex:
         [
             ("prune", PermissionError, "permission_denied"),
             ("mark", RuntimeError, "operation_failed"),
-            ("marker", PermissionError, "permission_denied"),
+            ("marker", RuntimeError, "operation_failed"),
         ],
     )
     def test_app_server_launch_survives_cleanup_step_failure(
@@ -1153,6 +1169,11 @@ class TestLaunchCodex:
         # The marker exists from creation, so only a failed marker write falls back
         # to the default session directory; a failed prune or late mark keeps it.
         assert result["launch_owners"] == ([str(os.getpid())] if step != "marker" else [None])
+        if step == "marker":
+            # atomic_write_json reports the write failure as RuntimeError; the launch must
+            # fall back, and the failed directory must not leak in the private root.
+            root = tmp_path / f"ug-codex-app-server-{uid}"
+            assert not list(root.glob("ug-session-env-*"))
         assert any("cleanup" in warning.lower() for warning in result["warnings"])
         assert any(
             labels["error_code"] == error_code and labels["continued_with_fallback"] is True

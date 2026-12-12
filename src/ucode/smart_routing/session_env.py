@@ -124,7 +124,12 @@ def codex_app_server_session_directory() -> Path | None:
     directory = Path(tempfile.mkdtemp(prefix="ug-session-env-", dir=root))
     # The marker must exist from creation on: prune only removes marked directories, so a
     # launch that fails after this point would otherwise leak its directory forever.
-    _write_pid_marker(directory)
+    try:
+        _write_pid_marker(directory)
+    except (OSError, RuntimeError):
+        # An unmarked directory can never be pruned, so undo the creation instead of leaking.
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
     return directory
 
 
