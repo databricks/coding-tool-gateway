@@ -57,6 +57,24 @@ function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
       && /(?:^|\s)['"]?claude-router-hook['"]?\s+['"]?route-subagent['"]?(?=\s|$)/.test(hook.command))
   })
 }
+
+async function legacyHookMayBeRegistered($: any, tool: string): Promise<boolean> {
+  let timer: { cancel: () => void } | undefined
+  try {
+    if (typeof $.settings?.read !== 'function') return true
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = $.clock.after(5000, () => resolve(undefined))
+    })
+    const read = Promise.resolve().then(() => $.settings.read())
+    const settings = await Promise.race([read, deadline])
+    return isObject(settings) ? hasLegacyRoutingHook(settings, tool) : true
+  } catch {
+    return true
+  } finally {
+    timer?.cancel()
+  }
+}
+
 export const safeText = (value: unknown, limit: number): string | undefined => {
   if (typeof value !== 'string') return undefined
   const clean = value
@@ -488,8 +506,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   try {
     const session_id = await $.session.id()
     sessionId = session_id
-    let legacyHookRegistered = false
-    try { legacyHookRegistered = hasLegacyRoutingHook(await $.settings?.read?.(), tool) } catch {}
+    const legacyHookRegistered = await legacyHookMayBeRegistered($, tool)
     const result = await $.process.run(command, {
       stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered }),
       timeoutMs: 35000,
