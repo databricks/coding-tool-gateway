@@ -110,7 +110,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     """
     session = live_session
     task = FileTask(session)
-    # The model can rewrite backslashes and whitespace; routing uses its emitted message.
+    # Backslash copying and contract separator whitespace vary with the model.
     requested_assignment = task.prompt + '\nKeep this literal: café λ; "quotes", {braces}.'
     task_name = "ug_native_file"
     prompt = (
