@@ -31,7 +31,7 @@ function briefSession(on: any, overrides: {
   let streamId = '';
   on('session.id', () => ({ value: 'session-1' }));
   on('env.get', (_$: any, e: { name: string }) => ({ value: overrides.env?.(e.name) }));
-  on('tool.check', () => ({ decision: 'ask' }));
+  on('tool.check', (_$: any, e: { tool_use_id?: string }) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
