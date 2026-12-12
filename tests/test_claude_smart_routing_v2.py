@@ -4677,18 +4677,27 @@ def test_mod_launch_options_honor_disabled_session_controls(tmp_path):
     [
         ("http", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
         ("timeout", orchestrator.REVIEW_ROUTER_TIMEOUT_REASON),
+        ("wrapped", orchestrator.REVIEW_ROUTER_TIMEOUT_REASON),
     ],
 )
-def test_reviewer_failure_classification_uses_exception_type(monkeypatch, failure, expected):
+def test_reviewer_failure_classification_uses_exact_transport_reason(
+    monkeypatch, failure, expected
+):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
 
-    def fail(*_args, **_kwargs):
-        if failure == "timeout":
-            raise TimeoutError("deadline exceeded")
-        return None, "router returned HTTP 503: upstream timeout was mentioned"
+    def fail(request, **_kwargs):
+        from urllib.error import HTTPError, URLError
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", fail)
+        if failure == "timeout":
+            raise TimeoutError("timed out")
+        if failure == "wrapped":
+            raise URLError(TimeoutError("timed out"))
+        raise HTTPError(
+            request.full_url, 503, "unavailable", {}, io.BytesIO(b"upstream timeout was mentioned")
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
     payload = {
         "session_id": "s1",
         "tool_name": "Agent",

@@ -289,3 +289,44 @@ test('model changes start the recorder only while routing is enabled', async () 
   expect(runs.length).toBe(1);
   expect(logs).toEqual([]);
 });
+
+test('malformed model confirmations do not interrupt session append', async () => {
+  const hooks: any[] = [];
+  const capture = ((event: string, filter: any, handler: any) => {
+    if (event === 'session.append' && filter?.door === 'command') hooks.push(handler);
+  }) as On;
+  register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [] });
+  const engine = {
+    session: { id: async () => 's1', model: async () => 'B' },
+    env: { get: async () => undefined, set: async () => {} }, fs: { read: async () => '{}' },
+    process: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  let forwarded = 0;
+  for (const hook of hooks) {
+    await hook(engine, { message: { content: [{ type: 'text', text: 123 }] } }, async () => { forwarded += 1; return {}; });
+  }
+  expect(forwarded).toBe(hooks.length);
+});
+
+test('enabling routing records the model selected while routing was off', async () => {
+  const hooks: any[] = [];
+  const options = { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [], ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', ENABLE_SMART_ROUTER_ORCHESTRATOR: '1' };
+  const capture = ((event: string, filter: any, handler: any) => {
+    if (event === 'command.run' && filter?.command === 'smart-router') hooks.push(handler);
+  }) as On;
+  register(capture, options);
+  const env: Record<string, string | undefined> = { UCODE_SMART_ROUTER_PYTHON: '/ug/python', UCODE_SESSION_ENV_FILE: '/session/env.json', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
+  const records: string[] = [];
+  let model = 'A';
+  const engine = {
+    session: { id: async () => 's1', model: async () => model },
+    env: { get: async (name: string) => env[name], set: async (name: string, value: string | undefined) => { env[name] = value; } },
+    fs: { read: async () => '{}' },
+    process: { run: async (argv: string[]) => { if (argv.includes('--record-root-model')) records.push(argv.at(-1)!); return { exitCode: 0, stdout: '', stderr: '' }; } },
+    ui: { invalidate() {}, log() {}, toast() {} },
+  };
+  model = 'B';
+  await hooks.at(-1)(engine, { args: 'on' });
+  expect(records).toEqual(['B']);
+});

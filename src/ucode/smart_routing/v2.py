@@ -963,6 +963,15 @@ def _denied_by_installed_skill(payload: dict) -> bool:
     return installed and routed
 
 
+# The shared router serializes these standard timeout exceptions as exact reasons.
+ROUTER_TIMEOUT_REASONS = frozenset(
+    {
+        "router request failed: timed out",
+        "router request failed: <urlopen error timed out>",
+    }
+)
+
+
 def route_claude_subagent(
     payload: dict,
     *,
@@ -1100,7 +1109,7 @@ def _route_claude_subagent(
             ):
                 decline = (
                     orchestrator.REVIEW_ROUTER_TIMEOUT_REASON
-                    if routing_timed_out
+                    if routing_timed_out or routing_failure in ROUTER_TIMEOUT_REASONS
                     else orchestrator.REVIEW_ROUTER_FAILURE_REASON
                 )
             else:

@@ -1592,6 +1592,7 @@ export function register(on: On, options: PluginOptions): void {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       enabled &&= !verdict?.disabled;
       await setRouting($, options, enabled, 'manual');
+      if (enabled && options.orchestratorInstructions) await recordOrchestratorRoot($, auto);
       showStatusBand();
       if (verdict?.disabled) {
         if (verdict.failed) warnValidationFailed();
@@ -2430,17 +2431,19 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   });
 
   // Native confirmations retain switches away and back between model requests.
-  on('session.append', { door: 'command' }, async ($, e, next) => {
-    const content = e.message?.content;
-    const setModel = Array.isArray(content) && content.some(block =>
-      block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
-    const result = await next(e);
-    if (!e.agentId && setModel) {
-      if (options.ENABLE_SMART_ROUTING_SAVINGS === '1') await recordSavingsModelSwitch($, auto);
-      if (options.orchestratorInstructions) void recordOrchestratorRoot($, auto);
-    }
-    return result;
-  });
+  if (options.ENABLE_SMART_ROUTING_SAVINGS === '1' || options.orchestratorInstructions) {
+    on('session.append', { door: 'command' }, async ($, e, next) => {
+      const content = e.message?.content;
+      const setModel = Array.isArray(content) && content.some(block =>
+        block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX));
+      const result = await next(e);
+      if (!e.agentId && setModel) {
+        if (options.ENABLE_SMART_ROUTING_SAVINGS === '1') await recordSavingsModelSwitch($, auto);
+        if (options.orchestratorInstructions) void recordOrchestratorRoot($, auto);
+      }
+      return result;
+    });
+  }
 
   if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
   const raw = options as Record<string, unknown>;

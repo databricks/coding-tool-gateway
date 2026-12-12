@@ -927,8 +927,8 @@ def test_reviewer_router_timeout_reports_root_fallback_with_cached_prices(monkey
         orchestrator, "_orchestrator_context", lambda *_args: ("root", {"root": price(10)})
     )
     monkeypatch.setattr(
-        v2,
-        "_request_claude_routing_decision",
+        v2.routing.urllib.request,
+        "urlopen",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(TimeoutError("timed out")),
     )
     payload = {
