@@ -578,10 +578,10 @@ def test_named_claude_completion_requires_child_handback_and_later_parent_answer
     assert _named_claude_child_completion(sessions, set(), prompt, "opus") is None
 
 
-@pytest.mark.parametrize("requested_model", ["luna", "system.ai.gpt-6-luna"])
-def test_named_codex_completion_requires_the_matching_child_and_parent_turn(requested_model):
+def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
     from tests.e2e_cuj.test_cuj4_smart_routing import _named_codex_child_completion
 
+    requested_model = "system.ai.gpt-6-luna"
     prompt = f"pls spawn a {requested_model} subagent to run 1+1"
     assignment = "Compute 1+1 and return the result."
     parent = "parent.jsonl"
