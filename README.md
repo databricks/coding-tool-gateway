@@ -820,14 +820,23 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` don't turn routing off. Without it, UG recognizes the launch only when
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
-To disable smart routing without Isaac feedback, launch with
-`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1`. This applies to Claude's
-`/smart-router off`, Codex's `$smart-router off`, and leaving Auto through the
-model picker. The default is `0`: unset or any value other than exactly `1`
-keeps the existing feedback behavior. Manual `/isaac-feedback` remains available.
-Like `ISAAC_SMART_ROUTER_FEEDBACK`, this feedback-policy setting is independent
-of routing presets and session on/off flags. Omnigent's Codex CLI menu-state
-marker is still required independently of feedback.
+Claude's native `/smart-router off` and Codex's native `$smart-router off` need
+no feedback text or upload wait. When `ISAAC_SMART_ROUTER_FEEDBACK` is enabled,
+they hand off session context to `isaac feedback --automatic-observation`, subject
+to Isaac's collection permissions, sampling audience and launch opt-in. Collection
+requires an Isaac build supporting `feedback --automatic-observation`. Builds
+without that option still turn routing off but do not capture these events.
+Capture failures never prevent off.
+Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before launch to suppress the automatic
+handoff in UG as well as capture in Isaac.
+
+The model picker and direct CLI retain their existing feedback rules.
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips their feedback requirement;
+unset or any other value preserves it. This flag does not disable native automatic
+capture or manual `/isaac-feedback`. Feedback settings remain independent of
+routing presets and on/off flags. In Omnigent, Codex's CLI still requires the
+menu-state marker. Claude's native off uses `--feedback-collected` to suppress
+its automatic capture after Omnigent has collected feedback.
 
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next

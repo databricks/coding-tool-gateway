@@ -10,9 +10,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from typing import Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from ucode.constants import (
     ISAAC_LAUNCH_MODE_ENV_VAR,
@@ -117,6 +118,76 @@ def submit_codex_feedback(
             env=environment,
             **options,
         )
+
+
+def queue_routing_off_observation(
+    env: Mapping[str, str],
+) -> Callable[[], None] | None:
+    """Queue the pre-switch boundary and return a nonblocking success confirmation."""
+    if (
+        not env_bool(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, env)
+        or env.get("ISAAC_FEEDBACK_SAMPLING_DISABLED") == "1"
+    ):
+        return None
+    try:
+        session = env.get("CODEX_THREAD_ID")
+        if not session:
+            return None
+        environment = effective_environment(env, agent="codex", strict=True)
+        # Allocate once per transition; both handoffs and their retries keep this ID.
+        # File timestamps and inode numbers can both repeat during a quick off/on/off.
+        report_id = str(uuid4())
+        environment[SESSION_ENV_VAR] = ""
+        for key in (
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDECODE",
+            "CODEX_THREAD_ID",
+            "CODEX_CI",
+            "CODEX_SANDBOX",
+            "OPENCODE",
+            "CURSOR_AGENT",
+        ):
+            environment.pop(key, None)
+        environment["CODEX_THREAD_ID"] = session
+        payload = {
+            "schema_version": 1,
+            "feedback_id": report_id,
+            "harness": "codex",
+            "session_id": session,
+            "trigger": "smart_router_off",
+            "occurred_at": datetime.now(UTC).isoformat(),
+            "run_id": None,
+        }
+        # Isaac selects the prior task from the captured transcript, excluding
+        # routing commands. An off command's turn ID is not that task's ID.
+        executable = _isaac()
+        options = (
+            {"creationflags": subprocess.CREATE_NO_WINDOW}
+            if sys.platform == "win32"
+            else {"start_new_session": True}
+        )
+
+        def send(stage: str) -> None:
+            try:
+                with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdin:
+                    json.dump({**payload, "stage": stage}, stdin)
+                    stdin.seek(0)
+                    subprocess_cross_os.popen(
+                        [executable, "feedback", "--automatic-observation"],
+                        stdin=stdin,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        env=environment,
+                        **options,
+                    )
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                pass
+
+        send("prepare")
+        return lambda: send("commit")
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        # Collection must not prevent a user from disabling routing.
+        return None
 
 
 async def wait_for_feedback(process: FeedbackUpload, timeout: float = 120) -> bool:

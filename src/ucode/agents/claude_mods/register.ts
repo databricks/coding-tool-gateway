@@ -22,6 +22,7 @@ import {
   DISABLE_ROUTING_FLAG,
   ENABLE_ROUTING_FLAG,
   envBool,
+  ROUTING_CONTROL_KEYS,
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
   OMNI_LAUNCH_MODE,
@@ -392,16 +393,7 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
   if (sessionFile) {
     try {
       const overrides = JSON.parse(await $.fs.read(sessionFile));
-      for (const key of [
-        'ENABLE_SMART_ROUTING_V2',
-        'ENABLE_SMART_ROUTING_SUBAGENT_ONLY',
-        'ENABLE_SMART_ROUTER_ORCHESTRATOR',
-        'ENABLE_SMART_ROUTING_SAVINGS',
-        'ENABLE_SMART_ROUTER_AUTO_MODE',
-        'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
-        'ENABLE_SMART_ROUTING_EFFORT',
-        'ROUTER_POLICIES_VERSION',
-      ]) {
+      for (const key of ROUTING_CONTROL_KEYS) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
     } catch {
@@ -489,7 +481,7 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
 async function writeSessionControls(
   $: EngineInterface,
   enabled: boolean,
-  syncSessionControls: 'automatic' | 'manual',
+  syncSessionControls: 'automatic' | 'manual' | 'native-off',
   sessionControlArgs: readonly string[],
 ): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
@@ -500,8 +492,11 @@ async function writeSessionControls(
   }
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
   const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
-  const result = await $.process.run(args, syncSessionControls === 'automatic'
-    ? {env:{ISAAC_SMART_ROUTER_FEEDBACK:'0'}} : undefined);
+  let env: Record<string, string> | undefined;
+  if (syncSessionControls === 'automatic') env = {ISAAC_SMART_ROUTER_FEEDBACK:'0'};
+  // Only explicit native off owns the automatic handoff and needs this exemption.
+  else if (syncSessionControls === 'native-off') env = {SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING:'1'};
+  const result = await $.process.run(args, env ? {env} : undefined);
   if (result.exitCode !== 0) {
     throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
   }
@@ -511,7 +506,7 @@ async function setRouting(
   $: EngineInterface,
   options: PluginOptions,
   enabled: boolean,
-  syncSessionControls: 'automatic' | 'manual' | false,
+  syncSessionControls: 'automatic' | 'manual' | 'native-off' | false,
   sessionControlArgs: readonly string[] = [],
 ): Promise<void> {
   const original = (key: string): string | undefined =>
@@ -1577,9 +1572,9 @@ export function register(on: On, options: PluginOptions): void {
     if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
     if (command.action === 'off') {
-      feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
+      feedback.readRoutingEnabled = async () => isRoutingEnabled(await readSessionEnvironment($));
       feedback.disableRouting = async (sessionControlArgs) => {
-        await setRouting($, options, false, 'manual', sessionControlArgs);
+        await setRouting($, options, false, 'native-off', sessionControlArgs);
         showStatusBand();
         $.ui.invalidate('ui.render');
       };

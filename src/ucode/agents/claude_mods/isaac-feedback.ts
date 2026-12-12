@@ -1,5 +1,5 @@
 import type { EngineInterface, On } from 'claude-code';
-import { envBool, SMART_ROUTER_OFF_REPLY } from './constants.ts';
+import { envBool, ROUTING_CONTROL_KEYS, SMART_ROUTER_OFF_REPLY } from './constants.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -9,6 +9,18 @@ const FEEDBACK_COLLECTED_FLAG = '--feedback-collected';
 type FeedbackCategory = 'smart-routing' | 'other';
 
 type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
+
+export type RoutingOffObservation = {
+  schema_version: 1;
+  feedback_id: string;
+  harness: 'claude';
+  session_id: string;
+  trigger: 'smart_router_off';
+  occurred_at: string;
+  // Prior task ID when known; Isaac resolves null from the captured transcript.
+  run_id: string | null;
+  stage: 'prepare' | 'commit';
+};
 
 export function offFeedbackRequired(feedback: string | undefined, skip: string | undefined): boolean {
   return envBool(feedback) && skip !== '1';
@@ -74,9 +86,9 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
   if (controls) {
     try {
       const overrides = JSON.parse(await $.fs.read(controls));
-      const keys = ['ENABLE_SMART_ROUTING_V2', 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY', 'ENABLE_SMART_ROUTER_ORCHESTRATOR'];
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)
-          || Object.entries(overrides).some(([key, value]) => !keys.includes(key) || (value !== '0' && value !== '1'))) {
+          || Object.entries(overrides).some(([key, value]) => !ROUTING_CONTROL_KEYS.includes(key) || typeof value !== 'string'
+            || (key !== 'ROUTER_POLICIES_VERSION' && value !== '0' && value !== '1'))) {
         throw new Error('Invalid routing controls.');
       }
       Object.assign(env, overrides);
@@ -210,6 +222,47 @@ async function openRoutingOff(
     : 'Could not open the feedback form. Smart Router is still on; retry /smart-router off.';
 }
 
+async function prepareRoutingOffObservation(
+  $: EngineInterface, state: FeedbackState, isaacExecutable: string,
+  command: SmartRouterCommand | undefined,
+): Promise<{ confirm: () => void } | undefined> {
+  if (command?.action !== 'off') return;
+  try {
+    if (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni') return;
+    if (isaacExecutable && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
+        && await $.env.get('ISAAC_FEEDBACK_SAMPLING_DISABLED') !== '1'
+        && await state.readRoutingEnabled?.()) {
+      const promptId = state.lastPromptId;
+      const env = await feedbackEnvironment($);
+      const payload: Omit<RoutingOffObservation, 'stage'> = {
+        schema_version: 1, feedback_id: crypto.randomUUID(),
+        harness: 'claude', session_id: env.CLAUDE_CODE_SESSION_ID,
+        trigger: 'smart_router_off', occurred_at: new Date().toISOString(),
+        run_id: promptId ?? null,
+      };
+      // Only confirmation creates a report; Isaac expires abandoned preparations.
+      const send = async (stage: 'prepare' | 'commit') => {
+        try {
+          const result = await $.process.run([isaacExecutable, 'feedback', '--automatic-observation'], {
+            env, timeoutMs: 30000, stdin: JSON.stringify({ ...payload, stage }),
+          });
+          if (result.exitCode !== 0) {
+            $.ui.log(`Automatic feedback handoff failed (exit ${result.exitCode}).`, { to: 'debug' });
+          }
+        } catch {
+          // A closing native engine can also refuse process dispatch synchronously.
+          try { $.ui.log('Automatic feedback handoff could not start.', { to: 'debug' }); } catch {}
+        }
+      };
+      // Isaac accepts either order; waiting could lose the commit when this engine exits.
+      void send('prepare');
+      return { confirm: () => { void send('commit'); } };
+    }
+  } catch {
+    // Optional collection cannot block the routing control.
+  }
+}
+
 export function registerIsaacFeedback(
   on: On, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
 ): void {
@@ -283,16 +336,20 @@ export function registerIsaacFeedback(
     return { text: 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
   });
 
-  // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
-  on('command.run', {command: 'smart-router'}, async ($, e, next) => {
+  on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (command?.action !== 'off') return next(e);
-    if (!offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING')) || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {
-      return next(e);
+    const observation = await prepareRoutingOffObservation($, state, isaacExecutable, command);
+    try {
+      if (!state.disableRouting) throw new Error('Smart Router controls are unavailable.');
+      await state.disableRouting([]);
+      // Confirm the control write, independently of later hooks' presentation.
+      observation?.confirm();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return { text: `Could not update Smart Router. ${detail} Retry /smart-router off or restart through UG.` };
     }
-    state.paneId = undefined;
-    const error = await openRoutingOff($, state, isaacExecutable, isaacFeedbackDirectory);
-    return error ? {text:error} : {};
+    return { text: SMART_ROUTER_OFF_REPLY };
   });
 
   on('ui.render', { component: 'Pane' }, ($, e, next) => {
