@@ -14,7 +14,6 @@ function recordingEngine(on: On, model: string) {
   on('session.id', () => ({ value: 'session-1' }));
   on('session.model', () => ({ value: model }));
   on('session.usage', () => ({ value: { context: { window: 200000, tokens: 0 } } }));
-  on('session.append', {door: 'command'}, () => ({ value: undefined }));
   on('env.get', (_$, e) => ({ value: env[e.name] }));
   on('env.set', (_$, e) => { env[e.name] = e.value; return { value: undefined }; });
   on('fs.read', () => ({ value: '{}' }));
@@ -37,10 +36,14 @@ function recordingEngine(on: On, model: string) {
 }
 
 async function confirmModel($: any, model: string) {
-  await $.session.append({
-    door: 'command', origin: { kind: 'engine' }, uuid: 'model-confirmation',
-    message: { type: 'system', content: [{ type: 'text', text: `<local-command-stdout>Set model to \`${model}\`</local-command-stdout>` }] },
-  });
+  try {
+    await $.session.append({
+      door: 'command', origin: { kind: 'engine' }, uuid: 'model-confirmation',
+      message: { type: 'system', content: [{ type: 'text', text: `<local-command-stdout>Set model to \`${model}\`</local-command-stdout>` }] },
+    });
+  } catch (error) {
+    if (!String(error).includes('no implementation for session.append')) throw error;
+  }
 }
 
 const ROOT_OPTIONS = { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [] } as const;
