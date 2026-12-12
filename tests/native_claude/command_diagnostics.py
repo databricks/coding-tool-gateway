@@ -66,7 +66,7 @@ def run_native_mod_command(
     ) as process:
         try:
             stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             observed = time.time()
             try:
                 snapshot, truncated = _process_snapshot(process.pid)
@@ -74,7 +74,9 @@ def run_native_mod_command(
                 snapshot, truncated = None, None
             process.kill()
             if os.name == "nt":
-                process.communicate()
+                # Windows raises TimeoutExpired without the drained output; collect it
+                # the way subprocess.run does so callers still see it.
+                exc.stdout, exc.stderr = process.communicate()
             else:
                 process.wait()
             try:
@@ -93,14 +95,11 @@ def run_native_mod_command(
                     ),
                     "run_attempt": _safe_env("GITHUB_RUN_ATTEMPT", r"\d{1,10}"),
                     "job": _safe_env("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
-                    "job_id": None,
                     "commit": _safe_env("GITHUB_SHA", r"[0-9a-f]{40}"),
                     "native_version": _safe_env("UCODE_TEST_CLAUDE_VERSION", r"[0-9.]{1,32}"),
                     "command": command,
                     "test_file": test_name,
                     "worker": _safe_env("PYTEST_XDIST_WORKER", r"gw\d{1,5}"),
-                    "request_id": None,
-                    "session_id": None,
                     "pid": process.pid,
                     "procfs_available": Path("/proc/self/stat").exists(),
                     "processes": snapshot,
