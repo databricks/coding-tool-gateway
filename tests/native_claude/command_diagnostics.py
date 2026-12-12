@@ -53,6 +53,10 @@ def _process_snapshot(pid: int) -> _ProcessSnapshot:
                     continue
         except (OSError, IndexError, ValueError):
             continue
+    if not processes:
+        # No procfs (macOS) or the root vanished: report an absent snapshot rather
+        # than one that looks complete but empty.
+        return _ProcessSnapshot(None, None)
     return _ProcessSnapshot(processes, truncated or bool(pending))
 
 
@@ -118,8 +122,8 @@ def run_native_mod_command(
                     }
                     target = diagnostics_dir / f"timeout-{process.pid}-{time.time_ns()}.json"
                     target.write_text(json.dumps(payload), encoding="utf-8")
-                except Exception:
-                    print("Native mod timeout diagnostics unavailable")
+                except Exception as exc:
+                    print(f"Native mod timeout diagnostics unavailable: {type(exc).__name__}")
             raise
         except BaseException:
             process.kill()
