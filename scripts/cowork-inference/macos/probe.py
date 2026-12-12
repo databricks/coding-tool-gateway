@@ -996,14 +996,6 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             # Desktop loads its command catalog at startup, before the first task.
             prepare_shared_routing(raw_log)
         owns_launch = app is None
-        if owns_launch and MCP_SERVICE:
-            # Warm the shared backend once per shared launch, outside the VM startup
-            # budget: Desktop connects the managed connector during launch, and a cold
-            # backend spawn racing the VM boot is what parks the connector. The daemon
-            # survives per-attempt Desktop restarts, so retries reuse it.
-            tasks.warm_shared_backend(
-                EVIDENCE, Path.home() / DESKTOP_PROFILE, tasks.FIXTURE["mcpServer"]
-            )
         startup_deadline = time.monotonic() + VM_STARTUP_TIMEOUT_SECONDS
         STARTUP_DEADLINE = startup_deadline
         ui_recoveries = 0
@@ -1012,6 +1004,12 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             if owns_launch and time.monotonic() >= startup_deadline:
                 raise RuntimeError("Cowork VM startup budget expired before launch")
             if owns_launch:
+                # Warm before each launch attempt so backend startup does not race the
+                # VM boot; a cold backend is what parks Desktop's connector.
+                if MCP_SERVICE:
+                    tasks.warm_shared_backend(
+                        EVIDENCE, Path.home() / DESKTOP_PROFILE, tasks.FIXTURE["mcpServer"]
+                    )
                 vm_checkpoint = vm_log_checkpoint(vm_log)
                 if vm_state is not None:
                     vm_state["checkpoint"] = vm_checkpoint

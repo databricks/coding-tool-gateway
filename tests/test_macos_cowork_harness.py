@@ -5551,6 +5551,19 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
                 "2026-12-10 01:00:01 [info] [custom3p-mcp] name: 'web_search' connected {\n"
             )
         kwargs["stdout"].write("inference native log\n")
+        proxy = harness.root / ".ucode/mcp-proxy/warm-runtime"
+        proxy.mkdir(parents=True, exist_ok=True)
+        (proxy / "transport.log").write_text(
+            "mcp-diagnostic "
+            + json.dumps(
+                {
+                    "event": "session_start",
+                    "session_id": "0123456789abcdef",
+                    "timestamp_ms": int(time.time() * 1000),
+                }
+            )
+            + "\n"
+        )
         return app
 
     def prepare(capability, desktop):
@@ -5804,22 +5817,7 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
         private.mkdir()
         connector_step_started_ms = None
         if capability == "mcp" and failure in connector_timeout_modes:
-            # The shared-launch proxy session predates this step; its trace events must
-            # survive the connector-timeout capture window.
             connector_step_started_ms = int(time.time() * 1000)
-            proxy = harness.root / ".ucode/mcp-proxy/warm-runtime"
-            proxy.mkdir(parents=True)
-            (proxy / "transport.log").write_text(
-                "mcp-diagnostic "
-                + json.dumps(
-                    {
-                        "event": "session_start",
-                        "session_id": "0123456789abcdef",
-                        "timestamp_ms": connector_step_started_ms,
-                    }
-                )
-                + "\n"
-            )
             if failure == "connector-timeout-capture-fail":
                 (harness.probe.EVIDENCE / "mcp/connector-trace.json").mkdir(parents=True)
         result = harness.probe.main(private, capability)
@@ -5842,7 +5840,11 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
                 )
                 assert [event["event"] for event in trace["events"]] == ["session_start"]
                 assert trace["traceRoot"] == "present"
-                assert trace["windowStartMs"] < connector_step_started_ms
+                # The retained event is stamped at the shared launch, well before this
+                # mcp step began, and still falls inside the persisted window.
+                event_ms = trace["events"][0]["timestamp_ms"]
+                assert event_ms < connector_step_started_ms
+                assert trace["windowStartMs"] <= event_ms
             else:
                 assert report["connectorTraceCapture"] == "unavailable"
         if failure == "assertion" and capability == "skill":

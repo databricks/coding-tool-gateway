@@ -196,11 +196,14 @@ def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tm
 
     warm_shared_backend(evidence, profile, "web_search")
 
-    record = json.loads((evidence / "mcp-warmup.json").read_text())
+    artifact = (evidence / "mcp-warmup.json").read_text()
+    record = json.loads(artifact)
+    assert set(record) == {"warmup", "returncode", "fullEnvironment", "defaultEnvironment"}
     assert record["returncode"] == 0
-    report = json.loads(record["stdout"])
-    assert report["fullEnvironment"]["initialized"] is True
-    assert report["defaultEnvironment"]["initialized"] is True
+    assert record["fullEnvironment"] == {"initialized": True, "returncode": 0}
+    assert record["defaultEnvironment"] == {"initialized": True, "returncode": 0}
+    # Only allowlisted status is persisted, never raw connector output or argv.
+    assert str(responder) not in artifact
 
 
 def test_warm_shared_backend_records_unavailable_connector_without_raising(tmp_path):
@@ -217,9 +220,9 @@ def test_warm_shared_backend_records_unavailable_connector_without_raising(tmp_p
 
     # A failed warm-up stays evidence-only: the launch proceeds regardless.
     for record in (first, second):
+        assert record["warmup"] == "returned"
         assert record["returncode"] != 0
-        assert record["stdout"] == ""
-        assert record["stderr"].strip()
+        assert record["reportParsed"] is False
 
 
 def test_warm_shared_backend_reports_parent_launch_failure_without_raising(tmp_path):

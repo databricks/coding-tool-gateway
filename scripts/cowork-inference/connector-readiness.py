@@ -28,8 +28,8 @@ def log_checkpoint(log):
 
 
 def warm_shared_backend(evidence, profile_path, server_name):
-    """Warm the shared backend before Desktop launches; failures are evidence-only
-    (see tests/failure_log/2026-12-12-cowork-mcp-connector-cold-start.md)."""
+    """Warm the shared backend before each Desktop launch attempt; failures are
+    evidence-only (see tests/failure_log/2026-12-12-cowork-mcp-connector-cold-start.md)."""
     try:
         check = process.run(
             [
@@ -45,11 +45,23 @@ def warm_shared_backend(evidence, profile_path, server_name):
             stdin=subprocess.DEVNULL,
             timeout=150,
         )
-        record = {
-            "returncode": check.returncode,
-            "stdout": redact(check.stdout or "")[-20_000:],
-            "stderr": redact(check.stderr or "")[-20_000:],
-        }
+        # Only allowlisted status is persisted: the checker report carries raw MCP
+        # responses, connector stderr and argv.
+        record = {"warmup": "returned", "returncode": check.returncode}
+        try:
+            report = json.loads(check.stdout or "")
+        except ValueError:
+            record["reportParsed"] = False
+        else:
+            for environment in ("fullEnvironment", "defaultEnvironment"):
+                variant = report.get(environment) if isinstance(report, dict) else None
+                if isinstance(variant, dict) and isinstance(
+                    variant.get("returncode"), (int, type(None))
+                ):
+                    record[environment] = {
+                        "initialized": bool(variant.get("initialized")),
+                        "returncode": variant["returncode"],
+                    }
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         if type(exc).__name__ == "ProbeStopped":
             # The probe was cancelled; match by name because this script holds a
