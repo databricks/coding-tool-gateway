@@ -5963,6 +5963,17 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
     if failure == "skill":
         assert connector_observations[-1].count(b"name: 'web_search' connected {") == 1
     assert (harness.root / "cowork-desktop-policy.backup").exists()
+    # Warm-up happens once per launch-owning step, before its Desktop popen, and never
+    # when a step reuses the shared Desktop.
+    warmups = sorted(
+        str(path.relative_to(harness.probe.EVIDENCE))
+        for path in harness.probe.EVIDENCE.glob("**/mcp-warmup.json")
+    )
+    assert warmups and len(warmups) <= expected_launches
+    assert "mcp-warmup.json" in warmups[0]  # the bootstrap launch always warms
+    assert "mcp/mcp-warmup.json" not in warmups
+    for warmup in warmups:
+        assert "returncode" in json.loads((harness.probe.EVIDENCE / warmup).read_text())
     if failure in {"exit-after-last", "last-quarantine"}:
         current_app[0].stopped = True
     if failure == "last-quarantine":

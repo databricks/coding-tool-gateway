@@ -993,6 +993,14 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             # Desktop loads its command catalog at startup, before the first task.
             prepare_shared_routing(raw_log)
         owns_launch = app is None
+        if owns_launch and MCP_SERVICE:
+            # Warm the shared backend once per shared launch, outside the VM startup
+            # budget: Desktop connects the managed connector during launch, and a cold
+            # backend spawn racing the VM boot is what parks the connector. The daemon
+            # survives per-attempt Desktop restarts, so retries reuse it.
+            tasks.warm_shared_backend(
+                EVIDENCE, Path.home() / DESKTOP_PROFILE, tasks.FIXTURE["mcpServer"]
+            )
         startup_deadline = time.monotonic() + VM_STARTUP_TIMEOUT_SECONDS
         STARTUP_DEADLINE = startup_deadline
         ui_recoveries = 0
@@ -1008,13 +1016,6 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                     log_offset, log_prefix = tasks.log_checkpoint(desktop_log)
                     if mcp_state is not None:
                         mcp_state["checkpoint"] = (log_offset, log_prefix)
-                if MCP_SERVICE:
-                    # Desktop connects the managed connector during launch; a cold
-                    # backend spawn racing the VM boot is what parks the connector
-                    # (see warm_shared_backend), so warm it first.
-                    tasks.warm_shared_backend(
-                        EVIDENCE, Path.home() / DESKTOP_PROFILE, tasks.FIXTURE["mcpServer"]
-                    )
                 shutdown_confirmed = False
                 flags = (
                     os.O_WRONLY

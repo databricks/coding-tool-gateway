@@ -28,13 +28,9 @@ def log_checkpoint(log):
 
 
 def warm_shared_backend(evidence, profile_path, server_name):
-    """Warm the shared MCP backend before a Desktop launch can race its cold start.
-
-    A first backend spawn that races the Cowork VM boot parks Desktop's connector
-    for the whole probe deadline (see tests/failure_log/2026-12-12-cowork-mcp-
-    connector-cold-start.md). Answering one initialize through the profile's own
-    connector command leaves the backend running first. Warm-up evidence only: a
-    failed warm-up must not fail the launch.
+    """Warm the profile connector before Desktop competes for startup resources
+    (see tests/failure_log/2026-12-12-cowork-mcp-connector-cold-start.md);
+    failures are evidence-only.
     """
     try:
         check = process.run(
@@ -51,15 +47,19 @@ def warm_shared_backend(evidence, profile_path, server_name):
             stdin=subprocess.DEVNULL,
             timeout=150,
         )
-        output = redact((check.stdout or "") + (check.stderr or ""))
+        record = {
+            "returncode": check.returncode,
+            "stdout": redact(check.stdout or "")[-20_000:],
+            "stderr": redact(check.stderr or "")[-20_000:],
+        }
     except TimeoutError:
         # ProbeStopped means the probe was cancelled; whichever module copy raised it,
         # the warm-up must let the stop through. A child timeout is TimeoutExpired.
         raise
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        output = json.dumps({"warmup": "unavailable", "errorType": type(exc).__name__})
+        record = {"warmup": "unavailable", "errorType": type(exc).__name__}
     try:
-        (Path(evidence) / "mcp-warmup.json").write_text(output[-20_000:], encoding="utf-8")
+        (Path(evidence) / "mcp-warmup.json").write_text(json.dumps(record), encoding="utf-8")
     except TimeoutError:
         raise
     except OSError:

@@ -88,14 +88,19 @@ def test_connector_trace_bounds_runtime_directory_discovery(tmp_path):
     root = tmp_path / "proxy"
     for index in range(limit + 1):
         (root / str(index)).mkdir(parents=True)
-    (root / "0" / "transport.log").write_text("")
+    # The current run's directory is the newest; the cap must keep it regardless of
+    # iteration order.
+    newest = root / str(limit)
+    (newest / "transport.log").write_text("")
+    now = time.time()
+    os.utime(newest, (now + 10, now + 10))
 
     capture_connector_trace(root, tmp_path, 0)
 
     result = json.loads((tmp_path / "connector-trace.json").read_text())
     assert result["traceRoot"] == "present"
     assert result["truncated"] is True
-    assert result["filesObserved"] <= 1
+    assert result["filesObserved"] == 1
 
 
 def test_connector_trace_reports_unreadable_files(tmp_path):
@@ -191,7 +196,9 @@ def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tm
 
     warm_shared_backend(evidence, profile, "web_search")
 
-    report = json.loads((evidence / "mcp-warmup.json").read_text())
+    record = json.loads((evidence / "mcp-warmup.json").read_text())
+    assert record["returncode"] == 0
+    report = json.loads(record["stdout"])
     assert report["fullEnvironment"]["initialized"] is True
     assert report["defaultEnvironment"]["initialized"] is True
 
@@ -288,9 +295,11 @@ def test_capture_failure_is_reported_without_raising(tmp_path):
 
 
 def test_connector_trace_prefers_recent_files_and_events(tmp_path):
+    file_limit = diagnostics["_TRACE_FILE_LIMIT"]
+    event_limit = diagnostics["_TRACE_EVENT_LIMIT"]
     root = tmp_path / "proxy"
     now = time.time_ns() // 1_000_000
-    for index in range(34):
+    for index in range(file_limit + 2):
         directory = root / str(index)
         directory.mkdir(parents=True)
         path = directory / "transport.log"
@@ -302,10 +311,10 @@ def test_connector_trace_prefers_recent_files_and_events(tmp_path):
     result = json.loads((tmp_path / "connector-trace.json").read_text())
     timestamps = [event["timestamp_ms"] for event in result["events"]]
     assert result["truncated"] is True
-    assert result["filesObserved"] == 32
-    assert len(timestamps) == 32
-    assert min(timestamps) == now - 998
-    assert max(timestamps) == now - 967
+    assert result["filesObserved"] == file_limit
+    assert len(timestamps) == file_limit
+    assert min(timestamps) == now - 1000 + 2  # the two oldest files are dropped
+    assert max(timestamps) == now - 1000 + file_limit + 1
 
     for path in root.glob("*/transport.log"):
         path.unlink()
@@ -315,15 +324,15 @@ def test_connector_trace_prefers_recent_files_and_events(tmp_path):
             "mcp-diagnostic "
             + json.dumps({"event": "session_start", "timestamp_ms": now - i})
             + "\n"
-            for i in range(520, 0, -1)
+            for i in range(event_limit + 8, 0, -1)
         )
     )
     capture_connector_trace(root, tmp_path, now - 1000)
     result = json.loads((tmp_path / "connector-trace.json").read_text())
     timestamps = [event["timestamp_ms"] for event in result["events"]]
     assert result["truncated"] is True
-    assert len(timestamps) == 512
-    assert min(timestamps) == now - 512
+    assert len(timestamps) == event_limit
+    assert min(timestamps) == now - event_limit
     assert max(timestamps) == now - 1
 
     path.write_text(

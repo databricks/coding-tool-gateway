@@ -11,9 +11,12 @@ class ProbeStopped(TimeoutError):
     pass
 
 
-# Runtime directories hold one entry per proxy identity; the limit keeps connector-trace
+# Runtime directories hold one entry per proxy identity; the limits keep connector-trace
 # discovery bounded on machines that accumulated many.
 _TRACE_DIRECTORY_LIMIT = 1024
+_TRACE_FILE_LIMIT = 32
+_TRACE_EVENT_LIMIT = 512
+_TRACE_TAIL_BYTES = 200_000
 
 
 def process_group_members(snapshot, group):
@@ -84,61 +87,69 @@ def _trace_mtime(path):
         return 0
 
 
-def _transport_logs(root, scan_errors, scan_truncated, root_status):
-    """Enumerate transport logs; root_status distinguishes a missing root from an empty one."""
-    # Enumeration stays bounded: directories beyond the limit are flagged rather than
-    # scanned, so a machine with many historical runtime directories cannot make the
-    # failure path hang.
-    observed = 0
+class _TraceScan:
+    """Scan state the transport-log generator updates as it discovers sources."""
+
+    def __init__(self):
+        self.root_status = None
+        self.errors = 0
+        self.truncated = False
+
+
+def _transport_logs(root, scan):
+    """Enumerate transport logs; scan.root_status distinguishes a missing root from an empty one."""
+    # Discovery stays bounded and mtime-ranked: directories are ranked before their
+    # contents are read, so the cap keeps the newest runtime directories — the ones
+    # holding this run's sessions — regardless of iteration order.
     try:
-        for directory in root.iterdir():
-            observed += 1
-            if observed > _TRACE_DIRECTORY_LIMIT:
-                scan_truncated[0] = True
-                break
-            try:
-                for path in directory.iterdir():
-                    if path.name in {"transport.log", "transport.log.1"}:
-                        yield path
-            except ProbeStopped:
-                raise
-            except (NotADirectoryError, FileNotFoundError):
-                continue
-            except OSError:
-                scan_errors[0] += 1
+        directories = [(mtime, entry) for entry in root.iterdir() if (mtime := _trace_mtime(entry))]
     except ProbeStopped:
         raise
     except FileNotFoundError:
-        root_status[0] = "missing"
+        scan.root_status = "missing"
+        return
     except OSError:
-        root_status[0] = "unreadable"
-        scan_errors[0] += 1
-    else:
-        root_status[0] = "present"
+        scan.root_status = "unreadable"
+        scan.errors += 1
+        return
+    scan.root_status = "present"
+    if len(directories) > _TRACE_DIRECTORY_LIMIT:
+        scan.truncated = True
+        directories.sort(key=lambda entry: entry[0], reverse=True)
+        del directories[_TRACE_DIRECTORY_LIMIT:]
+    for _mtime, directory in directories:
+        try:
+            for path in directory.iterdir():
+                if path.name in {"transport.log", "transport.log.1"}:
+                    yield path
+        except ProbeStopped:
+            raise
+        except (NotADirectoryError, FileNotFoundError):
+            continue
+        except OSError:
+            scan.errors += 1
 
 
 def capture_connector_trace(root, evidence, started_ms):
     """Retain bounded proxy lifecycle metadata when connector readiness fails."""
     ended_ms = int(datetime.now(UTC).timestamp() * 1000)
-    scan_errors = [0]
-    scan_truncated = [False]
-    root_status = [None]
-    paths = heapq.nlargest(
-        33, _transport_logs(root, scan_errors, scan_truncated, root_status), key=_trace_mtime
-    )
+    scan = _TraceScan()
+    paths = heapq.nlargest(_TRACE_FILE_LIMIT + 1, _transport_logs(root, scan), key=_trace_mtime)
     events = []
     sources = {}
     unreadable = 0
     sequence = 0
-    truncated = len(paths) > 32
-    for path in paths[:32]:
+    truncated = len(paths) > _TRACE_FILE_LIMIT
+    for path in paths[:_TRACE_FILE_LIMIT]:
         source = sources.setdefault(path.parent, len(sources))
         try:
             with path.open("rb") as stream:
                 size = path.stat().st_size
-                truncated |= size > 200_000
-                stream.seek(max(0, size - 200_000))
-                lines = stream.read(200_000).decode("utf-8", errors="replace").splitlines()
+                truncated |= size > _TRACE_TAIL_BYTES
+                stream.seek(max(0, size - _TRACE_TAIL_BYTES))
+                lines = (
+                    stream.read(_TRACE_TAIL_BYTES).decode("utf-8", errors="replace").splitlines()
+                )
         except ProbeStopped:
             raise
         except OSError:
@@ -212,7 +223,7 @@ def capture_connector_trace(root, evidence, started_ms):
                 )
             item = (safe["timestamp_ms"], sequence, safe)
             sequence += 1
-            if len(events) < 512:
+            if len(events) < _TRACE_EVENT_LIMIT:
                 heapq.heappush(events, item)
             else:
                 truncated = True
@@ -230,11 +241,11 @@ def capture_connector_trace(root, evidence, started_ms):
         "jobUrl": None,
         "pythonVersion": platform.python_version(),
         "windowStartMs": started_ms,
-        "traceRoot": root_status[0],
-        "filesObserved": min(len(paths), 32),
+        "traceRoot": scan.root_status,
+        "filesObserved": min(len(paths), _TRACE_FILE_LIMIT),
         "filesUnreadable": unreadable,
-        "scanErrors": scan_errors[0],
-        "truncated": truncated or scan_truncated[0],
+        "scanErrors": scan.errors,
+        "truncated": truncated or scan.truncated,
         "events": [event for _, _, event in sorted(events)],
     }
     (evidence / "connector-trace.json").write_text(json.dumps(result), encoding="utf-8")
