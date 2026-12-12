@@ -50,18 +50,18 @@ def warm_shared_backend(evidence, profile_path, server_name):
             "stdout": redact(check.stdout or "")[-20_000:],
             "stderr": redact(check.stderr or "")[-20_000:],
         }
-    except TimeoutError:
-        # ProbeStopped means the probe was cancelled; whichever module copy raised it,
-        # the warm-up must let the stop through. A child timeout is TimeoutExpired.
-        raise
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if type(exc).__name__ == "ProbeStopped":
+            # The probe was cancelled; match by name because this script holds a
+            # different runpy copy of the class than the signal handler raises.
+            raise
         record = {"warmup": "unavailable", "errorType": type(exc).__name__}
     try:
         (Path(evidence) / "mcp-warmup.json").write_text(json.dumps(record), encoding="utf-8")
-    except TimeoutError:
-        raise
-    except OSError:
-        pass  # Evidence-only: a broken evidence dir must not fail the Desktop launch.
+    except OSError as exc:
+        if type(exc).__name__ == "ProbeStopped":
+            raise
+        # Evidence-only: a broken evidence dir must not fail the Desktop launch.
 
 
 def wait_for_connector(log, offset, prefix_hash, deadline):
