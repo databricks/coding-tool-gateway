@@ -959,6 +959,30 @@ header at the gateway.
 original model selector, agent type and tool-call ID alongside the routed target.
 Omitted selectors stay null. These local audit checks do not establish a resolved
 inherited model, an executed-model match, or a remote metrics export.
+`test_subagent_audit.py` covers joining a native spawn result's tool-call ID to its
+routing decision and child ID. Claude's `resolvedModel`, or Codex's child-model
+start event, supplies the comparison independently of the requested model. Tests
+cover wrong models, concurrent same-model children, both event orders, Codex's
+child session ID, failed spawns and abandoned decisions. The generated result
+hooks exercise the recorder. A subprocess check covers Claude's direct Python
+entrypoint, session controls, unrelated tools and model-visibility settings without
+loading the CLI. A lock-timeout case requires a debug diagnostic without exception
+details or a false model verification. Failure text and task content are not copied
+into the audit.
+
+Starts without a known call ID remain unmatched until an identified result
+arrives. Neither model equality nor a sole pending decision establishes identity;
+legacy decisions without IDs remain unknown. Explicit Claude failures are recorded
+by call ID. No age cutoff discards slow starts, and abandoned decisions cannot
+interfere with later identified results. Missing child models remain unknown;
+the parent hook's model is never used as the child's model. These are component
+checks, not live agent coverage.
+`test_integration_evidence.py` covers Claude routing evidence after a failed spawn:
+every selected decision needs an identified child or an explicit failure, and at
+least one identified child is required. Missing outcomes (including unrecorded
+abandonment), failures without a matching decision, unidentified successful results,
+and any child-model mismatch still fail. Unknown child models remain unknown.
+These offline helper checks do not establish a new live recovery run.
 `test_smart_router_session_log.py` covers per-session records, privacy, retention,
 permissions, failure handling and Claude subagent wiring; these are local component checks,
 not live agent, Windows, or gateway coverage.
