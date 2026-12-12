@@ -88,13 +88,20 @@ def test_orchestrator_skill_version_selects_the_codex_entrypoint(tmp_path, monke
     assert orchestrator.skill_version(agent="codex") == "2.0"
 
 
+@pytest.mark.parametrize(
+    "hook_input",
+    [
+        pytest.param({"hook_event_name": "UserPromptSubmit"}, id="UserPromptSubmit"),
+        pytest.param({"hook_event_name": "SessionStart", "source": "compact"}, id="SessionStart"),
+    ],
+)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent):
+def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent, hook_input):
     controls = tmp_path / "controls.json"
     controls.write_text("{}")
     result = subprocess.run(
         [sys.executable, "-m", "ucode.smart_routing.orchestrator", "--agent", agent],
-        input=json.dumps({"hook_event_name": "SessionStart", "source": "compact"}),
+        input=json.dumps(hook_input),
         env={
             **os.environ,
             "SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0",
@@ -108,7 +115,7 @@ def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent):
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     output = json.loads(result.stdout)["hookSpecificOutput"]
-    assert output["hookEventName"] == "SessionStart"
+    assert output["hookEventName"] == hook_input["hook_event_name"]
     assert "Smart Router Orchestrator is on for this session." in output["additionalContext"]
 
 
