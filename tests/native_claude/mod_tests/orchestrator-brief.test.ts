@@ -55,36 +55,38 @@ test('a missing review guard preserves a source stream failure', async () => {
   expect(message).toContain('source failed');
 });
 
-test('an unavailable review environment keeps the original prompt', async () => {
-  const handlers: Record<string, any> = {};
-  const capture = ((event: string, ...args: any[]) => {
-    if (event === 'tool.call') handlers[event] = args.at(-1);
-  }) as any;
-  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
-  rememberSessionUserPrompt('fix the parser');
-  const engine = {
-    session: { id: async () => 'session-1', model: async () => 'root' },
-    env: { get: async (name: string) => {
-      if (['CLAUDE_CODE_AUTO_MODE_SERVER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
-        'DISABLE_TELEMETRY', 'DO_NOT_TRACK'].includes(name)) {
-        throw new Error('environment unavailable');
-      }
-      return undefined;
-    } },
-    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
-      prompt: 'fix the parser\n\nParent note: inspect the parser',
-    }) }) },
-    clock: { now: () => 0, every: () => ({ cancel() {} }) },
-    ui: { invalidate() {}, log() {} },
-  };
-  let forwarded: any;
-  await handlers['tool.call'](engine,
-    { tool: 'Agent', tool_use_id: 'guard-error', ...originalInput },
-    async (event: any) => { forwarded = event; return { result: 'ok' }; });
-  expect(forwarded.prompt).toBe(originalInput.prompt);
+test('an unavailable review environment keeps the original prompt', {
+  options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  let guardReads = 0;
+  let routed = 0;
+  on('env.get', (_, e) => {
+    if (e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER') {
+      guardReads += 1;
+      return { deny: 'environment unavailable' };
+    }
+    return { value: undefined };
+  });
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('process.run', () => { routed += 1; return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'sonnet', rationale: '', prompt: 'fix the parser\n\nParent note: inspect the parser',
+  }) } }; });
+  on('turn.step', async function* (_, e) {
+    yield { kind: 'tool', index: 0, id: 'guard-error', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: 'Agent', input: originalInput }], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const chunks: any[] = [];
+  for await (const chunk of $.turn.step({ turnId: 'guard-error', index: 0, model: 'root', messageCount: 1 })) chunks.push(chunk);
+  expect(JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json).prompt).toBe(originalInput.prompt);
+  expect(guardReads > 0).toBe(true);
+  expect(routed).toBe(0);
 });
-
 test('the local review receives the composed brief from the stream', async () => {
   const handlers: Record<string, any> = {};
   const capture = ((event: string, ...args: any[]) => {
@@ -174,7 +176,7 @@ test('a denied review clears the routed brief before a later spawn', async () =>
   const capture = ((event: string, ...args: any[]) => {
     if (event === 'tool.call' || event === 'agent.spawn') handlers[event] = args.at(-1);
   }) as any;
-  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
+  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
   rememberSessionUserPrompt('fix the parser');
   const engine = {
     session: { id: async () => 'session-1', model: async () => 'root' },
@@ -190,6 +192,8 @@ test('a denied review clears the routed brief before a later spawn', async () =>
     { tool: 'Agent', tool_use_id: 'denied-brief', ...originalInput },
     async () => ({ deny: 'not approved' }));
   expect(result.deny).toBe('not approved');
+  const afterDenial = await reviewedStreamInput(engine, originalInput, 'denied-brief');
+  expect(afterDenial.prompt).toBe(originalInput.prompt);
   let spawned: any;
   await handlers['agent.spawn'](engine,
     { tool_use_id: 'denied-brief', prompt: originalInput.prompt },
@@ -200,7 +204,6 @@ test('a denied review clears the routed brief before a later spawn', async () =>
     async (event: any) => { later = event; return { result: 'ok' }; });
   expect(later.prompt).toBe(originalInput.prompt);
 });
-
 test('a denied spawn clears its brief before another attempt', {
   options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
 }, async ($, on) => {
@@ -324,6 +327,7 @@ for (const [name, value] of [
   }, async ($, on) => {
     mock.clock(on);
     let routed = 0;
+    on('prompt.submit', (_$, e) => ({ text: e.text }));
     on('env.get', ($, e) => ({ value: e.name === name ? value : undefined }));
     on('session.id', () => ({ value: 'session-1' }));
     on('session.model', () => ({ value: 'root' }));
@@ -336,6 +340,7 @@ for (const [name, value] of [
       yield { kind: 'stop', stopReason: 'tool_use', usage: null };
       return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: 'Agent', input: originalInput }], stopReason: 'tool_use', usage: null };
     });
+    await $.prompt.submit({ text: 'fix the parser' });
     const chunks: any[] = [];
     for await (const chunk of $.turn.step({ turnId: `optout-${name}`, index: 0, model: 'root', messageCount: 1 })) chunks.push(chunk);
     expect(JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json).prompt).toBe(originalInput.prompt);
@@ -481,20 +486,22 @@ test('skipped submissions leave the remembered request in place', {
   on('prompt.submit', (_$, e) => ({ text: e.text }));
   on('turn.complete', () => ({ text: '' }));
   on('turn.step', async function* (_$, e) {
-    yield { kind: 'tool', index: 0, id: 'skip-rules-spawn', name: 'Agent' };
+    yield { kind: 'tool', index: 0, id: e.turnId === 'skip-turn' ? 'skip-rules-spawn' : `${e.turnId}-spawn`, name: 'Agent' };
     yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
     yield { kind: 'stop', stopReason: 'tool_use', usage: null };
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
   });
   await $.prompt.submit({ text: 'fix the parser' });
-  // A meta expansion never reaches the model, and the routed spawn's completion
-  // notice answers this turn rather than starting a request of its own, so neither
-  // displaces the remembered request.
+  // A meta expansion never reaches the model, so it never displaces the request.
   await $.prompt.submit({ text: 'a meta expansion', isMeta: true });
   const reviewed = await registeredStreamInput($, 'skip-turn');
+  expect(reviewed.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+  // The routed spawn's completion notice answers this turn rather than starting a
+  // request of its own, so the request the next turn's briefs quote is unchanged.
   await $.prompt.submit({ text: '<task-notification><task-id>task-1</task-id><tool-use-id>skip-rules-spawn</tool-use-id>done</task-notification>' });
-  expect(reviewed.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
-  expect(reviewed.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+  await $.turn.complete({ answer: '', isAborted: false });
+  const after = await registeredStreamInput($, 'after-notice');
+  expect(after.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
 });
 test('a blocked submission never displaces the request', {
   options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
@@ -612,15 +619,16 @@ test('a pasted notification is a new request, and no submission keeps briefs clo
   options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
 }, async ($, on) => {
   mock.clock(on);
+  let routes = 0;
   let routed: string | undefined;
   on('session.id', () => ({ value: 'session-1' }));
   on('session.model', () => ({ value: 'root' }));
   on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
   on('env.get', () => ({ value: undefined }));
-  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+  on('process.run', () => { routes += 1; return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
     model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
     prompt: routed ?? '<task-notification><task-id>t</task-id><tool-use-id>unrouted-id</tool-use-id>x</task-notification>\n\nParent note: inspect the parser',
-  }) } }));
+  }) } }; });
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
   on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
@@ -635,6 +643,8 @@ test('a pasted notification is a new request, and no submission keeps briefs clo
   // stream keeps the parent's own prompt.
   const closed = await registeredStreamInput($, 'closed-turn');
   expect(closed.prompt).toBe(originalInput.prompt);
+  // The router still ran, so the drop is the pinning, not a silent no-route.
+  expect(routes).toBe(1);
   // Notification text that names no routed spawn is text a person pasted: the task
   // file treats it as a new request, so a brief quoting it routes.
   await $.prompt.submit({ text: '<task-notification><task-id>t</task-id><tool-use-id>unrouted-id</tool-use-id>x</task-notification>' });
@@ -1051,32 +1061,66 @@ test('malformed routed briefs keep the reviewed stream prompt', async () => {
   expect(bad.length).toBe(0);
 });
 
-for (const [name, value] of [
-  ['CLAUDE_CODE_AUTO_MODE_SERVER', '1'],
-  ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '0'],
-  ['DISABLE_TELEMETRY', '1'],
-  ['DO_NOT_TRACK', ' Yes '],
-] as const) {
-  test(`${name} keeps the original reviewed prompt`, {
-    options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
-  }, async ($, on) => {
-    mock.clock(on);
-    let routed = 0;
-    on('env.get', ($, e) => ({ value: e.name === name ? value : undefined }));
-    on('session.id', () => ({ value: 'session-1' }));
-    on('session.model', () => ({ value: 'root' }));
-    on('process.run', () => { routed += 1; return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'sonnet', rationale: '', prompt: 'fix the parser\n\nParent note: inspect the parser',
-    }) } }; });
-    on('turn.step', async function* ($, e) {
-      yield { kind: 'tool', index: 0, id: `optout-${name}`, name: 'Agent' };
-      yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
-      yield { kind: 'stop', stopReason: 'tool_use', usage: null };
-      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: 'Agent', input: originalInput }], stopReason: 'tool_use', usage: null };
-    });
-    const chunks: any[] = [];
-    for await (const chunk of $.turn.step({ turnId: `optout-${name}`, index: 0, model: 'root', messageCount: 1 })) chunks.push(chunk);
-    expect(JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json).prompt).toBe(originalInput.prompt);
-    expect(routed).toBe(0);
+test('a rewritten submission is remembered as the text the model runs', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: 'the rewritten request\n\nParent note: inspect the parser',
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+  on('prompt.submit', (_$, e) => ({ text: e.text === 'rewrite me' ? 'the rewritten request' : e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: `${e.turnId}-spawn`, name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
   });
-}
+  // A later hook rewrites the submission before the model runs it; the task file
+  // saves the text the model runs, so briefs quote the rewritten request.
+  await $.prompt.submit({ text: 'rewrite me' });
+  const reviewed = await registeredStreamInput($, 'rewrite-turn');
+  expect(reviewed.prompt).toBe('the rewritten request\n\nParent note: inspect the parser');
+});
+
+test('a fork spawn its routing gates skip still has its notice recognised', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: 'fix the parser\n\nParent note: inspect the parser',
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: `${e.turnId}-spawn`, name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(e.turnId === 'fork-turn' ? { ...originalInput, subagent_type: 'fork' } : originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  // The fork call is never routed, so its stream keeps the original prompt, but its
+  // completion notice still answers this turn rather than starting a request.
+  const forked = await registeredStreamInput($, 'fork-turn');
+  expect(forked.prompt).toBe(originalInput.prompt);
+  await $.prompt.submit({ text: '<task-notification><task-id>task-1</task-id><tool-use-id>fork-turn-spawn</tool-use-id>done</task-notification>' });
+  await $.turn.complete({ answer: '', isAborted: false });
+  const after = await registeredStreamInput($, 'after-fork-notice');
+  expect(after.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+});

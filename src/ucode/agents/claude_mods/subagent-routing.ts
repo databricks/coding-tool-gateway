@@ -50,10 +50,17 @@ let mainTurnActive = false
 // earlier request rather than starting one, so it never becomes the remembered
 // request. Text a person types or pastes never matches a routed spawn.
 const ROUTED_TASK_NOTIFICATION = /^<task-notification>\s*<task-id>[^<]+<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]+)<\/tool-use-id>[\s\S]*<\/task-notification>\s*$/
+// Every main-thread orchestrated spawn's tool-use id, noted before routing decides
+// anything, matching the task file's note_spawn: a fork or resume spawn, or one the
+// routing gates skip, still has its completion notice recognised.
+const spawnedToolUses = new Set<string>()
+export function noteSpawnedToolUse(toolUseId: unknown): void {
+  if (typeof toolUseId === 'string' && toolUseId) spawnedToolUses.add(toolUseId)
+}
 export function isRoutedTaskNotification(text: unknown): boolean {
   if (typeof text !== 'string') return false
   const routed = ROUTED_TASK_NOTIFICATION.exec(text)
-  return routed !== null && (records.has(routed[1]) || attempted.has(routed[1]))
+  return routed !== null && spawnedToolUses.has(routed[1])
 }
 export function rememberSessionUserPrompt(text: unknown): void {
   const clean = typeof text === 'string' ? text.trim() : ''
@@ -609,6 +616,9 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
   const release = async function* (): AsyncGenerator<any> {
     const inputs = new Map<number, Record<string, any>>()
     for (const [index, call] of calls) {
+      // Streamed orchestrated spawns are noted before any routing gate, like the
+      // tool.call path, so their completion notices are recognised either way.
+      if (!step.agentId && (call.tool === 'Agent' || call.tool === 'Task')) noteSpawnedToolUse(call.id)
       try { inputs.set(index, JSON.parse(call.json || '{}')) } catch { /* leave the call as the model wrote it */ }
     }
     const rewritten = new Map<number, string>()
@@ -679,12 +689,14 @@ export const registerSubagentRouting = (
   queuedSubmissions = []
   mainTurnActive = false
   activeMainTurn = undefined
+  spawnedToolUses.clear()
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
+    noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
     const refusal = await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
       settings: { read: () => $.settings.read() },

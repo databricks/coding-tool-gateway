@@ -890,7 +890,11 @@ export function register(on: On, options: PluginOptions): void {
       : 'request';
     await savingsPromptSubmit($, e, auto);
     const result = await next(e);
-    if (submission === 'request') rememberSessionUserPrompt(e.text);
+    // The task file saves the text the model runs, so a rewritten submission is
+    // remembered as its surviving text, never the text it was typed as.
+    const survived = typeof (result as { text?: unknown } | undefined)?.text === 'string'
+      ? (result as { text: string }).text : e.text;
+    if (submission === 'request') rememberSessionUserPrompt(survived);
     else if (submission === 'aux') rememberSessionAuxPrompt();
     return result;
   });
