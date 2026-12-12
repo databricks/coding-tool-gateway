@@ -820,6 +820,7 @@ def stallable_router(metrics_recorder):
     stalls = {"validations": [], "release": Event(), "hurry": Event(), "validate_status": []}
     requests = []
     completions = []
+    validate_completions = []
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -827,10 +828,12 @@ def stallable_router(metrics_recorder):
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
             requests.append(self.path)
+            validate = self.path.endswith("routes:validate")
             done = Event()
             completions.append(done)
+            if validate:
+                validate_completions.append(done)
             try:
-                validate = self.path.endswith("routes:validate")
                 stalled = validate and bool(stalls["validations"])
                 pace = stalls["validations"].pop(0) if stalled else 0
                 body = json.dumps(
@@ -853,7 +856,7 @@ def stallable_router(metrics_recorder):
                             self.wfile.write(body[index + 1 :])
                             return
                 elif stalled and pace == AFTER_FIRST_VALIDATION:
-                    completions[0].wait(5)
+                    validate_completions[0].wait(5)
                     self.wfile.write(body)
                 elif stalled:
                     for index, byte in enumerate(body):

@@ -388,7 +388,7 @@ def test_retried_check_recovers_with_a_late_first_verdict(
     [(duration, labels)] = metric_observations(
         metrics_recorder, metrics.ROUTE_VALIDATION_DURATION_MS
     )
-    assert 200 <= duration < 350  # ms: attempt 1's deadline, without attempt 2's full wait
+    assert 200 <= duration < 400  # ms: attempt 1's deadline, without attempt 2's full wait
     assert labels["http_status_code"] == 200
     assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
 

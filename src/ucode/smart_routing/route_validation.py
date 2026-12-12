@@ -381,13 +381,16 @@ def _check_route_options_with_retry(
                 until=first_landed_a_verdict,
             )
     if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
-        # A late real verdict from either attempt (freshest first) beats a double timeout.
+        # A late real verdict from either attempt (freshest first) beats a double timeout; a
+        # definitive HTTP rejection stops the search, an inconclusive transport failure does not.
         for late in (second.get("response"), first.get("response")):
             if not isinstance(late, tuple):
                 continue
             if _failure_reason(late[0], late[1]) is None:
                 payload, diagnostics, reason = late[0], None, None
-            break
+                break
+            if isinstance(late[1], str) and HTTP_STATUS_PATTERN.match(late[1]):
+                break
     if reason and reason not in (ROUTE_VALIDATION_TIMED_OUT, CHECK_FAILED_REASON):
         metrics.failure("routes_validate", reason, continued_with_fallback=True)
     # The probes are measurement-isolated, so the final attempt's status labels this
