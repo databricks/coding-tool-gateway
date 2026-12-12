@@ -987,15 +987,19 @@ class TestLaunchCodex:
 
         assert session.exists()
 
-    def test_app_server_root_rejects_foreign_ownership(self, tmp_path, monkeypatch):
-        foreign_uid = tmp_path.stat().st_uid + 1
-        root = tmp_path / f"ug-codex-app-server-{foreign_uid}"
-        root.mkdir(mode=0o700)
+    @pytest.mark.parametrize("unsafe", ["foreign-owner", "group-writable"])
+    def test_app_server_root_rejects_unsafe_roots(self, tmp_path, monkeypatch, unsafe):
+        owner_uid = tmp_path.stat().st_uid
+        session_uid = owner_uid + 1 if unsafe == "foreign-owner" else owner_uid
+        root = tmp_path / f"ug-codex-app-server-{session_uid}"
+        root.mkdir()
+        if unsafe == "group-writable":
+            root.chmod(0o777)
         sentinel = root / "keep"
         sentinel.write_text("do not delete")
         monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
         monkeypatch.setattr(
-            session_env, "os", SimpleNamespace(name="posix", getuid=lambda: foreign_uid)
+            session_env, "os", SimpleNamespace(name="posix", getuid=lambda: session_uid)
         )
 
         with pytest.raises(PermissionError):
@@ -1015,9 +1019,11 @@ class TestLaunchCodex:
             (directory / ".codex-app-server.pid").write_text("424242")
         monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
         monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
-        monkeypatch.setattr(
-            session_env.os, "kill", lambda *_args: (_ for _ in ()).throw(ProcessLookupError())
-        )
+
+        def dead(_pid):
+            raise ProcessLookupError
+
+        monkeypatch.setattr(session_env, "_process_alive", dead)
         remove = session_env.shutil.rmtree
 
         def remove_session(path):
@@ -1036,6 +1042,57 @@ class TestLaunchCodex:
             for _, metric, _, labels in metrics_recorder.pending
             if metric == v2.metrics.UG_CLI_ERROR
         )
+
+    def test_pruning_preserves_a_session_with_a_live_foreign_process(self, tmp_path, monkeypatch):
+        root = tmp_path / "sessions"
+        root.mkdir()
+        session = root / "ug-session-env-foreign-live"
+        session.mkdir()
+        (session / ".codex-app-server.pid").write_text("424242")
+        (session / "orchestrator-task-example").write_text("private prompt")
+        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
+
+        def foreign_live(_pid):
+            raise PermissionError
+
+        monkeypatch.setattr(session_env, "_process_alive", foreign_live)
+
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert (session / "orchestrator-task-example").read_text() == "private prompt"
+
+    def test_pruning_never_follows_symlinked_session_entries(
+        self, tmp_path, monkeypatch, metrics_recorder
+    ):
+        root = tmp_path / "sessions"
+        root.mkdir()
+        target = tmp_path / "keep"
+        target.mkdir()
+        (target / ".codex-app-server.pid").write_text("424242")
+        (target / "orchestrator-task-example").write_text("private prompt")
+        link = root / "ug-session-env-link"
+        link.symlink_to(target, target_is_directory=True)
+        aliased = root / "ug-session-env-aliased"
+        aliased.mkdir()
+        (aliased / "orchestrator-task-example").write_text("private prompt")
+        planted = root / "planted-pid"
+        planted.write_text("424242")
+        (aliased / ".codex-app-server.pid").symlink_to(planted)
+        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
+
+        def dead(_pid):
+            raise ProcessLookupError
+
+        monkeypatch.setattr(session_env, "_process_alive", dead)
+
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert (target / "orchestrator-task-example").read_text() == "private prompt"
+        assert (aliased / "orchestrator-task-example").read_text() == "private prompt"
+        assert link.is_symlink()
+        assert not metrics_recorder.pending
 
     @pytest.mark.parametrize(
         ("step", "error_type", "error_code"),
@@ -1059,13 +1116,7 @@ class TestLaunchCodex:
         )
         uid = tmp_path.stat().st_uid
         monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
-        monkeypatch.setattr(
-            session_env,
-            "os",
-            SimpleNamespace(
-                name="nt", environ=os.environ, getuid=lambda: uid, getpid=os.getpid, kill=os.kill
-            ),
-        )
+        monkeypatch.setattr(session_env.os, "getuid", lambda: uid, raising=False)
         monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
         result = self._run_app_server_launch_case(
             tmp_path,
@@ -1148,12 +1199,12 @@ class TestLaunchCodex:
 
         monkeypatch.setattr(Path, "glob", scoped_glob)
 
-        def check_process(pid, _signal):
+        def check_process(pid):
             if pid == 424242:
                 raise ProcessLookupError
             assert pid == 424243
 
-        monkeypatch.setattr(session_env.os, "kill", check_process)
+        monkeypatch.setattr(session_env, "_process_alive", check_process)
         monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
         result = self._run_app_server_launch_case(
             tmp_path,
