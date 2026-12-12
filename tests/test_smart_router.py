@@ -60,20 +60,17 @@ def test_explorer_filter_empty_menu_uses_root_fallback(monkeypatch, tmp_path):
     assert pick is not None and pick.model == "root"
 
 
-def test_explorer_filter_log_rotates_at_one_mib(monkeypatch, tmp_path):
+def test_explorer_filter_log_keeps_a_bounded_tail(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     log = tmp_path / orchestrator.EXPLORER_FILTER_LOG
-    backup = log.with_name(log.name + ".1")
-    previous = b"x" * (1024 * 1024 + 1)
-    log.write_bytes(previous)
-    backup.write_text("old backup")
 
-    orchestrator._record_explorer_filter({"session_id": "s1"}, ["model"], fallback=False)
+    for index in range(orchestrator._EXPLORER_FILTER_MAX_ENTRIES + 5):
+        orchestrator._record_explorer_filter({"session_id": f"s{index}"}, ["model"], fallback=False)
 
-    assert backup.read_bytes() == previous
-    record = json.loads(log.read_text())
-    assert record["offered"] == ["model"]
-    assert record["fallback_root_model"] is False
+    entries = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(entries) == orchestrator._EXPLORER_FILTER_MAX_ENTRIES
+    assert entries[0]["session_id"] == "s5"
+    assert entries[-1]["session_id"] == f"s{orchestrator._EXPLORER_FILTER_MAX_ENTRIES + 4}"
 
 
 @pytest.mark.parametrize(
