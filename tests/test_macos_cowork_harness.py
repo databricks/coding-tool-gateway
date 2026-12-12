@@ -5984,9 +5984,13 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
     elif failure == "exit-after-last":
         with pytest.raises(RuntimeError, match="Shared Desktop exited"):
             harness.probe.finish_desktop_session()
-    elif failure not in connector_timeout_modes:
+    else:
         harness.probe.finish_desktop_session()
-    if failure not in {"exit-after-last", "last-quarantine"} | connector_timeout_modes:
+    if failure in connector_timeout_modes:
+        # The failed mcp step already stopped the shared Desktop and cleared its state.
+        assert not (harness.root / "cowork-desktop-session/state.json").exists()
+        assert current_app[0].stopped
+    elif failure not in {"exit-after-last", "last-quarantine"}:
         cleanup = json.loads((harness.probe.EVIDENCE / "desktop-session-cleanup.json").read_text())
         assert cleanup["vmStartupAfterCleanup"]["eventTypes"] == [
             "startup_complete",

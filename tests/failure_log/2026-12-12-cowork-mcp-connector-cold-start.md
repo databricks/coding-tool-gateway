@@ -12,10 +12,12 @@ same second; the relay exited, Desktop logged `Connection closed` and parked the
 connector, and Desktop's lazy retry never fired within the 300s connector deadline.
 Inference passed in the same probe, so the desktop and gateway were healthy.
 
-Fix: before each Desktop launch in an MCP lane, `warm_shared_backend` answers one MCP
+Fix: before each Desktop launch in an MCP lane, `warm_shared_backend` sends one MCP
 `initialize` through the profile's own connector command (via the existing
-`mcp-connect-check.py`), so the shared backend is already running — and the
-interpreter cache warm — before the VM contention begins. A failed warm-up is
+`mcp-connect-check.py`; the checker closes stdin after sending it, so a recorded
+initialize reply is best-effort evidence — the warm-up only needs the backend to
+start) so the shared backend is already running — and the interpreter cache warm —
+before the VM contention begins. A failed warm-up is
 evidence-only (`mcp-warmup.json`) and never fails the launch. Residual failures keep
 the connector-trace capture from this PR; the trace window now starts at the shared
 Desktop launch (persisted through the saved session) instead of the mcp step, so

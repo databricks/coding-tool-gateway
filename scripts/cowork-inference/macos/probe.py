@@ -932,6 +932,9 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         saved_session_discarded = True
                         vm_checkpoint = None
                         saved = None
+                        # The saved Desktop is replaced by a fresh launch; its trace
+                        # window must not leak into the replacement launch.
+                        mcp_state = {} if MCP_SERVICE else None
             elif capability != "inference" and not saved_session_discarded:
                 stop_desktop_processes()
         if capability == "inference":

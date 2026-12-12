@@ -28,10 +28,8 @@ def log_checkpoint(log):
 
 
 def warm_shared_backend(evidence, profile_path, server_name):
-    """Warm the profile connector before Desktop competes for startup resources
-    (see tests/failure_log/2026-12-12-cowork-mcp-connector-cold-start.md);
-    failures are evidence-only.
-    """
+    """Warm the shared backend before Desktop launches; failures are evidence-only
+    (see tests/failure_log/2026-12-12-cowork-mcp-connector-cold-start.md)."""
     try:
         check = process.run(
             [
