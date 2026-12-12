@@ -25,6 +25,7 @@ connector_readiness = runpy.run_path(str(Path(__file__).parents[1] / "connector-
 ConnectorTimeout = connector_readiness["ConnectorTimeout"]
 wait_for_connector = connector_readiness["wait_for_connector"]
 log_checkpoint = connector_readiness["log_checkpoint"]
+warm_shared_backend = connector_readiness["warm_shared_backend"]
 FIXTURE = json.loads((Path(__file__).parents[1] / "task-fixture.json").read_text())
 PLUGIN_ID = FIXTURE["pluginId"]
 # Desktop may ask before a connector tool's first use; the prompt label is not pinned.

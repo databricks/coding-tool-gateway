@@ -819,8 +819,6 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
     started_ms = int(datetime.now(UTC).timestamp() * 1000)
-    if mcp_state is not None:
-        started_ms = mcp_state.setdefault("traceStartedMs", started_ms)
     baseline_evidence = EVIDENCE
     if capability != "inference":
         EVIDENCE = baseline_evidence / capability
@@ -975,6 +973,11 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 task = tasks.prepare_task(capability, sys.modules[__name__])
                 save("task.json", json.dumps(task, indent=2))
             report.update(capability=capability, passed=False, submitted=False)
+        if mcp_state is not None:
+            # Desktop parks the managed connector during the launching step, before
+            # any mcp step starts, so the trace window must cover the whole shared
+            # Desktop launch, not just the current step.
+            started_ms = mcp_state.setdefault("traceStartedMs", started_ms)
         if capability == "mcp":
             log_offset, log_prefix = (
                 mcp_state["checkpoint"]
@@ -1005,6 +1008,13 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                     log_offset, log_prefix = tasks.log_checkpoint(desktop_log)
                     if mcp_state is not None:
                         mcp_state["checkpoint"] = (log_offset, log_prefix)
+                if MCP_SERVICE:
+                    # Desktop connects the managed connector during launch; a cold
+                    # backend spawn racing the VM boot is what parks the connector
+                    # (see warm_shared_backend), so warm it first.
+                    tasks.warm_shared_backend(
+                        EVIDENCE, Path.home() / DESKTOP_PROFILE, tasks.FIXTURE["mcpServer"]
+                    )
                 shutdown_confirmed = False
                 flags = (
                     os.O_WRONLY

@@ -11,6 +11,11 @@ class ProbeStopped(TimeoutError):
     pass
 
 
+# Runtime directories hold one entry per proxy identity; the limit keeps connector-trace
+# discovery bounded on machines that accumulated many.
+_TRACE_DIRECTORY_LIMIT = 1024
+
+
 def process_group_members(snapshot, group):
     members = []
     count = 0
@@ -79,9 +84,18 @@ def _trace_mtime(path):
         return 0
 
 
-def _transport_logs(root, scan_errors):
+def _transport_logs(root, scan_errors, scan_truncated, root_status):
+    """Enumerate transport logs; root_status distinguishes a missing root from an empty one."""
+    # Enumeration stays bounded: directories beyond the limit are flagged rather than
+    # scanned, so a machine with many historical runtime directories cannot make the
+    # failure path hang.
+    observed = 0
     try:
         for directory in root.iterdir():
+            observed += 1
+            if observed > _TRACE_DIRECTORY_LIMIT:
+                scan_truncated[0] = True
+                break
             try:
                 for path in directory.iterdir():
                     if path.name in {"transport.log", "transport.log.1"}:
@@ -95,16 +109,23 @@ def _transport_logs(root, scan_errors):
     except ProbeStopped:
         raise
     except FileNotFoundError:
-        pass
+        root_status[0] = "missing"
     except OSError:
+        root_status[0] = "unreadable"
         scan_errors[0] += 1
+    else:
+        root_status[0] = "present"
 
 
 def capture_connector_trace(root, evidence, started_ms):
     """Retain bounded proxy lifecycle metadata when connector readiness fails."""
     ended_ms = int(datetime.now(UTC).timestamp() * 1000)
     scan_errors = [0]
-    paths = heapq.nlargest(33, _transport_logs(root, scan_errors), key=_trace_mtime)
+    scan_truncated = [False]
+    root_status = [None]
+    paths = heapq.nlargest(
+        33, _transport_logs(root, scan_errors, scan_truncated, root_status), key=_trace_mtime
+    )
     events = []
     sources = {}
     unreadable = 0
@@ -209,10 +230,11 @@ def capture_connector_trace(root, evidence, started_ms):
         "jobUrl": None,
         "pythonVersion": platform.python_version(),
         "windowStartMs": started_ms,
+        "traceRoot": root_status[0],
         "filesObserved": min(len(paths), 32),
         "filesUnreadable": unreadable,
         "scanErrors": scan_errors[0],
-        "truncated": truncated,
+        "truncated": truncated or scan_truncated[0],
         "events": [event for _, _, event in sorted(events)],
     }
     (evidence / "connector-trace.json").write_text(json.dumps(result), encoding="utf-8")

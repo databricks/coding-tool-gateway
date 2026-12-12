@@ -14,6 +14,8 @@ from ucode.mcp_proxy_daemon import _log_diagnostic
 DIAGNOSTICS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos/diagnostics.py"
 diagnostics = runpy.run_path(str(DIAGNOSTICS))
 capture_connector_trace = diagnostics["capture_connector_trace"]
+READINESS = DIAGNOSTICS.parents[1] / "connector-readiness.py"
+warm_shared_backend = runpy.run_path(str(READINESS))["warm_shared_backend"]
 
 
 def test_connector_failure_artifact_keeps_correlated_metadata_without_payloads(tmp_path):
@@ -60,6 +62,7 @@ def test_connector_failure_artifact_keeps_correlated_metadata_without_payloads(t
     artifact = (evidence / "connector-trace.json").read_text()
     result = json.loads(artifact)
     assert result["event"] == "connector_readiness_failure"
+    assert result["traceRoot"] == "present"
     assert result["filesObserved"] == 1
     assert [event["event"] for event in result["events"]] == ["request_start", "transport"]
     assert all(event["session_id"] == session_id for event in result["events"])
@@ -74,9 +77,25 @@ def test_connector_failure_artifact_reports_missing_transport_logs(tmp_path):
     capture_connector_trace(tmp_path / "missing", tmp_path, 0)
 
     result = json.loads((tmp_path / "connector-trace.json").read_text())
+    assert result["traceRoot"] == "missing"
     assert result["filesObserved"] == 0
     assert result["events"] == []
     assert result["truncated"] is False
+
+
+def test_connector_trace_bounds_runtime_directory_discovery(tmp_path):
+    limit = diagnostics["_TRACE_DIRECTORY_LIMIT"]
+    root = tmp_path / "proxy"
+    for index in range(limit + 1):
+        (root / str(index)).mkdir(parents=True)
+    (root / "0" / "transport.log").write_text("")
+
+    capture_connector_trace(root, tmp_path, 0)
+
+    result = json.loads((tmp_path / "connector-trace.json").read_text())
+    assert result["traceRoot"] == "present"
+    assert result["truncated"] is True
+    assert result["filesObserved"] <= 1
 
 
 def test_connector_trace_reports_unreadable_files(tmp_path):
@@ -147,6 +166,49 @@ def test_connector_timeout_is_a_distinct_runtime_error(tmp_path):
     log.write_text("")
     with pytest.raises(readiness["ConnectorTimeout"], match="web_search connector did not connect"):
         readiness["wait_for_connector"](log, 0, "", time.monotonic() - 1)
+
+
+def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tmp_path):
+    responder = tmp_path / "responder.py"
+    responder.write_text(
+        "import sys\n"
+        "sys.stdin.readline()\n"
+        'sys.stdout.write(\'{"id": 1, "result": {"serverInfo": {}}}\')\n'
+    )
+    profile = tmp_path / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "managedMcpServers": [
+                    {"name": "web_search", "command": sys.executable, "args": [str(responder)]}
+                ]
+            }
+        )
+    )
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+
+    warm_shared_backend(evidence, profile, "web_search")
+
+    report = json.loads((evidence / "mcp-warmup.json").read_text())
+    assert report["fullEnvironment"]["initialized"] is True
+    assert report["defaultEnvironment"]["initialized"] is True
+
+
+def test_warm_shared_backend_records_unavailable_connector_without_raising(tmp_path):
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    empty_profile = tmp_path / "empty-profile.json"
+    empty_profile.write_text(json.dumps({"managedMcpServers": []}))
+
+    warm_shared_backend(evidence, empty_profile, "web_search")
+    first = (evidence / "mcp-warmup.json").read_text()
+    assert first.strip()
+
+    warm_shared_backend(evidence, tmp_path / "absent-profile.json", "web_search")
+    second = (evidence / "mcp-warmup.json").read_text()
+    assert second.strip()
+    assert "Traceback" in second  # the missing profile surfaces as the check's own failure
 
 
 def test_capture_failure_is_reported_without_raising(tmp_path):

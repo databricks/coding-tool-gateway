@@ -11,6 +11,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -5459,6 +5460,8 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
         "handoff-routing-bootstrap-readiness",
         "handoff-stop",
         "handoff-clear",
+        "connector-timeout",
+        "connector-timeout-capture-fail",
     ],
 )
 def test_job_reuses_one_desktop_across_independently_reported_checks(
@@ -5689,6 +5692,12 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
 
     def wait_connector(path, offset, prefix, deadline):
         connector_observations.append(path.read_bytes()[offset:])
+        if failure in {"connector-timeout", "connector-timeout-capture-fail"}:
+            raise tasks.ConnectorTimeout(
+                "web_search connector did not connect within the task deadline; "
+                "last connector failure: parked for retry "
+                "{ name: 'web_search', error: 'Connection closed' }"
+            )
         return actual_wait_for_connector(path, offset, prefix, deadline)
 
     monkeypatch.setattr(tasks, "wait_for_connector", wait_connector)
@@ -5789,18 +5798,53 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
     elif failure == "vm-failed":
         with vm_log.open("a") as output:
             output.write("2026-12-10 01:01:00 [info] [VM:start] Startup failed\n")
+    connector_timeout_modes = {"connector-timeout", "connector-timeout-capture-fail"}
     for capability in ("skill", "routing-on", "routing-off", "mcp"):
         private = harness.root / capability
         private.mkdir()
+        connector_step_started_ms = None
+        if capability == "mcp" and failure in connector_timeout_modes:
+            # The shared-launch proxy session predates this step; its trace events must
+            # survive the connector-timeout capture window.
+            connector_step_started_ms = int(time.time() * 1000)
+            proxy = harness.root / ".ucode/mcp-proxy/warm-runtime"
+            proxy.mkdir(parents=True)
+            (proxy / "transport.log").write_text(
+                "mcp-diagnostic "
+                + json.dumps(
+                    {
+                        "event": "session_start",
+                        "session_id": "0123456789abcdef",
+                        "timestamp_ms": connector_step_started_ms,
+                    }
+                )
+                + "\n"
+            )
+            if failure == "connector-timeout-capture-fail":
+                (harness.probe.EVIDENCE / "mcp/connector-trace.json").mkdir(parents=True)
         result = harness.probe.main(private, capability)
         failed_check = (
             failure == capability
             or (failure == "assertion" and capability == "skill")
             or (failure == "last-quarantine" and capability == "mcp")
+            or (failure in connector_timeout_modes and capability == "mcp")
         )
         assert result == int(failed_check)
         report = json.loads((harness.probe.EVIDENCE / capability / "result.json").read_text())
         assert report["responseAsserted"] is not failed_check
+        if capability == "mcp" and failure in connector_timeout_modes:
+            assert "did not connect within the task deadline" in report["error"]
+            assert report["submitted"] is False
+            assert "mcp" not in performed
+            if failure == "connector-timeout":
+                trace = json.loads(
+                    (harness.probe.EVIDENCE / "mcp/connector-trace.json").read_text()
+                )
+                assert [event["event"] for event in trace["events"]] == ["session_start"]
+                assert trace["traceRoot"] == "present"
+                assert trace["windowStartMs"] < connector_step_started_ms
+            else:
+                assert report["connectorTraceCapture"] == "unavailable"
         if failure == "assertion" and capability == "skill":
             assert report["error"] == "skill assertion failed"
             assert report["sessionRetainedAfterFailure"] is True
@@ -5869,12 +5913,18 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
         assert performed.count("skill") == 1
     assert all(app.stopped for app in launches[:-1])
     skill_task_started = True
-    assert performed == ["file"] + (["skill"] if skill_task_started else []) + [
-        "routing-on",
-        "session-toggles",
-        "routing-off",
-        "mcp",
-    ]
+    expected_performed = (
+        ["file"]
+        + (["skill"] if skill_task_started else [])
+        + [
+            "routing-on",
+            "session-toggles",
+            "routing-off",
+        ]
+    )
+    if failure not in connector_timeout_modes:
+        expected_performed.append("mcp")
+    assert performed == expected_performed
     replacement_check = (
         "skill"
         if failure
@@ -5902,6 +5952,8 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
     for capability in ("skill", "routing-on", "routing-off", "mcp"):
         if capability == "skill" and not skill_task_started:
             continue
+        if capability == "mcp" and failure in connector_timeout_modes:
+            continue  # The connector gate stops the mcp step before its task screen.
         expected_new_tasks.append(capability)
         if capability == replacement_check:
             expected_new_tasks.append(capability)
@@ -5921,9 +5973,9 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
     elif failure == "exit-after-last":
         with pytest.raises(RuntimeError, match="Shared Desktop exited"):
             harness.probe.finish_desktop_session()
-    else:
+    elif failure not in connector_timeout_modes:
         harness.probe.finish_desktop_session()
-    if failure not in {"exit-after-last", "last-quarantine"}:
+    if failure not in {"exit-after-last", "last-quarantine"} | connector_timeout_modes:
         cleanup = json.loads((harness.probe.EVIDENCE / "desktop-session-cleanup.json").read_text())
         assert cleanup["vmStartupAfterCleanup"]["eventTypes"] == [
             "startup_complete",
