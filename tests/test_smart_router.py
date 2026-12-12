@@ -1348,7 +1348,7 @@ def test_core_disabled_orchestrator_still_dedupes_a_legacy_hook(monkeypatch, tmp
     # still routes spawns and a legacy PreToolUse hook must not route them twice.
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     kwargs = {
         "workspace": "https://example.com",
         "token": "token",
