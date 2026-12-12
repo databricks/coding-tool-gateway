@@ -1,0 +1,121 @@
+"""Capture bounded native test process metadata when a command times out."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+from itertools import islice
+from pathlib import Path
+
+
+def _process_snapshot(pid: int) -> tuple[list[dict], bool]:
+    processes = []
+    pending = [pid]
+    seen = set()
+    truncated = False
+    deadline = time.monotonic() + 0.2
+    # shortcut: cap the snapshot at 32 processes and 64 threads; raise limits if truncated.
+    while pending and len(seen) < 32 and time.monotonic() < deadline:
+        current = pending.pop(0)
+        if current in seen:
+            continue
+        seen.add(current)
+        proc = Path(f"/proc/{current}")
+        try:
+            fields = (proc / "stat").read_text().rpartition(")")[2].split()
+            processes.append(
+                {
+                    "pid": current,
+                    "parent_pid": int(fields[1]),
+                    "state": fields[0],
+                    "cpu_ticks": int(fields[11]) + int(fields[12]),
+                }
+            )
+            for index, task in enumerate(islice((proc / "task").iterdir(), 65)):
+                if index == 64 or time.monotonic() >= deadline:
+                    truncated = True
+                    break
+                try:
+                    children = (task / "children").read_text().split()
+                    truncated |= len(children) > 32
+                    pending.extend(int(child) for child in children[:32] if child.isdecimal())
+                except OSError:
+                    continue
+        except (OSError, IndexError, ValueError):
+            continue
+    return processes, truncated or bool(pending)
+
+
+def _safe_env(name: str, pattern: str) -> str | None:
+    value = os.environ.get(name, "")
+    return value if re.fullmatch(pattern, value) else None
+
+
+def run_native_mod_command(
+    args: list[str], *, command: str, test_name: str, timeout: float, diagnostics_dir: Path | None
+) -> subprocess.CompletedProcess:
+    if diagnostics_dir is None:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+
+    started = time.time()
+    with subprocess.Popen(
+        args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            observed = time.time()
+            try:
+                snapshot, truncated = _process_snapshot(process.pid)
+            except Exception:
+                snapshot, truncated = None, None
+            process.kill()
+            if os.name == "nt":
+                process.communicate()
+            else:
+                process.wait()
+            try:
+                diagnostics_dir.mkdir(parents=True, exist_ok=True)
+                run_id = _safe_env("GITHUB_RUN_ID", r"\d{1,20}")
+                repository = _safe_env("GITHUB_REPOSITORY", r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+                payload = {
+                    "event": "timeout",
+                    "started_at": started,
+                    "observed_at": observed,
+                    "run_id": run_id,
+                    "run_url": (
+                        f"https://github.com/{repository}/actions/runs/{run_id}"
+                        if repository and run_id
+                        else None
+                    ),
+                    "run_attempt": _safe_env("GITHUB_RUN_ATTEMPT", r"\d{1,10}"),
+                    "job": _safe_env("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
+                    "job_id": None,
+                    "commit": _safe_env("GITHUB_SHA", r"[0-9a-f]{40}"),
+                    "native_version": _safe_env("UCODE_TEST_CLAUDE_VERSION", r"[0-9.]{1,32}"),
+                    "command": command,
+                    "test_file": test_name,
+                    "worker": _safe_env("PYTEST_XDIST_WORKER", r"gw\d{1,5}"),
+                    "request_id": None,
+                    "session_id": None,
+                    "pid": process.pid,
+                    "procfs_available": Path("/proc/self/stat").exists(),
+                    "processes": snapshot,
+                    "process_snapshot_truncated": truncated,
+                    "cpu_ticks_per_second": os.sysconf("SC_CLK_TCK")
+                    if hasattr(os, "sysconf")
+                    else None,
+                }
+                target = diagnostics_dir / f"timeout-{process.pid}-{time.time_ns()}.json"
+                target.write_text(json.dumps(payload), encoding="utf-8")
+            except Exception:
+                print("Native mod timeout diagnostics unavailable")
+            raise
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
