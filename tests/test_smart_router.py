@@ -1249,6 +1249,12 @@ def test_core_missing_legacy_flag_defaults_to_writing_the_mod_route_marker(monke
     verified = {**missing, "tool_use_id": "t2", "_legacy_hook_registered": False}
     assert v2.route_claude_subagent(verified, **kwargs) is not None
     assert not orchestrator._mod_route_marker(verified).is_file()
+    # A disabled orchestrator registers no SessionEnd hook, so no marker is written
+    # at all: nothing else would clean one file per spawn.
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    disabled = {**missing, "tool_use_id": "t3"}
+    assert v2.route_claude_subagent(disabled, **kwargs) is not None
+    assert not orchestrator._mod_route_marker(disabled).is_file()
 
 
 def test_core_composed_request_never_enters_routing_logs(monkeypatch, tmp_path, core_owner_case):
