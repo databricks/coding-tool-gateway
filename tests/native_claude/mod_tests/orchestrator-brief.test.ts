@@ -922,12 +922,61 @@ for (const [label, settings, registered] of [
         request = JSON.parse(init.stdin);
         return { exitCode: 0, stderr: '', stdout: JSON.stringify({ model: 'sonnet', rationale: '' }) };
       } },
-      clock: { now: () => 0, every: () => ({ cancel() {} }) }, ui: { invalidate() {}, log() {} },
+      clock: { now: () => 0, every: () => ({ cancel() {} }), after: () => ({ cancel() {} }) }, ui: { invalidate() {}, log() {} },
     };
     await hook(engine, { tool: 'Agent', tool_use_id: 'tool-1', prompt: 'inspect', subagent_type: 'worker' }, async () => ({ result: 'ok' }));
     expect(request._legacy_hook_registered).toBe(registered);
   });
 }
+
+for (const failure of ['rejected', 'missing'] as const) {
+  test(`a ${failure} legacy settings read keeps deduplication`, async () => {
+    let hook: any;
+    let request: any;
+    registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+      { routeCommand: ['/bin/ug'] } as any);
+    const engine = {
+      session: { id: async () => 's1', model: async () => 'root' }, env: { get: async () => undefined },
+      settings: failure === 'missing' ? undefined : { read: async () => { throw new Error('settings unavailable'); } },
+      process: { run: async (_command: string[], init: {stdin: string}) => {
+        request = JSON.parse(init.stdin);
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ model: 'sonnet', rationale: '' }) };
+      } },
+      clock: { now: () => 0, every: () => ({ cancel() {} }), after: () => ({ cancel() {} }) },
+      ui: { invalidate() {}, log() {} },
+    };
+    await hook(engine, { tool: 'Agent', tool_use_id: 'tool-1', prompt: 'inspect', subagent_type: 'worker' }, async () => ({ result: 'ok' }));
+    expect(request._legacy_hook_registered).toBe(true);
+  });
+}
+
+test('a stalled legacy settings read routes after the five-second deadline', async () => {
+  let hook: any;
+  let request: any;
+  let entered!: () => void;
+  const reading = new Promise<void>((resolve) => { entered = resolve; });
+  const deadlines: { ms: number; fire: () => void }[] = [];
+  registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+    { routeCommand: ['/bin/ug'] } as any);
+  const engine = {
+    session: { id: async () => 's1', model: async () => 'root' }, env: { get: async () => undefined },
+    settings: { read: async () => { entered(); return new Promise(() => {}); } },
+    process: { run: async (_command: string[], init: {stdin: string}) => {
+      request = JSON.parse(init.stdin);
+      return { exitCode: 0, stderr: '', stdout: JSON.stringify({ model: 'sonnet', rationale: '' }) };
+    } },
+    clock: { now: () => 0, every: () => ({ cancel() {} }), after: (ms: number, fire: () => void) => {
+      deadlines.push({ ms, fire }); return { cancel() {} };
+    } },
+    ui: { invalidate() {}, log() {} },
+  };
+  const call = hook(engine, { tool: 'Agent', tool_use_id: 'tool-1', prompt: 'inspect', subagent_type: 'worker' }, async () => ({ result: 'ok' }));
+  await reading;
+  expect(deadlines.map((deadline) => deadline.ms)).toEqual([5000]);
+  deadlines[0].fire();
+  await call;
+  expect(request._legacy_hook_registered).toBe(true);
+});
 
 test('a registered stream reports its matching legacy hook', {
   options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
