@@ -1188,6 +1188,7 @@ def test_core_legacy_hook_routes_only_when_mod_did_not_attempt(monkeypatch, tmp_
         "session_id": "s1",
         "tool_use_id": "t1",
         "tool_name": "Agent",
+        "_legacy_hook_registered": True,
         "tool_input": {"subagent_type": "general-purpose", "prompt": "inspect"},
     }
     kwargs = {

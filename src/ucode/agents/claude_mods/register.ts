@@ -879,7 +879,7 @@ export function register(on: On, options: PluginOptions): void {
 
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
-    await rootPublication.pending;
+    await waitForRootPublication($, rootPublication.pending);
     await savingsPromptSubmit($, e, auto);
     return next(e);
   });
@@ -1013,6 +1013,7 @@ export function register(on: On, options: PluginOptions): void {
     // The stream router takes the few calls it needs, as the validator follows `$` no further.
     const routing = {
       session: {id: () => $.session.id(), model: () => $.session.model()},
+      settings: {read: () => $.settings.read()},
       reviewableSpawn: async () => {
         try {
           return canReviewRewrittenSpawn({
@@ -1038,7 +1039,7 @@ export function register(on: On, options: PluginOptions): void {
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
       }),
       process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
-      clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick)},
+      clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick)},
       ui: {invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text)},
     };
     return yield* routeAgentStream(routing, e, trackedStep(model ? {...e, model} : e));
@@ -1610,7 +1611,7 @@ export function register(on: On, options: PluginOptions): void {
     return {text: enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
   });
   registerStatusBand(on, auto, options);
-  registerSubagentRouting(on, options, auto, () => rootPublication.pending);
+  registerSubagentRouting(on, options, auto, ($) => waitForRootPublication($, rootPublication.pending));
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
     await completeBackgroundWait($, backgroundWait, e.agentId, e.isAborted).catch(() => {});
@@ -2240,8 +2241,18 @@ function flush($: EngineInterface): Promise<void> {
   return flushing;
 }
 
+const ROOT_PUBLICATION_TIMEOUT_MS = 5000;
 const rootPublications = new Map<string, Promise<void>>();
 type RootPublicationState = { pending?: Promise<void> };
+
+async function waitForRootPublication(
+  $: { clock: Pick<EngineInterface['clock'], 'after'> }, pending: Promise<void> | undefined,
+): Promise<void> {
+  if (!pending) return;
+  let timer: { cancel: () => void } | undefined;
+  const deadline = new Promise<void>((resolve) => { timer = $.clock.after(ROOT_PUBLICATION_TIMEOUT_MS, resolve); });
+  try { await Promise.race([pending, deadline]); } finally { timer?.cancel(); }
+}
 
 function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState): void {
   const pending = recordOrchestratorRoot($, auto);
@@ -2261,7 +2272,7 @@ async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker): Pr
         if (!model || !python || !isRoutingEnabled(await readSessionEnvironment($))) return;
         const result = await $.process.run(
           [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
-          { stdin: JSON.stringify({ session_id: session }), timeoutMs: 5000 },
+          { stdin: JSON.stringify({ session_id: session }), timeoutMs: ROOT_PUBLICATION_TIMEOUT_MS },
         );
         if (result.exitCode !== 0) $.ui.log('Smart Router could not record the orchestrator root model.');
       } catch {

@@ -351,6 +351,7 @@ test('a model confirmation settles before the next prompt is forwarded', async (
   const engine = {
     session: { id: async () => 's1', model: async () => 'B' },
     env: { get: async (name: string) => env[name], set: async () => {} }, fs: { read: async () => '{}' },
+    clock: { after: () => ({ cancel() {} }) },
     process: { run: async (argv: string[]) => { if (argv.includes('--record-root-model')) { start(); await pending; } return { exitCode: 0, stdout: '', stderr: '' }; } },
     ui: { invalidate() {}, log() {} },
   };
@@ -365,6 +366,45 @@ test('a model confirmation settles before the next prompt is forwarded', async (
   await prompt;
   expect(forwarded).toBe(true);
 });
+
+for (const stalled of ['model', 'environment', 'process'] as const) {
+  test(`a stalled ${stalled} operation cannot hold the next prompt beyond the recorder deadline`, async () => {
+    const appends: any[] = [];
+    let promptHook: any;
+    const capture = ((event: string, ...args: any[]) => {
+      if (event === 'session.append' && args[0]?.door === 'command') appends.push(args.at(-1));
+      if (event === 'prompt.submit') promptHook = args.at(-1);
+    }) as On;
+    register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [] });
+    const unresolved = new Promise<never>(() => {});
+    let markEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    const deadlines: { ms: number; fire: () => void }[] = [];
+    const engine = {
+      session: { id: async () => `stalled-${stalled}`, model: async () => {
+        if (stalled === 'model') { markEntered(); return unresolved; }
+        return 'B';
+      } },
+      env: { get: async (name: string) => {
+        if (stalled === 'environment' && name === 'ENABLE_SMART_ROUTING_V2') { markEntered(); return unresolved; }
+        return name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '/ug/python';
+      } },
+      clock: { after: (ms: number, fire: () => void) => { deadlines.push({ ms, fire }); return { cancel() {} }; } },
+      process: { run: async () => { if (stalled === 'process') { markEntered(); return unresolved; } return { exitCode: 0 }; } },
+      ui: { invalidate() {}, log() {} },
+    };
+    const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `B`</local-command-stdout>' }] } };
+    for (const hook of appends) await hook(engine, event, async () => ({}));
+    await entered;
+    let forwarded = false;
+    const prompt = promptHook(engine, { text: 'next request' }, async () => { forwarded = true; return {}; });
+    expect(deadlines.map((deadline) => deadline.ms)).toEqual([5000]);
+    expect(forwarded).toBe(false);
+    deadlines[0].fire();
+    await prompt;
+    expect(forwarded).toBe(true);
+  });
+}
 
 test('a prompt cannot overtake an in-flight model confirmation', async () => {
   const appends: any[] = [];
@@ -381,7 +421,7 @@ test('a prompt cannot overtake an in-flight model confirmation', async () => {
   const env: Record<string, string | undefined> = { UCODE_SMART_ROUTER_PYTHON: '/ug/python', UCODE_SESSION_ENV_FILE: '/session/env.json', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
   const engine = {
     session: { id: async () => 's1', model: async () => 'B' }, env: { get: async (name: string) => env[name] },
-    fs: { read: async () => '{}' },
+    fs: { read: async () => '{}' }, clock: { after: () => ({ cancel() {} }) },
     process: { run: async (argv: string[]) => { if (argv.includes('--record-root-model')) await recordPending; return { exitCode: 0, stdout: '', stderr: '' }; } },
     ui: { invalidate() {}, log() {} },
   };

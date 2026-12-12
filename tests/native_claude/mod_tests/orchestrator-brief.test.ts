@@ -512,6 +512,54 @@ test('resuming a child does not wait for a pending root publication', async () =
   await call;
 });
 
+const legacyHook = { type: 'command', command: '/bin/ug claude-router-hook route-subagent --host example' };
+for (const [label, settings, registered] of [
+  ['absent', { hooks: { PreToolUse: [] } }, false],
+  ['matching', { hooks: { PreToolUse: [{ matcher: 'Agent|Task', hooks: [legacyHook] }] } }, true],
+  ['unrelated matcher', { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [legacyHook] }] } }, false],
+  ['disabled', { disableAllHooks: true, hooks: { PreToolUse: [{ matcher: 'Agent|Task', hooks: [legacyHook] }] } }, false],
+  ['mod command', { hooks: { PreToolUse: [{ matcher: 'Agent|Task', hooks: [{ type: 'command', command: '/bin/ug claude-router-hook route-subagent-mod' }] }] } }, false],
+] as const) {
+  test(`only a registered legacy routing hook requests deduplication (${label})`, async () => {
+    let hook: any;
+    let request: any;
+    registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+      { routeCommand: ['/bin/ug'] } as any);
+    const engine = {
+      session: { id: async () => 's1', model: async () => 'root' }, env: { get: async () => undefined },
+      settings: { read: async () => settings },
+      process: { run: async (_command: string[], init: {stdin: string}) => {
+        request = JSON.parse(init.stdin);
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ model: 'sonnet', rationale: '' }) };
+      } },
+      clock: { now: () => 0, every: () => ({ cancel() {} }) }, ui: { invalidate() {}, log() {} },
+    };
+    await hook(engine, { tool: 'Agent', tool_use_id: 'tool-1', prompt: 'inspect', subagent_type: 'worker' }, async () => ({ result: 'ok' }));
+    expect(request._legacy_hook_registered).toBe(registered);
+  });
+}
+
+test('a registered stream reports its matching legacy hook', {
+  options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  let request: any;
+  on('session.id', () => ({ value: 's1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('env.get', () => ({ value: undefined }));
+  on('settings.read', () => ({ value: { hooks: { PreToolUse: [{ matcher: 'Agent|Task', hooks: [legacyHook] }] } } }));
+  on('process.run', (_$, e) => { request = JSON.parse(e.init?.stdin as string); return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ model: 'sonnet', rationale: '' }) } }; });
+  on('ui.log', () => ({ value: undefined }));
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: 'legacy-stream', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  for await (const _chunk of $.turn.step({ turnId: 'legacy-stream', index: 0, model: 'root', messageCount: 1 })) { /* consume */ }
+  expect(request._legacy_hook_registered).toBe(true);
+});
+
 test('the same call routes once while root publication is pending', async () => {
   let hook: any;
   let release!: () => void;

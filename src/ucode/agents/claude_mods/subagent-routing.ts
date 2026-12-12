@@ -44,6 +44,19 @@ const routedBrief = (brief: unknown, original: unknown): string | undefined => {
 }
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
+function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
+  if (!isObject(settings) || settings.disableAllHooks === true || !isObject(settings.hooks)) return false
+  const groups = settings.hooks.PreToolUse
+  return Array.isArray(groups) && groups.some(group => {
+    if (!isObject(group) || !Array.isArray(group.hooks)) return false
+    if (typeof group.matcher === 'string' && group.matcher && group.matcher !== '*') {
+      try { if (!new RegExp(group.matcher).test(tool)) return false } catch { return false }
+    }
+    return group.hooks.some((hook: unknown) => isObject(hook) && hook.type === 'command'
+      && typeof hook.command === 'string'
+      && /(?:^|\s)['"]?claude-router-hook['"]?\s+['"]?route-subagent['"]?(?=\s|$)/.test(hook.command))
+  })
+}
 export const safeText = (value: unknown, limit: number): string | undefined => {
   if (typeof value !== 'string') return undefined
   const clean = value
@@ -352,7 +365,7 @@ const card = ($: any, e: any, record: RoutingRecord) => {
   })
 }
 
-const routing: { options?: PluginOptions; autoModels?: readonly string[]; auto?: AutoPicker; waitForRoot?: () => Promise<void> | undefined } = {}
+const routing: { options?: PluginOptions; autoModels?: readonly string[]; auto?: AutoPicker; waitForRoot?: ($: any) => Promise<void> | undefined } = {}
 const names = new Map<string, string>()
 const unusedNames = [...ANIMALS]
 // Calls waiting on the router, by when routing started, shown with a spinner and timer.
@@ -423,7 +436,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
-  await routing.waitForRoot?.()
+  await routing.waitForRoot?.($)
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   const { tool, tool_use_id, agentId, ...input } = e
   if (tool_use_id) attempted.add(tool_use_id)
@@ -475,8 +488,10 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   try {
     const session_id = await $.session.id()
     sessionId = session_id
+    let legacyHookRegistered = false
+    try { legacyHookRegistered = hasLegacyRoutingHook(await $.settings?.read?.(), tool) } catch {}
     const result = await $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered }),
       timeoutMs: 35000,
     })
     if (result.exitCode !== 0) throw new Error('Router command failed')
@@ -602,7 +617,7 @@ export const registerSubagentRouting = (
   on: On,
   options: PluginOptions,
   auto?: AutoPicker,
-  waitForRoot?: () => Promise<void> | undefined,
+  waitForRoot?: ($: any) => Promise<void> | undefined,
 ): void => {
   routedModels.reset()
   const showModel = options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
@@ -618,12 +633,13 @@ export const registerSubagentRouting = (
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     const refusal = await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
+      settings: { read: () => $.settings.read() },
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
       }),
       process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
-      clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick) },
+      clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
       ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
     }, e)
     const { tool_use_id } = e

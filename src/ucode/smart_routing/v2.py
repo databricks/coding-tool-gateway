@@ -1013,7 +1013,7 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     def complete(output: dict | None) -> dict | None:
-        if not hook_output:
+        if not hook_output and payload.get("_legacy_hook_registered") is True:
             orchestrator.note_mod_route(payload)
         return output
 

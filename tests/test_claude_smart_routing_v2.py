@@ -2687,6 +2687,7 @@ class TestSubagentRouting:
             "session_id": "s1",
             "tool_use_id": "mod-tool",
             "tool_name": "Agent",
+            "_legacy_hook_registered": True,
             "tool_input": {
                 "description": "Create a proof file",
                 "subagent_type": requested_agent,
@@ -4177,6 +4178,7 @@ def test_legacy_hook_leaves_single_registry_spawns_to_the_mod(monkeypatch, tmp_p
         "session_id": "s1",
         "tool_use_id": "mod-tool",
         "tool_name": "Agent",
+        "_legacy_hook_registered": True,
         "tool_input": {"prompt": "Inspect the parser"},
     }
     kwargs = {"workspace": "https://example.com", "token": "t"}
@@ -4600,6 +4602,7 @@ def test_completed_mod_marker_is_consumed_without_duplicate_spawn_record(tmp_pat
         "session_id": "s1",
         "tool_use_id": "t1",
         "tool_name": "Agent",
+        "_legacy_hook_registered": True,
         "tool_input": {"subagent_type": "worker", "prompt": "inspect"},
     }
     kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
@@ -4610,6 +4613,37 @@ def test_completed_mod_marker_is_consumed_without_duplicate_spawn_record(tmp_pat
     assert orchestrator._session_file(payload, "spawned-tool-uses").read_text().splitlines() == [
         "t1"
     ]
+
+
+@pytest.mark.parametrize("orchestrator_enabled", ["0", "1"])
+def test_mod_routes_without_legacy_hook_leave_no_markers(
+    tmp_path, monkeypatch, orchestrator_enabled
+):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, orchestrator_enabled)
+    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setattr(
+        v2,
+        "_request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    for index in range(3):
+        payload = {
+            "session_id": "s1",
+            "tool_use_id": f"tool-{index}",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "worker", "prompt": "inspect"},
+        }
+        assert (
+            v2.route_claude_subagent(
+                payload, workspace="https://example.com", token="token", available_models=["model"]
+            )["model"]
+            == "model"
+        )
+    assert not list(tmp_path.glob("orchestrator-mod-route-*"))
 
 
 @pytest.mark.parametrize("source", ["file", "env"])
