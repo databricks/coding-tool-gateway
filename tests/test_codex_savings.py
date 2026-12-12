@@ -5,12 +5,14 @@ import os
 import threading
 import time
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from ucode.constants import (
+    ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
@@ -784,20 +786,125 @@ def test_unknown_and_expired_rates_hide_saved_totals(events):
     assert events.display()["savings"] is None
 
 
+def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monkeypatch):
+    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
+    monkeypatch.setenv(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "0")
+    calls = []
+    monkeypatch.setattr(v2, "_refresh_savings_prices", lambda *_a, **_kw: calls.append("refresh"))
+    monkeypatch.setattr(
+        v2, "_start_savings_price_refresh", lambda *_a, **_kw: calls.append("background")
+    )
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    with v2._codex_savings_launch(
+        {"workspace": WORKSPACE},
+        controls,
+        "token",
+        [MAIN],
+        interactive=False,
+        file_writes=SessionFileWrites(),
+    ):
+        assert not codex_savings.config_path(controls).exists()
+    assert calls == []
+
+
+def test_orchestrated_app_server_does_not_wait_for_trickling_rates(tmp_path, monkeypatch):
+    started = threading.Event()
+    stop = threading.Event()
+    finished = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            started.set()
+            try:
+                while not stop.wait(0.03):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                finished.set()
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    # The response stays active beyond the asserted startup bound even without the fix.
+    timer = threading.Timer(1.5, stop.set)
+    timer.start()
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
+    monkeypatch.setattr(v2, "APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS", 0.2)
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    writes = SessionFileWrites()
+    try:
+        before = time.monotonic()
+        with v2._codex_savings_launch(
+            {"workspace": f"http://127.0.0.1:{server.server_port}"},
+            controls,
+            "token",
+            ["system.ai.gpt-6-luna"],
+            interactive=False,
+            file_writes=writes,
+        ):
+            elapsed = time.monotonic() - before
+            assert elapsed < 1
+            assert started.wait(1)
+            assert not finished.is_set()
+    finally:
+        writes.close()
+        stop.set()
+        timer.cancel()
+        server.shutdown()
+        server.server_close()
+        server_thread.join()
+        assert finished.wait(2)
+
+
+@pytest.mark.parametrize("platform", ["nt", "posix"])
+def test_orchestrated_app_server_refreshes_prices_before_launch(tmp_path, monkeypatch, platform):
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
+    monkeypatch.setattr(v2, "os", SimpleNamespace(name=platform, environ=os.environ))
+    calls = []
+    monkeypatch.setattr(
+        v2, "_start_savings_price_refresh", lambda *_a, **_kw: calls.append("background")
+    )
+    monkeypatch.setattr(v2, "_refresh_savings_prices", lambda *_a, **_kw: calls.append("inline"))
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    with v2._codex_savings_launch(
+        {"workspace": WORKSPACE},
+        controls,
+        "token",
+        [MAIN],
+        interactive=False,
+        file_writes=SessionFileWrites(),
+    ):
+        assert calls == ["inline"]
+
+
 @pytest.mark.parametrize(
-    "selector,interactive,expected",
+    "selector,interactive,expected,refresh",
     [
-        (None, True, False),
-        ("subagent_orch_v0", True, False),
-        ("subagent_auto_savings_v0_claude_only", True, False),
-        ("subagent_auto_savings_v0", True, True),
-        ("subagent_auto_savings_v0", False, False),
-        ("subagent_orch_savings_v0_blind_subagent_model", True, True),
-        ("subagent_orch_savings_v0_blind_subagent_model", False, False),
+        (None, True, False, False),
+        ("subagent_orch_v0", True, False, True),
+        ("subagent_orch_v0", False, False, True),
+        ("subagent_auto_savings_v0_claude_only", True, False, False),
+        ("subagent_auto_savings_v0", True, True, True),
+        ("subagent_auto_savings_v0", False, False, True),
+        ("subagent_orch_savings_v0_blind_subagent_model", True, True, True),
+        ("subagent_orch_savings_v0_blind_subagent_model", False, False, True),
     ],
 )
-def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
-    tmp_path, monkeypatch, selector, interactive, expected
+def test_launch_refreshes_prices_for_savings_or_orchestration(
+    tmp_path, monkeypatch, selector, interactive, expected, refresh
 ):
     monkeypatch.delenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, raising=False)
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
@@ -874,6 +981,11 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
                     },
                 )
             ]
+        elif refresh:
+            if not interactive:
+                assert read_price_cache(price_cache_path(controls.parent, WORKSPACE)) is not None
+            wait_until(lambda: requests)
+            assert requests[0][0] == WORKSPACE and requests[0][1] == "existing-token"
         else:
             assert requests == []
     assert not controls.parent.exists()
