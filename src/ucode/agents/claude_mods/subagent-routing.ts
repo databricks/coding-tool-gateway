@@ -91,7 +91,9 @@ const routedBrief = (brief: unknown, original: unknown): string | undefined => {
       || typeof original !== 'string' || !original.trim()) return undefined
   const suffix = `\n\n${VERBATIM_BRIEF_NOTE} ${original.trim()}`
   if (!brief.endsWith(suffix)) return undefined
-  return brief.slice(0, -suffix.length) === sessionUserPrompt ? brief : undefined
+  // Stray whitespace around the remembered request's text must not drop a brief
+  // the task file would accept.
+  return brief.slice(0, -suffix.length).trim() === sessionUserPrompt ? brief : undefined
 }
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))

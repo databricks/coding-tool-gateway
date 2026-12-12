@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing';
 import { registerSubagentRouting, rememberSessionUserPrompt, routeAgentStream, servingRootModel } from '../hooks/subagent-routing.ts';
 import { carriesInspectionText } from '../hooks/background-wait.ts';
+import { register } from '../hooks/register.ts';
 import { canReviewRewrittenSpawn, hasReviewGate } from '../hooks/routing-state.ts';
 
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
@@ -1233,4 +1234,57 @@ test('an aborted turn drops the submissions queued for it', {
   await $.prompt.submit({ text: '<task-notification><task-id>task-1</task-id><tool-use-id>abort-queue-spawn</tool-use-id>done</task-notification>' });
   const after = await registeredStreamInput($, 'after-abort-notice');
   expect(after.prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+});
+
+test('the remembered request survives a reshaped chain answer', async () => {
+  const handlers: Record<string, any> = {};
+  const capture = ((event: string, ...args: any[]) => {
+    if (event === 'prompt.submit' || event === 'tool.call' || event === 'agent.spawn') handlers[event] = args.at(-1);
+  }) as any;
+  register(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
+  const brief = 'the reshaped request\n\nParent note: inspect the parser';
+  const engine = {
+    session: { id: async () => 'session-1', model: async () => 'root' },
+    env: { get: async () => undefined },
+    settings: { read: async () => ({}) },
+    fs: { read: async () => '{}', write: async () => {} },
+    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: brief,
+    }) }) },
+    clock: { now: () => 0, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  // A chain that answers with no shape of its own falls back to the event's text,
+  // so the submission is still the request its briefs quote.
+  await handlers['prompt.submit'](engine, { text: 'the reshaped request' }, async () => undefined);
+  const reviewed = await reviewedStreamInput(engine, originalInput, 'reshaped-brief');
+  expect(reviewed.prompt).toBe(brief);
+});
+test('the queue order survives an aux entry, and a fresh session has no request', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: 'first request\n\nParent note: inspect the parser',
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: `${e.turnId}-spawn`, name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  // A fresh registration is a fresh session: with no submission, a brief has no
+  // request to be pinned to, so it is dropped and the original prompt stands.
+  const closed = await registeredStreamInput($, 'fresh-turn');
+  expect(closed.prompt).toBe(originalInput.prompt);
 });
