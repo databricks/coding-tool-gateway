@@ -4,6 +4,11 @@ on:
   push:
     branches: [masonc08/experiment/cowork-vm-cache-20261212]
   workflow_dispatch:
+    inputs:
+      macos_sources:
+        description: Frozen paired cold and cached Hosted checks
+        type: string
+        default: '[{"id":"cold-1","name":"Hosted cold pair 1","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"cache":false},{"id":"cached-1","name":"Hosted cached pair 1","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"cache":true}]'
 
 permissions:
   contents: read
@@ -18,15 +23,58 @@ jobs:
       actions: read
     uses: ./.github/workflows/security-gate.yml
 
-  inspect:
+  seed:
     if: github.repository == 'databricks/unity-gateway' && github.ref == 'refs/heads/masonc08/experiment/cowork-vm-cache-20261212'
     needs: security-gate
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    env:
+      CLAUDE_DESKTOP_MACOS_SHA256: 5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Find experiment cache
+        id: existing
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          lookup-only: true
+          path: ${{ runner.temp }}/cowork-vm-download-cache
+          key: cowork-vm-rootfs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}-${{ hashFiles('scripts/cowork-inference/macos/vm-cache.py') }}
+      - name: Restore vendor downloads from successful native probe
+        if: steps.existing.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/cowork-vm-cache-probe
+          key: cowork-vm-cache-probe-v1-macOS-X64-5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23
+          fail-on-cache-miss: true
+      - name: Stage only the rootfs download with the production helper
+        if: steps.existing.outputs.cache-hit != 'true'
+        run: |
+          python - <<'PYTHON'
+          import os, runpy
+          from pathlib import Path
+          functions = runpy.run_path('scripts/cowork-inference/macos/vm-cache.py')
+          temp = Path(os.environ['RUNNER_TEMP'])
+          functions['stage_cache'](temp / 'cowork-vm-cache-probe', temp / 'cowork-vm-download-cache', os.environ['CLAUDE_DESKTOP_MACOS_SHA256'], os.environ['RUNNER_ARCH'])
+          PYTHON
+      - name: Save branch-scoped experimental cache
+        if: steps.existing.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/cowork-vm-download-cache
+          key: cowork-vm-rootfs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}-${{ hashFiles('scripts/cowork-inference/macos/vm-cache.py') }}
+
+  compare:
+    needs: seed
     uses: ./.github/workflows/cowork.yml
     with:
       windows_sources: '[]'
       staging_checks: '[]'
-      macos_sources: >-
-        [{"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60}]
+      macos_sources: ${{ inputs.macos_sources || '[{"id":"cold-1","name":"Hosted cold pair 1","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"cache":false},{"id":"cached-1","name":"Hosted cached pair 1","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"cache":true}]' }}
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}

@@ -5473,3 +5473,57 @@ def test_release_api_jobs_run_on_the_protected_runner_group():
     build = release.split("\n  build:\n", 1)[1].split("\n  github-release:\n", 1)[0]
     assert "runs-on: ubuntu-latest" in build
     assert "databricks-protected-runner-group" not in build
+
+
+def test_macos_cowork_vm_cache_keeps_cold_coverage_and_trusted_publication():
+    job = _cowork_jobs()["cowork-inference-macos"]
+
+    def step(name):
+        return job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+
+    restore = step("Restore Cowork VM download")
+    install = step("Validate and install Cowork VM download")
+    stage = step("Stage Cowork VM download")
+    save = step("Save Cowork VM download")
+    assert "inputs.vm_cache && inputs.ref == ''" in restore
+    assert "!(github.event_name == 'schedule' && matrix.source.id == 'databricks-gpt')" in restore
+    assert "steps.cowork-vm-cache.outputs.cache-hit == 'true'" in install
+    assert "actions/cache/restore@" in restore
+    assert "actions/cache/save@" in save
+    assert "restore-keys" not in restore
+    for fragment in (
+        "success()",
+        "inputs.vm_cache",
+        "inputs.ref == ''",
+        "!inputs.strict",
+        "github.event_name == 'schedule'",
+        "github.ref == 'refs/heads/main'",
+        "matrix.source.id == 'databricks'",
+        "steps.cowork-vm-cache.outputs.cache-hit != 'true'",
+    ):
+        assert fragment in stage
+    for check in ("file", "skill", "mcp", "routing-on", "routing-off"):
+        assert f"steps.cowork-{check}.outcome == 'success'" in stage
+    assert "success() && steps.cowork-vm-stage.outcome == 'success'" in save
+    for fragment in ("path:", "key:"):
+        restored = next(line.strip() for line in restore.splitlines() if fragment in line)
+        saved = next(line.strip() for line in save.splitlines() if fragment in line)
+        assert restored == saved
+    for fragment in (
+        "runner.os",
+        "runner.arch",
+        "env.CLAUDE_DESKTOP_MACOS_SHA256",
+        "hashFiles('scripts/cowork-inference/macos/vm-cache.py')",
+    ):
+        assert fragment in restore
+    assert "path: ${{ runner.temp }}/cowork-vm-download-cache" in restore
+    for cache_step in (restore, install, stage, save):
+        assert "continue-on-error: true" in cache_step
+        assert "timeout-minutes:" in cache_step
+    assert job.index("Restore Cowork VM download") < job.index(
+        "Validate and install Cowork VM download"
+    )
+    assert job.index("Validate and install Cowork VM download") < job.index("*budget-setup-done")
+    assert job.index("Revoke the Desktop PAT") < job.index("Stage Cowork VM download")
+    assert job.index("Stage Cowork VM download") < job.index("Save Cowork VM download")
+    assert job.index("Save Cowork VM download") < job.index("Upload Cowork inference evidence")

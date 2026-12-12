@@ -676,6 +676,17 @@ it installs the current checkout after restoring, and saves caches before instal
 or exposing test credentials. Explicit-ref fork runs do not use these caches. Contract tests
 check the cache ordering, the trusted-writer guard, and that the runtime installs the locked
 `uv.lock` dependency set.
+The macOS VM cache contains only the compressed vendor `rootfs.img.zst` and its
+native origin sidecars. The exact key includes OS, architecture, the pinned Desktop
+archive SHA256, and the cache helper hash. The helper validates build/origin metadata,
+size and checksum before an atomic restore; missing, partial or invalid caches fall
+back to native provisioning. Expanded images, session disks and credentials are never
+cached. Only scheduled main Hosted runs with all five checks and cleanup successful
+publish it; the scheduled GPT lane stays cold for fresh-download coverage. Explicit-ref
+runs bypass it, and reusable-workflow callers can set `vm_cache: false` for comparisons.
+`test_cowork_vm_cache.py` covers allowlisted contents, corruption, version/architecture
+mismatch, symlinks, interrupted copies and preservation of existing VM state.
+Workflow contracts cover trusted publication, exact keys, cleanup ordering and cold coverage.
 Failure, cancellation, and skips fail the integration gate.
 
 `TestSpinner` in `test_ui.py` covers interrupting the animation's frame wait on
