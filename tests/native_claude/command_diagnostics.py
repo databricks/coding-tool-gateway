@@ -9,15 +9,22 @@ import subprocess
 import time
 from itertools import islice
 from pathlib import Path
+from typing import NamedTuple
 
 
-def _process_snapshot(pid: int) -> tuple[list[dict], bool]:
+class _ProcessSnapshot(NamedTuple):
+    processes: list[dict] | None
+    truncated: bool | None
+
+
+def _process_snapshot(pid: int) -> _ProcessSnapshot:
     processes = []
     pending = [pid]
     seen = set()
     truncated = False
     deadline = time.monotonic() + 0.2
-    # shortcut: cap the snapshot at 32 processes and 64 threads; raise limits if truncated.
+    # Caps keep the walk bounded so the kill is never delayed by a deep process tree;
+    # truncation flags tell the reader the snapshot is partial.
     while pending and len(seen) < 32 and time.monotonic() < deadline:
         current = pending.pop(0)
         if current in seen:
@@ -46,7 +53,7 @@ def _process_snapshot(pid: int) -> tuple[list[dict], bool]:
                     continue
         except (OSError, IndexError, ValueError):
             continue
-    return processes, truncated or bool(pending)
+    return _ProcessSnapshot(processes, truncated or bool(pending))
 
 
 def _safe_env(name: str, pattern: str) -> str | None:

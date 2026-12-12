@@ -491,8 +491,9 @@ jobs:
           fi
           uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml"
       - name: Retain native mod timeout diagnostics
-        # Reruns can turn a timed-out test green, so upload whenever diagnostics exist.
-        if: ${{ always() }}
+        # Reruns can turn a timed-out test green, so upload on any non-cancelled
+        # outcome; a cancelled job has no live process tree left to explain.
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: native-mod-timeouts-${{ matrix.claude-version }}-${{ github.run_attempt }}

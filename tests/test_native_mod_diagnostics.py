@@ -10,6 +10,13 @@ import pytest
 from tests.native_claude.command_diagnostics import run_native_mod_command
 
 
+# The timeout path always burns its full deadline, so only run it where the
+# diagnostics feature is enabled (the native-mod CI job) instead of every
+# default pytest run.
+@pytest.mark.skipif(
+    not os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS"),
+    reason="timeout-path test only runs where native mod diagnostics are enabled",
+)
 def test_native_mod_diagnostics_records_timeout_without_output(tmp_path):
     marker = "private-command-output"
     args = [
