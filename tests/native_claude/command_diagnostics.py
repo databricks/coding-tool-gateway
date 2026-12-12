@@ -64,9 +64,7 @@ def _safe_env(name: str, pattern: str) -> str | None:
 def run_native_mod_command(
     args: list[str], *, command: str, test_name: str, timeout: float, diagnostics_dir: Path | None
 ) -> subprocess.CompletedProcess:
-    if diagnostics_dir is None:
-        return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
-
+    # Always take the Popen path so local runs see the same timeout kill behavior CI does.
     started = time.time()
     with subprocess.Popen(
         args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
@@ -75,10 +73,12 @@ def run_native_mod_command(
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             observed = time.time()
-            try:
-                snapshot, truncated = _process_snapshot(process.pid)
-            except Exception:
-                snapshot, truncated = None, None
+            snapshot, truncated = None, None
+            if diagnostics_dir is not None:
+                try:
+                    snapshot, truncated = _process_snapshot(process.pid)
+                except Exception:
+                    pass
             process.kill()
             if os.name == "nt":
                 # Windows raises TimeoutExpired without the drained output; collect it
@@ -86,39 +86,40 @@ def run_native_mod_command(
                 exc.stdout, exc.stderr = process.communicate()
             else:
                 process.wait()
-            try:
-                diagnostics_dir.mkdir(parents=True, exist_ok=True)
-                run_id = _safe_env("GITHUB_RUN_ID", r"\d{1,20}")
-                repository = _safe_env("GITHUB_REPOSITORY", r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-                payload = {
-                    "event": "timeout",
-                    "started_at": started,
-                    "observed_at": observed,
-                    "run_id": run_id,
-                    "run_url": (
-                        f"https://github.com/{repository}/actions/runs/{run_id}"
-                        if repository and run_id
-                        else None
-                    ),
-                    "run_attempt": _safe_env("GITHUB_RUN_ATTEMPT", r"\d{1,10}"),
-                    "job": _safe_env("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
-                    "commit": _safe_env("GITHUB_SHA", r"[0-9a-f]{40}"),
-                    "native_version": _safe_env("UCODE_TEST_CLAUDE_VERSION", r"[0-9.]{1,32}"),
-                    "command": command,
-                    "test_file": test_name,
-                    "worker": _safe_env("PYTEST_XDIST_WORKER", r"gw\d{1,5}"),
-                    "pid": process.pid,
-                    "procfs_available": Path("/proc/self/stat").exists(),
-                    "processes": snapshot,
-                    "process_snapshot_truncated": truncated,
-                    "cpu_ticks_per_second": os.sysconf("SC_CLK_TCK")
-                    if hasattr(os, "sysconf")
-                    else None,
-                }
-                target = diagnostics_dir / f"timeout-{process.pid}-{time.time_ns()}.json"
-                target.write_text(json.dumps(payload), encoding="utf-8")
-            except Exception:
-                print("Native mod timeout diagnostics unavailable")
+            if diagnostics_dir is not None:
+                try:
+                    diagnostics_dir.mkdir(parents=True, exist_ok=True)
+                    run_id = _safe_env("GITHUB_RUN_ID", r"\d{1,20}")
+                    repository = _safe_env("GITHUB_REPOSITORY", r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+                    payload = {
+                        "event": "timeout",
+                        "started_at": started,
+                        "observed_at": observed,
+                        "run_id": run_id,
+                        "run_url": (
+                            f"https://github.com/{repository}/actions/runs/{run_id}"
+                            if repository and run_id
+                            else None
+                        ),
+                        "run_attempt": _safe_env("GITHUB_RUN_ATTEMPT", r"\d{1,10}"),
+                        "job": _safe_env("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
+                        "commit": _safe_env("GITHUB_SHA", r"[0-9a-f]{40}"),
+                        "native_version": _safe_env("UCODE_TEST_CLAUDE_VERSION", r"[0-9.]{1,32}"),
+                        "command": command,
+                        "test_file": test_name,
+                        "worker": _safe_env("PYTEST_XDIST_WORKER", r"gw\d{1,5}"),
+                        "pid": process.pid,
+                        "procfs_available": Path("/proc/self/stat").exists(),
+                        "processes": snapshot,
+                        "process_snapshot_truncated": truncated,
+                        "cpu_ticks_per_second": os.sysconf("SC_CLK_TCK")
+                        if hasattr(os, "sysconf")
+                        else None,
+                    }
+                    target = diagnostics_dir / f"timeout-{process.pid}-{time.time_ns()}.json"
+                    target.write_text(json.dumps(payload), encoding="utf-8")
+                except Exception:
+                    print("Native mod timeout diagnostics unavailable")
             raise
         except BaseException:
             process.kill()
