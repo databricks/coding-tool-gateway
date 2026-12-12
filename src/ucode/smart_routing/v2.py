@@ -1052,27 +1052,17 @@ def _route_claude_subagent(
             selected_decision = pinned
             return pinned, None
         routing_attempted = True
-        try:
-            decision, routing_failure = _request_claude_routing_decision(
-                workspace,
-                token,
-                task,
-                available_models,
-                provider,
-                attribution_headers=attribution,
-                policy_version=policy_version,
-                latest_user_instruction=user_instruction,
-                accept_subagent_effort=True,
-            )
-        except TimeoutError:
-            if (
-                "reviewer" not in orchestrator.spawn_roles(payload)
-                or orchestrator.installed_skill_active(payload)
-                or not orchestrator._delegating_turn(payload, AGENT_CLAUDE)
-            ):
-                raise
-            routing_failure = "router request failed"
-            return None, routing_failure
+        decision, routing_failure = _request_claude_routing_decision(
+            workspace,
+            token,
+            task,
+            available_models,
+            provider,
+            attribution_headers=attribution,
+            policy_version=policy_version,
+            latest_user_instruction=user_instruction,
+            accept_subagent_effort=True,
+        )
         selected_decision = decision
         return decision, routing_failure
 
@@ -1651,6 +1641,9 @@ def launch_claude(
                     and not root_model.startswith("ug-auto-")
                     else ""
                 )
+            else:
+                env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = ""
+                env[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = ""
             if savings_enabled() or orchestrator.feature_enabled(agent=AGENT_CLAUDE):
                 if savings_enabled():
                     mod_options["savings_statusline_receipt"] = str(

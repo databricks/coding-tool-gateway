@@ -4367,7 +4367,7 @@ def test_failed_mod_before_outcome_does_not_suppress_legacy_hook(tmp_path, monke
     kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
     with pytest.raises(RuntimeError):
         v2.route_claude_subagent(payload, **kwargs)
-    assert not orchestrator.mod_route_recorded(payload)
+    assert not orchestrator._mod_route_marker(payload).is_file()
     monkeypatch.setattr(
         v2,
         "_request_claude_routing_decision",
@@ -4604,9 +4604,9 @@ def test_completed_mod_marker_is_consumed_without_duplicate_spawn_record(tmp_pat
     }
     kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
     assert v2.route_claude_subagent(payload, **kwargs)["model"] == "model"
-    assert orchestrator.mod_route_recorded(payload)
+    assert orchestrator._mod_route_marker(payload).is_file()
     assert v2.route_claude_subagent(payload, hook_output=True, **kwargs) is None
-    assert not orchestrator.mod_route_recorded(payload)
+    assert not orchestrator._mod_route_marker(payload).is_file()
     assert orchestrator._session_file(payload, "spawned-tool-uses").read_text().splitlines() == [
         "t1"
     ]
@@ -4640,11 +4640,11 @@ def test_session_end_removes_private_task_and_completed_markers(tmp_path, monkey
     other = orchestrator._session_file({"session_id": "other"}, "task")
     other.write_text("other session")
     orchestrator.note_mod_route(payload)
-    assert orchestrator.mod_route_recorded(payload)
+    assert orchestrator._mod_route_marker(payload).is_file()
     assert orchestrator.hook_output(payload, agent=AGENT_CLAUDE) is None
     assert not any(path.exists() for path in paths)
     assert other.read_text() == "other session"
-    assert not orchestrator.mod_route_recorded(payload)
+    assert not orchestrator._mod_route_marker(payload).is_file()
 
 
 def test_missing_child_price_does_not_deny_reviewer(monkeypatch):
@@ -4771,3 +4771,90 @@ def test_native_brief_delimiter_matches_python():
     match = re.search(r"export const VERBATIM_BRIEF_NOTE = '([^']+)'", source)
     assert match is not None
     assert match.group(1) == orchestrator.VERBATIM_BRIEF_NOTE
+
+
+@pytest.mark.parametrize("newer_request", [False, True])
+def test_huge_turn_skips_brief_without_reusing_an_unverified_task(
+    tmp_path, monkeypatch, newer_request
+):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
+    transcript = tmp_path / "transcript.jsonl"
+    with transcript.open("w") as output:
+        output.write(json.dumps({"type": "user", "message": {"content": "old request"}}) + "\n")
+        if newer_request:
+            output.write(json.dumps({"type": "user", "message": {"content": "new request"}}) + "\n")
+        tool = (
+            json.dumps(
+                {
+                    "type": "user",
+                    "message": {"content": [{"type": "tool_result", "content": "x" * 65536}]},
+                }
+            )
+            + "\n"
+        )
+        for _ in range(129):
+            output.write(tool)
+    payload = {
+        "session_id": "s1",
+        "transcript_path": str(transcript),
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
+    }
+    orchestrator._session_file(payload, "task").write_text("old request")
+    monkeypatch.setattr(
+        v2,
+        "_request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    result = v2.route_claude_subagent(
+        payload, workspace="https://example.com", token="token", available_models=["model"]
+    )
+    assert "prompt" not in result
+
+
+def test_orchestrator_off_launch_clears_inherited_price_context(tmp_path, monkeypatch):
+    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "0")
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    monkeypatch.setenv(v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "parent-root")
+    monkeypatch.setenv(
+        v2.SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, "/ephemeral/parent-prices.json"
+    )
+    monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        v2,
+        "list_anthropic_model_catalog",
+        lambda *_args, **_kwargs: AnthropicModelCatalog(
+            model_ids=["system.ai.claude-opus-5"], model_id_to_display_name={}
+        ),
+    )
+    monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["/bin/ug"])
+    monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *_args, **_kwargs: None)
+    captured = {}
+
+    def launch(argv, **_kwargs):
+        captured.update(json.loads(Path(argv[argv.index("--settings") + 1]).read_text()))
+        return Mock(wait=lambda: 0)
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", launch)
+    with pytest.raises(SystemExit):
+        v2.launch_claude(
+            {"workspace": "https://example.com"},
+            [],
+            binary="claude",
+            user_settings_path=tmp_path / "settings.json",
+            launch_model=None,
+            compose_settings=lambda args: ({"env": {}}, list(args)),
+            launch_model_args=claude._launch_model_args,
+            model_name=claude._maybe_add_1m_suffix,
+        )
+    child = {**os.environ, **captured["env"]}
+    assert not child.get(v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR)
+    assert not child.get(v2.SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR)

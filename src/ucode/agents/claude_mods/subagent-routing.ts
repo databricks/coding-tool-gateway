@@ -352,7 +352,7 @@ const card = ($: any, e: any, record: RoutingRecord) => {
   })
 }
 
-const routing: { options?: PluginOptions; autoModels?: readonly string[]; auto?: AutoPicker } = {}
+const routing: { options?: PluginOptions; autoModels?: readonly string[]; auto?: AutoPicker; waitForRoot?: () => Promise<void> | undefined } = {}
 const names = new Map<string, string>()
 const unusedNames = [...ANIMALS]
 // Calls waiting on the router, by when routing started, shown with a spinner and timer.
@@ -419,6 +419,7 @@ export function servingRootModel(selected: string, auto?: AutoPicker): string | 
 
 // Route each call once without altering the input auto mode may have reviewed.
 async function routeCall($: any, e: any): Promise<string | undefined> {
+  await routing.waitForRoot?.()
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
@@ -592,11 +593,13 @@ export const registerSubagentRouting = (
   on: On,
   options: PluginOptions,
   auto?: AutoPicker,
+  waitForRoot?: () => Promise<void> | undefined,
 ): void => {
   routedModels.reset()
   const showModel = options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
   routing.options = options
   routing.auto = auto
+  routing.waitForRoot = waitForRoot
   routing.autoModels = auto?.models.map(row => row.autoModel)
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()

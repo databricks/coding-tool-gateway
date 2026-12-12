@@ -318,15 +318,18 @@ test('enabling routing records the model selected while routing was off', async 
   register(capture, options);
   const env: Record<string, string | undefined> = { UCODE_SMART_ROUTER_PYTHON: '/ug/python', UCODE_SESSION_ENV_FILE: '/session/env.json', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
   const records: string[] = [];
+  let finish!: () => void;
+  const recorded = new Promise<void>((resolve) => { finish = resolve; });
   let model = 'A';
   const engine = {
     session: { id: async () => 's1', model: async () => model },
     env: { get: async (name: string) => env[name], set: async (name: string, value: string | undefined) => { env[name] = value; } },
     fs: { read: async () => '{}' },
-    process: { run: async (argv: string[]) => { if (argv.includes('--record-root-model')) records.push(argv.at(-1)!); return { exitCode: 0, stdout: '', stderr: '' }; } },
+    process: { run: async (argv: string[]) => { if (argv.includes('--record-root-model')) { records.push(argv.at(-1)!); finish(); } return { exitCode: 0, stdout: '', stderr: '' }; } },
     ui: { invalidate() {}, log() {}, toast() {} },
   };
   model = 'B';
   await hooks.at(-1)(engine, { args: 'on' });
+  await recorded;
   expect(records).toEqual(['B']);
 });

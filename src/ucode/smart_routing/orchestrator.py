@@ -943,11 +943,6 @@ def note_mod_route(payload: dict) -> None:
             _log_state_failure("mod marker write", error)
 
 
-def mod_route_recorded(payload: dict) -> bool:
-    marker = _mod_route_marker(payload)
-    return marker is not None and marker.is_file()
-
-
 def consume_mod_route(payload: dict) -> bool:
     marker = _mod_route_marker(payload)
     if marker is None or not marker.is_file():
@@ -1299,6 +1294,10 @@ def record_owner_pick(
         return None
 
 
+# Beyond this bound, an unverified request withholds the brief rather than reusing stale state.
+_MAX_CLAUDE_TRANSCRIPT_SCAN_BYTES = 8 * 1024 * 1024
+
+
 def _latest_full_claude_request(
     payload: dict, request_cache: dict[str, str | None] | None = None
 ) -> str | None:
@@ -1323,9 +1322,10 @@ def _latest_full_claude_request(
         with open(path, "rb") as handle:
             handle.seek(0, os.SEEK_END)
             position = handle.tell()
+            lower_bound = max(0, position - _MAX_CLAUDE_TRANSCRIPT_SCAN_BYTES)
             fragments: list[bytes] = []
-            while position:
-                start = max(0, position - claude_routing.TRANSCRIPT_TAIL_BYTES)
+            while position > lower_bound:
+                start = max(lower_bound, position - claude_routing.TRANSCRIPT_TAIL_BYTES)
                 handle.seek(start)
                 lines = handle.read(position - start).split(b"\n")
                 position = start
@@ -1344,7 +1344,7 @@ def _latest_full_claude_request(
                     break
                 fragments = [lines[0]]
             else:
-                if fragments:
+                if lower_bound == 0 and fragments:
                     text = claude_routing._user_message_text(
                         b"".join(reversed(fragments)).decode("utf-8", errors="replace")
                     )

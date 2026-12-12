@@ -770,6 +770,7 @@ export function register(on: On, options: PluginOptions): void {
   const launchedEnabled = isRoutingEnabled(options);
   if (options.startupValidation !== '1') skipStartupValidation();
   let orchestratorActive = Boolean(options.orchestratorInstructions);
+  let pendingRootPublication: Promise<void> | undefined;
 
   function clearAutoSave(): void {
     autoSave = undefined;
@@ -1027,6 +1028,7 @@ export function register(on: On, options: PluginOptions): void {
             $.tool.check({tool, input}),
             $.tool.check({tool, input:changed}),
           ]);
+          // Preserve the existing review requirement and ensure it covers the rewritten input.
           return hasReviewGate(original.decision, rewritten.decision);
         } catch { return false; }
       },
@@ -1592,7 +1594,11 @@ export function register(on: On, options: PluginOptions): void {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       enabled &&= !verdict?.disabled;
       await setRouting($, options, enabled, 'manual');
-      if (enabled && options.orchestratorInstructions) await recordOrchestratorRoot($, auto);
+      if (enabled && options.orchestratorInstructions) {
+        const pending = recordOrchestratorRoot($, auto);
+        pendingRootPublication = pending;
+        void pending.finally(() => { if (pendingRootPublication === pending) pendingRootPublication = undefined; });
+      }
       showStatusBand();
       if (verdict?.disabled) {
         if (verdict.failed) warnValidationFailed();
@@ -1607,7 +1613,7 @@ export function register(on: On, options: PluginOptions): void {
     return {text: enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
   });
   registerStatusBand(on, auto, options);
-  registerSubagentRouting(on, options, auto);
+  registerSubagentRouting(on, options, auto, () => pendingRootPublication);
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
     await completeBackgroundWait($, backgroundWait, e.agentId, e.isAborted).catch(() => {});
