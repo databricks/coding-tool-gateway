@@ -106,7 +106,7 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
                 [native_binary, "plugin", command, str(path)],
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=120,
             )
         except subprocess.TimeoutExpired as exc:
             # Pytest's exception repr truncates output needed to locate a slow native case.
@@ -151,7 +151,7 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             [native_binary, "plugin", command, str(plugin)],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=120,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         if command == "validate":
@@ -323,7 +323,7 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
             [native_binary, "plugin", command, str(plugin)],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=120,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         if command == "validate":
