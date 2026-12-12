@@ -120,6 +120,71 @@ def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent, hook_inpu
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_record_root_model_cli_writes_the_readers_record(tmp_path, monkeypatch, agent):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ucode.smart_routing.orchestrator",
+            "--agent",
+            agent,
+            "--record-root-model",
+            "system.ai.claude-opus-4-8",
+        ],
+        input=json.dumps({"session_id": "s1"}),
+        env={
+            **os.environ,
+            "SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0",
+            session_env.SESSION_ENV_VAR: str(controls),
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    payload = {"session_id": "s1"}
+    record = orchestrator._session_file(payload, "root-model")
+    assert record.read_text(encoding="utf-8") == "system.ai.claude-opus-4-8"
+    if agent == "claude":
+        assert orchestrator._session_root_model(payload, agent) == "system.ai.claude-opus-4-8"
+
+
+def test_session_end_cleanup_registers_without_the_orchestrator_feature(monkeypatch):
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    settings = {}
+    orchestrator.sync_hooks(settings, agent=AGENT_CLAUDE)
+    # Routing writes mod-route markers with the orchestrator feature off, so the cleanup
+    # that removes them must register for every routed session.
+    assert "SessionEnd" in settings["hooks"]
+    assert "UserPromptSubmit" not in settings["hooks"]
+    assert "SessionStart" not in settings["hooks"]
+    codex = {}
+    orchestrator.sync_hooks(codex, agent=AGENT_CODEX)
+    assert "SessionEnd" not in codex.get("hooks", {})
+
+
+def test_record_session_root_model_clears_when_the_orchestrator_is_off(tmp_path, monkeypatch):
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(tmp_path / "env.json"))
+    payload = {"session_id": "s1"}
+    record = orchestrator._session_file(payload, "root-model")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    assert orchestrator.record_session_root_model(
+        payload, "system.ai.claude-opus-4-8", agent=AGENT_CLAUDE
+    )
+    assert record.read_text(encoding="utf-8") == "system.ai.claude-opus-4-8"
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: False)
+    assert orchestrator.record_session_root_model(payload, "ignored", agent=AGENT_CLAUDE)
+    # A root recorded before the orchestrator turned off must not price later turns.
+    assert not record.exists()
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_subagent_audit_mismatch_is_silent(monkeypatch, caplog, agent):
     caplog.set_level("DEBUG", logger="ucode.cli")
     audit = Mock(
@@ -956,6 +1021,14 @@ def test_reviewer_router_timeout_reports_root_fallback_with_cached_prices(monkey
 def test_reviewer_router_failure_message_does_not_expose_response_details(monkeypatch):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    # The outage deny needs prices that make the root fallback one the price gates
+    # would decline anyway; unknown prices keep the spawn.
+    price = pricing.ModelPrice(
+        input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
+    )
+    monkeypatch.setattr(
+        orchestrator, "_orchestrator_context", lambda *_args: ("root", {"root": price})
+    )
     monkeypatch.setattr(
         v2,
         "request_claude_routing_decision",
@@ -1256,6 +1329,40 @@ def test_core_missing_legacy_flag_defaults_to_writing_the_mod_route_marker(monke
     verified = {**missing, "tool_use_id": "t2", "_legacy_hook_registered": False}
     assert v2.route_claude_subagent(verified, **kwargs) is not None
     assert not orchestrator._mod_route_marker(verified).is_file()
+
+
+def test_core_disabled_orchestrator_still_dedupes_a_legacy_hook(monkeypatch, tmp_path):
+    from ucode.smart_routing import routing
+
+    calls = []
+
+    def select(*_args, **_kwargs):
+        calls.append(1)
+        return (routing.RoutingDecision(model="system.ai.claude-sonnet-5"), None)
+
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    # Subagent routing stays on while the orchestrator feature is off, so the mod
+    # still routes spawns and a legacy PreToolUse hook must not route them twice.
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    kwargs = {
+        "workspace": "https://example.com",
+        "token": "token",
+        "available_models": ["system.ai.claude-sonnet-5"],
+    }
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "general-purpose", "prompt": "inspect"},
+    }
+    assert v2.route_claude_subagent(payload, **kwargs) is not None
+    assert v2.route_claude_subagent(payload, hook_output=True, **kwargs) is None
+    assert len(calls) == 1
 
 
 def test_core_composed_request_never_enters_routing_logs(monkeypatch, tmp_path, core_owner_case):
