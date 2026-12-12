@@ -412,13 +412,13 @@ test("host and proxy checks overlap with the relay's start, and the applied entr
     holdChecks: true,
     events: [{ type: "model.call_start", data: { model: "gpt-5" } }, { type: "session.idle" }],
   });
-  await run.waitFor((entries) => kinds(entries, "host-start").length && kinds(entries, "proxy-start").length);
+  assert.ok(await run.waitFor((entries) => kinds(entries, "host-start").length && kinds(entries, "proxy-start").length), run.stderr());
   assert.deepEqual(kinds(run.entries(), "join"), []);
   writeFileSync(join(run.dir, "proxy-release"), "");
-  await run.waitFor((entries) => kinds(entries, "proxy-done").length);
+  assert.ok(await run.waitFor((entries) => kinds(entries, "proxy-done").length), run.stderr());
   assert.deepEqual(kinds(run.entries(), "join"), []);
   writeFileSync(join(run.dir, "host-release"), "");
-  await run.waitFor(() => run.sessions().length > 0, 15_000);
+  assert.ok(await run.waitFor(() => run.sessions().length > 0, 15_000), run.stderr());
   await run.terminate();
 
   const entries = run.timed();
