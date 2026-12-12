@@ -45,7 +45,7 @@ def test_background_completion_does_not_replace_user_prompt(monkeypatch, tmp_pat
     assert task.read_text() == untracked
 
 
-def test_explorer_filter_log_records_empty_menu_and_root_fallback(monkeypatch, tmp_path):
+def test_explorer_filter_empty_menu_uses_root_fallback(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {"rate": 1}))
     monkeypatch.setattr(

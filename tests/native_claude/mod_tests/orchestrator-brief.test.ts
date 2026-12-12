@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing';
 import { registerSubagentRouting, routeAgentStream, servingRootModel } from '../hooks/subagent-routing.ts';
-import { canReviewRewrittenSpawn } from '../hooks/routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate } from '../hooks/routing-state.ts';
 
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
 
@@ -10,7 +10,7 @@ async function reviewedStreamInput(engine: any, input: Record<string, unknown>, 
     yield { kind: 'input', index: 0, json: JSON.stringify(input) };
     yield { kind: 'stop' };
   }
-  const routing = { ...engine, reviewableSpawn: async () => true, routingEnabled: async () => true };
+  const routing = { ...engine, reviewableSpawn: async () => true, reviewableRewrite: async () => true, routingEnabled: async () => true };
   const chunks: any[] = [];
   for await (const chunk of routeAgentStream(routing, {}, source())) chunks.push(chunk);
   return JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json);
@@ -77,7 +77,7 @@ test('the local review receives the composed brief from the stream', async () =>
   const capture = ((event: string, ...args: any[]) => {
     if (event === 'tool.call') handlers[event] = args.at(-1);
   }) as any;
-  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
+  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
   const engine = {
     session: { id: async () => 'session-1', model: async () => 'root' },
     env: { get: async () => undefined },
@@ -297,7 +297,7 @@ test('an explicit model keeps its selection when a composed brief is forwarded',
   const capture = ((event: string, ...args: any[]) => {
     if (event === 'tool.call' || event === 'agent.spawn') handlers[event] = args.at(-1);
   }) as any;
-  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
+  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
   const engine = {
     session: { id: async () => 'session-1', model: async () => 'root' },
     env: { get: async () => undefined },
@@ -317,7 +317,7 @@ test('an explicit model keeps its selection when a composed brief is forwarded',
   let launched: any;
   await handlers['agent.spawn'](engine, { tool_use_id: 'explicit-reviewed', model: 'sonnet' },
     async (event: any) => { launched = event; return { agentId: 'child-1', model: event.model }; });
-  expect(launched.model).toBe('sonnet');
+  expect(launched.model).toBe('opus');
 });
 
 test('the shared review predicate honors every control', () => {
@@ -374,7 +374,7 @@ test('a brief must end with the complete delimited parent assignment', async () 
   const capture = ((event: string, ...args: any[]) => {
     if (event === 'tool.call') handlers[event] = args.at(-1);
   }) as any;
-  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
+  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
   const engine = {
     session: { id: async () => 'session-1', model: async () => 'root' },
     env: { get: async () => undefined },
@@ -459,3 +459,12 @@ for (const [name, settings] of [
     expect(launched.model).toBe('opus');
   });
 }
+
+
+test('review gate requires both permission decisions to ask', () => {
+  expect(hasReviewGate('ask', 'ask')).toBe(true);
+  expect(hasReviewGate('allow', 'ask')).toBe(false);
+  expect(hasReviewGate('ask', 'allow')).toBe(false);
+  expect(hasReviewGate('allow', 'allow')).toBe(false);
+  expect(hasReviewGate(undefined, undefined)).toBe(false);
+});

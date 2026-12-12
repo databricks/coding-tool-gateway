@@ -20,3 +20,8 @@ export function canReviewRewrittenSpawn(guard: ReviewGuard | undefined): boolean
     && !guard.telemetry
     && !['1', 'true', 'yes', 'on'].includes(`${guard.doNotTrack ?? ''}`.toLowerCase().trim());
 }
+
+// Both calls must require the host's permission decider before changing input.
+export function hasReviewGate(original: unknown, rewritten: unknown): boolean {
+  return original === 'ask' && rewritten === 'ask';
+}

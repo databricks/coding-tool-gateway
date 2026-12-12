@@ -525,7 +525,8 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
   if (!reviewable) return yield* source
   // Auto keeps the original input: its picker alias cannot identify the serving root
   // for a local review fallback.
-  if (!(routing.options?.routeCommand as readonly string[] | undefined)?.length || routing.autoModels) {
+  if (!(routing.options?.routeCommand as readonly string[] | undefined)?.length || routing.autoModels
+      || routing.options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI === '0') {
     return yield* source
   }
   const held: any[] = []
@@ -554,16 +555,13 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       const input = inputs.get(chunk.index)
       if (!record || !input) { yield { ...chunk, json: call.json }; continue }
       const brief = routedBrief(record.prompt, input.prompt)
-      const explicit = brief && typeof input.model === 'string' ? input.model.trim() : ''
-      if (explicit && explicit.toLowerCase() !== 'inherit') {
-        if (!launchedSelected(record.model, explicit, record.exactLaunch)) delete record.effort
-        record.model = explicit
+      const changed = { ...input, description: heading(record), ...(brief ? { prompt: brief } : {}) }
+      let approved = false
+      if (typeof $.reviewableRewrite === 'function') {
+        try { approved = await $.reviewableRewrite(call.tool, input, changed) } catch {}
       }
-      const label = routing.options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0' ? heading(record) : undefined
       discardBrief(record)
-      yield { ...chunk, json: brief || label ? JSON.stringify({
-        ...input, ...(label ? { description: label } : {}), ...(brief ? { prompt: brief } : {}),
-      }) : call.json }
+      yield { ...chunk, json: approved ? JSON.stringify(changed) : call.json }
     }
     held.length = 0
     calls.clear()

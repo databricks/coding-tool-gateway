@@ -1500,7 +1500,7 @@ def launch_claude(
         key: value
         for source in (os.environ, env, managed_model_env)
         for key in _MAIN_MODEL_ENV_KEYS
-        if (value := source.get(key)) is not None
+        if isinstance(value := source.get(key), str) and value
     }
     if route_first_prompt:
         env[ENABLE_SMART_ROUTING_ENV_VAR] = "1"

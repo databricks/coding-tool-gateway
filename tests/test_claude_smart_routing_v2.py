@@ -4186,11 +4186,18 @@ def test_legacy_hook_leaves_single_registry_spawns_to_the_mod(monkeypatch, tmp_p
     assert len(calls) == 1
 
 
-def test_managed_family_target_overrides_private_root_in_price_refresh(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("managed_value", "expected", "excluded"),
+    [
+        ("system.ai.managed-main", "system.ai.managed-main", "system.ai.private-main"),
+        (123, "system.ai.private-main", "system.ai.managed-main"),
+    ],
+)
+def test_managed_family_target_overrides_private_root_in_price_refresh(
+    tmp_path, monkeypatch, managed_value, expected, excluded
+):
     managed = tmp_path / "managed.json"
-    managed.write_text(
-        json.dumps({"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.managed-main"}})
-    )
+    managed.write_text(json.dumps({"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": managed_value}}))
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
     monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
@@ -4235,11 +4242,9 @@ def test_managed_family_target_overrides_private_root_in_price_refresh(tmp_path,
         )
 
     services = refresh.call_args.args[2]
-    assert "system.ai.managed-main" in services
-    assert "system.ai.private-main" not in services
-    assert (
-        captured["env"][v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] == "system.ai.managed-main"
-    )
+    assert expected in services
+    assert excluded not in services
+    assert captured["env"][v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] == expected
 
 
 def test_auto_root_uses_serving_model_not_picker_alias(tmp_path, monkeypatch):
@@ -4681,10 +4686,24 @@ def test_reviewer_failure_classification_uses_exception_type(monkeypatch, failur
         "tool_name": "Agent",
         "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
     }
-    try:
-        result = v2.route_claude_subagent(
-            payload, workspace="https://example.com", token="token", available_models=["model"]
-        )
-    except TimeoutError:
-        result = None
+    result = v2.route_claude_subagent(
+        payload, workspace="https://example.com", token="token", available_models=["model"]
+    )
     assert result == {"deny": expected}
+
+
+@pytest.mark.parametrize("root_state", ["missing", "missing_cache_read"])
+def test_reviewer_allowed_when_switched_root_cannot_be_priced(monkeypatch, root_state):
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    rate = pricing.ModelPrice(
+        input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
+    )
+    prices = {"child": rate}
+    if root_state == "missing_cache_read":
+        prices["new-root"] = pricing.ModelPrice(
+            input=Decimal(1), output=Decimal(1), cache_read=None, cache_write_5m=Decimal(1)
+        )
+    monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("new-root", prices))
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "reviewer"}}
+    assert orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE) is None

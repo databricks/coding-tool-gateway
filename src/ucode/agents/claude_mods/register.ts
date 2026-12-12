@@ -30,7 +30,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
-import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
@@ -1019,6 +1019,15 @@ export function register(on: On, options: PluginOptions): void {
             telemetry: await $.env.get('DISABLE_TELEMETRY'),
             doNotTrack: await $.env.get('DO_NOT_TRACK'),
           });
+        } catch { return false; }
+      },
+      reviewableRewrite: async (tool: string, input: Record<string, unknown>, changed: Record<string, unknown>) => {
+        try {
+          const [original, rewritten] = await Promise.all([
+            $.tool.check({tool, input}),
+            $.tool.check({tool, input:changed}),
+          ]);
+          return hasReviewGate(original.decision, rewritten.decision);
         } catch { return false; }
       },
       routingEnabled: async () => isRoutingEnabled({
