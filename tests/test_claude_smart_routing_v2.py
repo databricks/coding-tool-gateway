@@ -4647,7 +4647,7 @@ def test_mod_routes_without_legacy_hook_leave_no_markers(
     monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
     )
     for index in range(3):
