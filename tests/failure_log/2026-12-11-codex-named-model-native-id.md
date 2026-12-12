@@ -10,7 +10,7 @@ so the completion check timed out after 300 seconds. Request the offered full mo
 instead of relying on the leader to translate the family shorthand, reusing the shared
 `CODEX_LUNA_MODEL` fixture. Claude retains its supported `sonnet` alias. Child/parent
 completion, served-model and no-routing assertions remain intact. The existing offline
-completion regression now uses the full ID, with its incomplete/missing/wrong-model child
-controls preserved. The initial PR's failure-log header omitted its numeric PR reference;
+completion regression now uses the shared full ID, preserving its missing/wrong-model child
+and incomplete-parent controls. The initial PR's failure-log header omitted its numeric PR reference;
 `tests/test_failure_log.py` reproduces that CI failure and verifies the corrected header.
 Production behavior is unchanged. Live spawning requires a fresh CI run.
