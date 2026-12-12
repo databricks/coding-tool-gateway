@@ -1,0 +1,45 @@
+name: Cowork Intel runner experiment
+run-name: Cowork Intel runner experiment · attempt ${{ github.run_attempt }}
+
+on:
+  push:
+    branches: [masonc08/experiment/cowork-intel-large-20261212]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cowork-intel-runner-experiment-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  security-gate:
+    permissions:
+      actions: read
+    uses: ./.github/workflows/security-gate.yml
+
+  large-runner-availability:
+    if: github.repository == 'databricks/unity-gateway' && github.ref == 'refs/heads/masonc08/experiment/cowork-intel-large-20261212'
+    needs: security-gate
+    runs-on: macos-15-large
+    timeout-minutes: 5
+    steps:
+      - name: Record large Intel runner hardware
+        run: |
+          /usr/bin/sw_vers
+          /usr/bin/uname -m
+          /usr/sbin/sysctl hw.ncpu hw.memsize kern.hv_support
+
+  compare:
+    needs: large-runner-availability
+    uses: ./.github/workflows/cowork.yml
+    with:
+      windows_sources: '[]'
+      staging_checks: '[]'
+      macos_sources: >-
+        [{"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-intel"},
+         {"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-large"}]
+    secrets:
+      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}

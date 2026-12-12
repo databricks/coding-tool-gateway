@@ -435,8 +435,8 @@ jobs:
 
   cowork-inference-macos:
     needs: [cowork-build-wheels]
-    name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
-    runs-on: macos-15-intel
+    name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}${{ matrix.source.runner && format(' · {0}', matrix.source.runner) || '' }}
+    runs-on: ${{ matrix.source.runner || 'macos-15-intel' }}
     if: ${{ inputs.macos_sources != '[]' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     # Each source's ceiling covers the sum of its check steps plus setup margin.
     timeout-minutes: ${{ matrix.source.timeout }}
@@ -789,7 +789,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
-          name: cowork-inference-macos-${{ matrix.source.id }}
+          name: cowork-inference-macos-${{ matrix.source.id }}${{ matrix.source.runner && format('-{0}', matrix.source.runner) || '' }}
           retention-days: 3
           path: ${{ runner.temp }}/macos-cowork-evidence/
           if-no-files-found: warn
