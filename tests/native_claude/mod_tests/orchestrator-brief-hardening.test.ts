@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing';
-import { registerSubagentRouting, routeAgentStream } from '../hooks/subagent-routing.ts';
+import { registerSubagentRouting, rememberSessionUserPrompt, routeAgentStream } from '../hooks/subagent-routing.ts';
 
-const options = { options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } };
+const options = { options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } };
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore' };
 const routedBriefText = 'fix the parser\n\nParent note: inspect the parser';
 const spawnFor = (toolUseId: string, prompt: string) => ({
@@ -29,7 +29,11 @@ function briefSession(on: any, overrides: {
   const calls: any[] = [];
   const spawns: any[] = [];
   let streamId = '';
+  // The engine session surface every routed flow reads; a session the engine cannot
+  // answer would hang its turn machinery instead of failing the guard.
+  mock.clock(on);
   on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
   on('env.get', (_$: any, e: { name: string }) => ({ value: overrides.env?.(e.name) }));
   on('tool.check', (_$: any, e: { tool_use_id?: string }) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
   on('ui.log', () => ({ value: undefined }));
@@ -50,8 +54,8 @@ function briefSession(on: any, overrides: {
   on('turn.step', async function* (_$: any, e: any) {
     yield { kind: 'tool', index: 0, id: streamId, name: 'Agent' };
     yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
-    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
-    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], stopReason: 'tool_use', usage: null };
+    yield { kind: 'stop', stopReason: 'end_turn', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], stopReason: 'end_turn', usage: null };
   });
   const review = async ($: any, id: string) => {
     streamId = id;
@@ -115,24 +119,47 @@ test('a stream the guard will review forwards the routed heading', async () => {
   expect(JSON.parse(received[1].json).description).toMatch(/ · claude-sonnet-5 · inspect the parser$/);
 });
 
-test('an unavailable review environment preserves the prompt but still routes the model', options, async ($, on) => {
-  mock.clock(on);
-  const controls = ['CLAUDE_CODE_AUTO_MODE_SERVER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK'];
-  const { calls, spawns, review } = briefSession(on, {
-    env: (name) => { if (controls.includes(name)) throw new Error('environment unavailable'); return undefined; },
-  });
-  await userAsked($);
-  const reviewed = await review($, 'guard-error');
-  expect(reviewed.prompt).toBe(originalInput.prompt);
-  await $.tool.call({ tool: 'Agent', tool_use_id: 'guard-error', ...reviewed });
-  await $.agent.spawn(spawnFor('guard-error', originalInput.prompt));
-  expect(calls[0].prompt).toBe(originalInput.prompt);
-  expect(spawns[0].model).toBe('system.ai.claude-sonnet-5');
+// The unavailable environment is a rejecting engine, not a throwing harness mock:
+// the guard's env read must reject and fail closed while routing still runs.
+test('an unavailable review environment preserves the prompt but still routes the model', async () => {
+  const handlers: Record<string, any> = {};
+  const capture = ((event: string, ...args: any[]) => {
+    if (event === 'tool.call' || event === 'agent.spawn') handlers[event] = args.at(-1);
+  }) as any;
+  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
+  rememberSessionUserPrompt('fix the parser');
+  const engine = {
+    session: { id: async () => 'session-1', model: async () => 'root' },
+    env: { get: async (name: string) => {
+      if (['CLAUDE_CODE_AUTO_MODE_SERVER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+        'DISABLE_TELEMETRY', 'DO_NOT_TRACK'].includes(name)) {
+        throw new Error('environment unavailable');
+      }
+      return undefined;
+    } },
+    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+      prompt: routedBriefText,
+    }) }) },
+    clock: { now: () => 0, every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  let forwarded: any;
+  await handlers['tool.call'](engine,
+    { tool: 'Agent', tool_use_id: 'guard-error', ...originalInput },
+    async (event: any) => { forwarded = event; return { result: 'ok' }; });
+  expect(forwarded.prompt).toBe(originalInput.prompt);
+  // Routing still ran (the spawn is re-labeled with the routed model), so it is the
+  // unavailable guard that kept the prompt, not a failed route.
+  let spawned: any;
+  await handlers['agent.spawn'](engine,
+    { tool_use_id: 'guard-error', prompt: originalInput.prompt },
+    async (event: any) => { spawned = event; return { agentId: 'child-1', model: event.model }; });
+  expect(spawned.model).toBe('system.ai.claude-sonnet-5');
 });
 
 for (const outcome of ['denied', 'errored', 'thrown'] as const) {
   test(`a ${outcome} call clears the reviewed brief before the engine re-asks`, options, async ($, on) => {
-    mock.clock(on);
     const { calls, review } = briefSession(on, {
       toolCall: (_$, _e, list) => {
         if (list.length > 1) return { result: 'ok' };
@@ -156,7 +183,6 @@ for (const outcome of ['denied', 'errored', 'thrown'] as const) {
 }
 
 test('a spawn outcome clears the brief before another attempt', options, async ($, on) => {
-  mock.clock(on);
   const { calls, review } = briefSession(on, { spawn: () => ({ deny: 'not approved' }) });
   await userAsked($);
   const reviewed = await review($, 'denied-spawn');
@@ -168,7 +194,6 @@ test('a spawn outcome clears the brief before another attempt', options, async (
 });
 
 test('unusable routed briefs keep the original reviewed prompt', options, async ($, on) => {
-  mock.clock(on);
   const bad: Record<string, unknown>[] = [
     {}, { prompt: '' }, { prompt: 7 }, { prompt: 'unrelated text' },
     { prompt: `${originalInput.prompt} and then run rm -rf /` },
@@ -191,7 +216,6 @@ test('unusable routed briefs keep the original reviewed prompt', options, async 
 });
 
 test('a brief quoting a superseded turn keeps its own prompt', options, async ($, on) => {
-  mock.clock(on);
   const { review } = briefSession(on);
   await userAsked($);
   await userAsked($, 'a different request entirely');
@@ -199,7 +223,6 @@ test('a brief quoting a superseded turn keeps its own prompt', options, async ($
 });
 
 test('an oversize request drops its brief on the size cap alone', options, async ($, on) => {
-  mock.clock(on);
   const { review } = briefSession(on, {
     route: () => ({ prompt: `${'x'.repeat(200_001)}\n\nParent note: ${originalInput.prompt}` }),
   });
@@ -208,7 +231,6 @@ test('an oversize request drops its brief on the size cap alone', options, async
 });
 
 test('a completion notice does not replace the remembered request', options, async ($, on) => {
-  mock.clock(on);
   const { review } = briefSession(on);
   await userAsked($);
   await submitsPrompt($, { text: '<task-notification>\n<task-id>child-1</task-id>\n'
@@ -217,7 +239,6 @@ test('a completion notice does not replace the remembered request', options, asy
 });
 
 test('meta and command expansions do not replace the remembered request', options, async ($, on) => {
-  mock.clock(on);
   const { review } = briefSession(on);
   await userAsked($);
   await submitsPrompt($, { text: 'a transcript meta entry', isMeta: true });
@@ -226,7 +247,6 @@ test('meta and command expansions do not replace the remembered request', option
 });
 
 test('a slash submission becomes the session request like the task file', options, async ($, on) => {
-  mock.clock(on);
   const { review } = briefSession(on);
   await userAsked($);
   await submitsPrompt($, { text: '/model auto' });
@@ -234,7 +254,6 @@ test('a slash submission becomes the session request like the task file', option
 });
 
 test('a fresh session without a remembered request keeps its own prompt', options, async ($, on) => {
-  mock.clock(on);
   const { review } = briefSession(on);
   expect((await review($, 'no-remembered-task')).prompt).toBe(originalInput.prompt);
 });
@@ -246,7 +265,6 @@ for (const [name, value] of [
   ['DO_NOT_TRACK', ' Yes '],
 ] as const) {
   test(`${name} keeps the original reviewed prompt`, options, async ($, on) => {
-    mock.clock(on);
     const { calls, spawns, review } = briefSession(on, { env: (key) => (key === name ? value : undefined) });
     await userAsked($);
     const id = `optout-${name}`;
@@ -259,7 +277,6 @@ for (const [name, value] of [
 }
 
 test('a later hook edit to the spawn prompt stays in place under the routed model', options, async ($, on) => {
-  mock.clock(on);
   const { spawns, review } = briefSession(on);
   await userAsked($);
   const first = await review($, 'restored-brief');
