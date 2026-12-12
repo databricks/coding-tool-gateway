@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, registerSubagentRouting, rememberSessionUserPrompt, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
+import { beginSessionUserTurn, endSubagentRoutingTurn, registerSubagentRouting, rememberSessionUserPrompt, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -894,6 +894,9 @@ export function register(on: On, options: PluginOptions): void {
 
   // Claude permits one unmatched turn.step handler, so orchestration and savings share it.
   on('turn.step', async function* ($, e, forward) {
+    // A main turn beginning takes the queued submission, if any, as its request, so
+    // prompts queued mid-turn never displace the request the running turn answers.
+    beginSessionUserTurn(e.turnId, e.agentId)
     if (auto && !e.agentId) routingSync.turnActive = true;
     if (auto && !e.agentId && !switchingAuto && !manualOffRequest) await syncAutoRouting($, options, auto, routingSync);
     let current: Environment | undefined;

@@ -35,14 +35,33 @@ export const claudeEffort = (value: unknown): string | undefined =>
 const MAX_BRIEF_CHARS = 200_000
 export const VERBATIM_BRIEF_NOTE = 'Parent note:'
 // The task must be the user's own request as recorded by this session's prompt events.
+// The task file's UserPromptSubmit runs when the model takes the prompt, never
+// mid-turn, so a submission queued while a turn still runs answers the next turn:
+// it waits instead of displacing the request the running turn's briefs are pinned to,
+// and the next main turn begins by taking it.
 let sessionUserPrompt: string | undefined
-// One rule with the task file: any submitted prompt becomes the remembered request,
-// except a routed spawn's completion notice, which answers an earlier request rather
-// than starting one, so that earlier request stays what briefs are pinned to.
+let queuedUserPrompt: string | undefined
+let activeMainTurn: string | undefined
+let mainTurnActive = false
+// Only a whole task-notification envelope is a completion notice, matching the task
+// file's synthetic_prompt rule: it answers an earlier request rather than starting
+// one, so it never becomes the remembered request.
 const TASK_NOTIFICATION_ENVELOPE = /^<task-notification>[\s\S]*<\/task-notification>$/
 export function rememberSessionUserPrompt(text: unknown): void {
   const clean = typeof text === 'string' ? text.trim() : ''
-  if (clean && !TASK_NOTIFICATION_ENVELOPE.test(clean)) sessionUserPrompt = clean
+  if (!clean || TASK_NOTIFICATION_ENVELOPE.test(clean)) return
+  if (mainTurnActive) queuedUserPrompt = clean
+  else sessionUserPrompt = clean
+}
+export function beginSessionUserTurn(turnId: string | undefined, agentId?: string): void {
+  if (agentId) return
+  if (mainTurnActive && activeMainTurn === turnId) return
+  activeMainTurn = turnId
+  mainTurnActive = true
+  if (queuedUserPrompt !== undefined) {
+    sessionUserPrompt = queuedUserPrompt
+    queuedUserPrompt = undefined
+  }
 }
 const routedBrief = (brief: unknown, original: unknown): string | undefined => {
   if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
@@ -425,6 +444,11 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
     denials.delete(id)
     attempted.delete(id)
   }
+  if (!agentId) {
+    // The main turn ended; a submission queued mid-turn belongs to the next one.
+    mainTurnActive = false
+    activeMainTurn = undefined
+  }
   if (!aborted) return
   cards.unplaced = []
 }
@@ -634,8 +658,11 @@ export const registerSubagentRouting = (
   routing.auto = auto
   routing.waitForRoot = waitForRoot
   routing.autoModels = auto?.models.map(row => row.autoModel)
-  // A fresh registration is a fresh session: no remembered user request to pin briefs to.
+  // A fresh registration is a fresh session: no remembered or queued user request.
   sessionUserPrompt = undefined
+  queuedUserPrompt = undefined
+  mainTurnActive = false
+  activeMainTurn = undefined
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
