@@ -4790,6 +4790,17 @@ def test_spawn_history_keeps_only_recent_entries(tmp_path, monkeypatch):
     assert rows == [f"t{index}" for index in range(4, 260)]
 
 
+def test_native_brief_delimiter_matches_python():
+    import re
+
+    source = (
+        Path(__file__).resolve().parents[1] / "src/ucode/agents/claude_mods/subagent-routing.ts"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"export const VERBATIM_BRIEF_NOTE = '([^']+)'", source)
+    assert match is not None
+    assert match.group(1) == orchestrator.VERBATIM_BRIEF_NOTE
+
+
 @pytest.mark.parametrize("newer_request", [False, True])
 def test_huge_turn_skips_brief_without_reusing_an_unverified_task(
     tmp_path, monkeypatch, newer_request

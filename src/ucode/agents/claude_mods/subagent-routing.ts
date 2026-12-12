@@ -1,5 +1,5 @@
 import type { On, PluginOptions } from 'claude-code'
-import { matchesAutoModel } from './auto-model.ts'
+import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
 import { isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
@@ -15,8 +15,14 @@ export type RoutingExplanation = {
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
   sessionId?: string; effort?: string
+  prompt?: string
   spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
   exactLaunch?: true
+}
+
+function discardBrief(record: RoutingRecord | undefined): void {
+  if (!record) return
+  delete record.prompt
 }
 
 const MAX_EXPLANATION_BYTES = 64 * 1024
@@ -26,8 +32,49 @@ const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh
 const ROUTED_SPAWN_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 export const claudeEffort = (value: unknown): string | undefined =>
   typeof value === 'string' && CLAUDE_EFFORT_LEVELS.includes(value) ? value : undefined
+// A routed brief only prepends the user's task to the parent's own assignment, so one that
+// drops that assignment or outgrows the cap is not a brief and the spawn keeps its prompt.
+const MAX_BRIEF_CHARS = 200_000
+export const VERBATIM_BRIEF_NOTE = 'Parent note:'
+const routedBrief = (brief: unknown, original: unknown): string | undefined => {
+  if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
+      || typeof original !== 'string' || !original.trim()) return undefined
+  const suffix = `\n\n${VERBATIM_BRIEF_NOTE} ${original.trim()}`
+  return brief.endsWith(suffix) && brief.slice(0, -suffix.length).trim() ? brief : undefined
+}
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
+function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
+  if (!isObject(settings) || settings.disableAllHooks === true || !isObject(settings.hooks)) return false
+  const groups = settings.hooks.PreToolUse
+  return Array.isArray(groups) && groups.some(group => {
+    if (!isObject(group) || !Array.isArray(group.hooks)) return false
+    if (typeof group.matcher === 'string' && group.matcher && group.matcher !== '*') {
+      try { if (!new RegExp(group.matcher).test(tool)) return false } catch { return false }
+    }
+    return group.hooks.some((hook: unknown) => isObject(hook) && hook.type === 'command'
+      && typeof hook.command === 'string'
+      && /(?:^|\s)['"]?claude-router-hook['"]?\s+['"]?route-subagent['"]?(?=\s|$)/.test(hook.command))
+  })
+}
+
+async function legacyHookMayBeRegistered($: any, tool: string): Promise<boolean> {
+  let timer: { cancel: () => void } | undefined
+  try {
+    if (typeof $.settings?.read !== 'function') return true
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = $.clock.after(5000, () => resolve(undefined))
+    })
+    const read = Promise.resolve().then(() => $.settings.read())
+    const settings = await Promise.race([read, deadline])
+    return isObject(settings) ? hasLegacyRoutingHook(settings, tool) : true
+  } catch {
+    return true
+  } finally {
+    timer?.cancel()
+  }
+}
+
 export const safeText = (value: unknown, limit: number): string | undefined => {
   if (typeof value !== 'string') return undefined
   const clean = value
@@ -336,7 +383,7 @@ const card = ($: any, e: any, record: RoutingRecord) => {
   })
 }
 
-const routing: { options?: PluginOptions; autoModels?: readonly string[] } = {}
+const routing: { options?: PluginOptions; autoModels?: readonly string[]; auto?: AutoPicker; waitForRoot?: ($: any) => Promise<void> | undefined } = {}
 const names = new Map<string, string>()
 const unusedNames = [...ANIMALS]
 // Calls waiting on the router, by when routing started, shown with a spinner and timer.
@@ -394,18 +441,37 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
 const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
   [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
 
+export function servingRootModel(selected: string, auto?: AutoPicker): string | null {
+  if (!selected) return null
+  const target = auto ? autoTarget(auto, selected) : undefined
+  if (target) return target
+  return selected.startsWith('ug-auto-') ? null : selected
+}
+
 // Route each call once without altering the input auto mode may have reviewed.
 async function routeCall($: any, e: any): Promise<string | undefined> {
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
-  const selected = autoModels ? await $.session.model() : ''
-  if (autoModels && (
-    !autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()
-  )) return
+  await routing.waitForRoot?.($)
+  if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   const { tool, tool_use_id, agentId, ...input } = e
   if (tool_use_id) attempted.add(tool_use_id)
+  let selected = ''
+  try { selected = await $.session.model() } catch {}
+  const rootModel = servingRootModel(selected, routing.auto)
+  if (autoModels) {
+    try {
+      if (!autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()) {
+        if (tool_use_id) attempted.delete(tool_use_id)
+        return
+      }
+    } catch (error) {
+      if (tool_use_id) attempted.delete(tool_use_id)
+      throw error
+    }
+  }
   let route
   let sessionId: string | undefined
   let refusal: string | undefined
@@ -440,8 +506,9 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   try {
     const session_id = await $.session.id()
     sessionId = session_id
+    const legacyHookRegistered = await legacyHookMayBeRegistered($, tool)
     const result = await $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered }),
       timeoutMs: 35000,
     })
     if (result.exitCode !== 0) throw new Error('Router command failed')
@@ -471,6 +538,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   if (tool_use_id) {
     pending.delete(tool_use_id)
     if (route) {
+      const brief = routedBrief(route.prompt, input.prompt)
       records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
@@ -483,6 +551,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
           && /^claude-[a-z]+-\d/.test(explanationModelId(route.model)) && !hasExplicitEffort(input)
           ? { effort: route.effort } : {}),
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
+        ...(brief ? { prompt: brief } : {}),
       })
     }
     $.ui.invalidate('ui.render')
@@ -490,17 +559,15 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   return refusal
 }
 
-// The recorded call is what auto mode reviews and what the grouped heading draws, so only
-// the label-only description is rewritten, before either sees it.
+// Rewrite before local review so the verdict covers the exact prompt sent to the child.
 export async function* routeAgentStream($: any, step: any, source: AsyncGenerator<any, any>): AsyncGenerator<any, any> {
-  // Rewriting the reply would void a server-side auto-mode verdict, so that review keeps its input.
-  if (await $.serverReview()) return yield* source
-  // With the local fallback check off, a rewrite would leave the call with no usable verdict
-  // and auto mode blocks it, so the stream passes through untouched; tool.call routes instead.
-  if (await $.fallbackOff()) return yield* source
-  // Nothing to head when routing is off, so the reply streams untouched. An Auto launch keeps
-  // the model's heading too: its session model is a picker alias, which cannot stand in as
-  // the fallback reviewer once the server-side verdict is void.
+  let reviewable = false
+  try {
+    reviewable = typeof $.reviewableSpawn === 'function' && await $.reviewableSpawn()
+  } catch {}
+  if (!reviewable) return yield* source
+  // Auto keeps the original input: its picker alias cannot identify the serving root
+  // for a local review fallback.
   if (!(routing.options?.routeCommand as readonly string[] | undefined)?.length || routing.autoModels
       || routing.options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI === '0') {
     return yield* source
@@ -512,11 +579,24 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
     for (const [index, call] of calls) {
       try { inputs.set(index, JSON.parse(call.json || '{}')) } catch { /* leave the call as the model wrote it */ }
     }
-    // A call that cannot be routed goes on as the model wrote it; it must not cost the reply.
+    const rewritten = new Map<number, string>()
+    // Routing and any needed permission checks run concurrently for a batch of calls.
     await Promise.all([...calls].map(async ([index, call]) => {
-      if (!inputs.has(index)) return
+      const input = inputs.get(index)
+      if (!input) return
       try {
-        await routeCall($, { ...inputs.get(index), tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
+        await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
+        const record = records.get(call.id)
+        if (!record) return
+        const brief = routedBrief(record.prompt, input.prompt)
+        const label = { ...input, description: heading(record) }
+        let changed = label
+        if (brief && typeof $.reviewableRewrite === 'function') {
+          const candidate = { ...label, prompt: brief }
+          try { if (await $.reviewableRewrite(call.tool, input, candidate)) changed = candidate } catch {}
+        }
+        discardBrief(record)
+        rewritten.set(index, JSON.stringify(changed))
       } catch {
         $.ui.log('Smart Router could not route this subagent; using its original settings.')
       }
@@ -527,10 +607,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       if (!call) { yield chunk; continue }
       if (written.has(chunk.index)) continue
       written.add(chunk.index)
-      const record = records.get(call.id)
-      const input = inputs.get(chunk.index)
-      yield record && input ? { ...chunk, json: JSON.stringify({ ...input, description: heading(record) }) }
-        : { ...chunk, json: call.json }
+      yield { ...chunk, json: rewritten.get(chunk.index) ?? call.json }
     }
     held.length = 0
     calls.clear()
@@ -548,6 +625,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       if (chunk.kind === 'stop') yield* release()
     }
   } finally {
+    for (const call of calls.values()) discardBrief(records.get(call.id))
     await source.return?.(undefined)
   }
 }
@@ -555,12 +633,15 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
 export const registerSubagentRouting = (
   on: On,
   options: PluginOptions,
-  autoModels?: readonly string[],
+  auto?: AutoPicker,
+  waitForRoot?: ($: any) => Promise<void> | undefined,
 ): void => {
   routedModels.reset()
   const showModel = options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
   routing.options = options
-  routing.autoModels = autoModels
+  routing.auto = auto
+  routing.waitForRoot = waitForRoot
+  routing.autoModels = auto?.models.map(row => row.autoModel)
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
@@ -569,21 +650,29 @@ export const registerSubagentRouting = (
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     const refusal = await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
+      settings: { read: () => $.settings.read() },
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
       }),
       process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
-      clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick) },
+      clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
       ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
     }, e)
     const { tool_use_id } = e
+    const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.
     const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
-    if (denied !== undefined) return { deny: denied }
-    // Auto mode reviewed this input; model identity belongs in the result, not its arguments.
-    const result = await next(e)
-    const record = tool_use_id ? records.get(tool_use_id) : undefined
+    if (denied !== undefined) {
+      discardBrief(record)
+      return { deny: denied }
+    }
+    let result
+    try {
+      result = await next(e)
+    } finally {
+      discardBrief(record)
+    }
     if (result.deny !== undefined || result.isError || !record?.spawned) return result
     const identity = JSON.stringify({
       agent_id: record.spawned.agentId,
@@ -602,12 +691,16 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    // Replace an existing native effort only for the same model; an unset effort or
-    // one for a different parent model says nothing about the routed model's capabilities.
+    // Replace an existing native effort only for the same model.
     const effort = route?.effort && claudeEffort(e.effort) && typeof e.parentModel === 'string'
       && launchedSelected(route.model, e.parentModel, route.exactLaunch)
       ? { effort: route.effort } : {}
-    const result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
+    let result
+    try {
+      result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
+    } finally {
+      discardBrief(route)
+    }
     if (route && result.agentId && !result.deny) {
       route.spawned = {
         agentId: result.agentId,
