@@ -1628,6 +1628,7 @@ def test_legacy_hook_deferral_still_notes_the_spawn(monkeypatch, tmp_path):
         "session_id": "s1",
         "tool_name": "Task",
         "tool_use_id": "toolu-g1",
+        "_legacy_hook_registered": True,
         "tool_input": {"prompt": "Inspect the parser"},
     }
 
@@ -2289,6 +2290,7 @@ def test_mod_routing_suppresses_only_the_matching_legacy_hook(monkeypatch, tmp_p
         "session_id": "s1",
         "tool_use_id": "tool-1",
         "tool_name": "Agent",
+        "_legacy_hook_registered": True,
         "tool_input": {"subagent_type": "general-purpose", "prompt": "inspect"},
     }
     kwargs = {
@@ -2324,6 +2326,7 @@ def test_failed_mod_decision_does_not_replay_through_legacy_hook(monkeypatch, tm
         "session_id": "s1",
         "tool_use_id": "tool-failed",
         "tool_name": "Agent",
+        "_legacy_hook_registered": True,
         "tool_input": {"prompt": "inspect parser"},
     }
     kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
