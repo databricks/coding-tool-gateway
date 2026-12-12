@@ -496,11 +496,10 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
     pending.delete(tool_use_id)
     if (route) {
       const brief = routedBrief(route.prompt, input.prompt)
-      const explicit = brief && typeof input.model === 'string' ? input.model.trim() : ''
       records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
-        model: explicit && explicit.toLowerCase() !== 'inherit' ? explicit : route.model,
+        model: route.model,
         rationale: route.rationale,
         seconds,
         sessionId,
@@ -524,9 +523,8 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
     reviewable = typeof $.reviewableSpawn === 'function' && await $.reviewableSpawn()
   } catch {}
   if (!reviewable) return yield* source
-  // Nothing to head when routing is off, so the reply streams untouched. An Auto launch keeps
-  // the model's heading too: its session model is a picker alias, which cannot stand in as
-  // the fallback reviewer once the server-side verdict is void.
+  // Auto keeps the original input: its picker alias cannot identify the serving root
+  // for a local review fallback.
   if (!(routing.options?.routeCommand as readonly string[] | undefined)?.length || routing.autoModels) {
     return yield* source
   }
@@ -556,6 +554,11 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       const input = inputs.get(chunk.index)
       if (!record || !input) { yield { ...chunk, json: call.json }; continue }
       const brief = routedBrief(record.prompt, input.prompt)
+      const explicit = brief && typeof input.model === 'string' ? input.model.trim() : ''
+      if (explicit && explicit.toLowerCase() !== 'inherit') {
+        if (!launchedSelected(record.model, explicit, record.exactLaunch)) delete record.effort
+        record.model = explicit
+      }
       const label = routing.options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0' ? heading(record) : undefined
       discardBrief(record)
       yield { ...chunk, json: brief || label ? JSON.stringify({

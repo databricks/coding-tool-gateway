@@ -453,10 +453,15 @@ def _claude_mod_launch_options(
         "logsCommand": [],
         "orchestratorInstructions": (
             orchestrator.CLAUDE_AGENT_DESCRIPTION
-            if source.get(SESSION_ENV_VAR, "").strip()
-            and Path(source[SESSION_ENV_VAR]).is_file()
-            and orchestrator.feature_enabled(source, agent=AGENT_CLAUDE)
-            and smart_routing_enabled(source, default=False, agent=AGENT_CLAUDE)
+            if orchestrator.enabled(source, agent=AGENT_CLAUDE)
+            or (
+                # Auto begins with routing off until the native picker resolves.
+                source.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
+                and source.get(SESSION_ENV_VAR, "").strip()
+                and Path(source[SESSION_ENV_VAR]).is_file()
+                and orchestrator.feature_enabled(source, agent=AGENT_CLAUDE)
+                and smart_routing_enabled(source, default=False, agent=AGENT_CLAUDE)
+            )
             else ""
         ),
         # The native mod cannot read the transcript, so it reads this record the hooks keep.
@@ -1035,11 +1040,12 @@ def _route_claude_subagent(
     )
     user_instruction = routing.capped_user_instruction(latest_request) if latest_request else None
     routing_attempted = False
+    routing_timed_out = False
     routing_failure: str | None = None
     selected_decision: routing.RoutingDecision | None = None
 
     def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
-        nonlocal routing_attempted, routing_failure, selected_decision
+        nonlocal routing_attempted, routing_timed_out, routing_failure, selected_decision
         pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE, request_cache=request_cache)
         if pinned is None:
             pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
@@ -1047,17 +1053,27 @@ def _route_claude_subagent(
             selected_decision = pinned
             return pinned, None
         routing_attempted = True
-        decision, routing_failure = _request_claude_routing_decision(
-            workspace,
-            token,
-            task,
-            available_models,
-            provider,
-            attribution_headers=attribution,
-            policy_version=policy_version,
-            latest_user_instruction=user_instruction,
-            accept_subagent_effort=True,
-        )
+        try:
+            decision, routing_failure = _request_claude_routing_decision(
+                workspace,
+                token,
+                task,
+                available_models,
+                provider,
+                attribution_headers=attribution,
+                policy_version=policy_version,
+                latest_user_instruction=user_instruction,
+                accept_subagent_effort=True,
+            )
+        except TimeoutError:
+            if (
+                "reviewer" not in orchestrator.spawn_roles(payload)
+                or orchestrator.installed_skill_active(payload)
+                or not orchestrator._delegating_turn(payload, AGENT_CLAUDE)
+            ):
+                raise
+            routing_timed_out = True
+            return None, "router request failed"
         selected_decision = decision
         return decision, routing_failure
 
@@ -1081,10 +1097,9 @@ def _route_claude_subagent(
                 and not orchestrator.installed_skill_active(payload)
                 and orchestrator._delegating_turn(payload, AGENT_CLAUDE)
             ):
-                failure = (routing_failure or "").lower()
                 decline = (
                     orchestrator.REVIEW_ROUTER_TIMEOUT_REASON
-                    if "timed out" in failure or "timeout" in failure
+                    if routing_timed_out
                     else orchestrator.REVIEW_ROUTER_FAILURE_REASON
                 )
             else:

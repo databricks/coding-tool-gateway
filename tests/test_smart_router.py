@@ -929,7 +929,7 @@ def test_reviewer_router_timeout_reports_root_fallback_with_cached_prices(monkey
     monkeypatch.setattr(
         v2,
         "_request_claude_routing_decision",
-        lambda *_args, **_kwargs: (None, "router request failed: timed out"),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(TimeoutError("timed out")),
     )
     payload = {
         "session_id": "s1",

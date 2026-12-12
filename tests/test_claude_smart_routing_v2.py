@@ -4632,3 +4632,59 @@ def test_session_end_removes_private_task_and_completed_markers(tmp_path, monkey
     assert orchestrator.hook_output(payload, agent=AGENT_CLAUDE) is None
     assert not task.exists()
     assert not orchestrator.mod_route_recorded(payload)
+
+
+def test_missing_child_price_does_not_deny_reviewer(monkeypatch):
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    price = pricing.ModelPrice(
+        input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
+    )
+    monkeypatch.setattr(
+        orchestrator, "_orchestrator_context", lambda *_args: ("root", {"root": price})
+    )
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "reviewer"}}
+    assert orchestrator.selective_decline(payload, "unpriced-child", agent=AGENT_CLAUDE) is None
+
+
+def test_mod_launch_options_honor_disabled_session_controls(tmp_path):
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}))
+    environment = {
+        session_env.SESSION_ENV_VAR: str(controls),
+        "ENABLE_SMART_ROUTER_ORCHESTRATOR": "1",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        "ENABLE_SMART_ROUTING_V2": "0",
+    }
+    assert v2._claude_mod_launch_options(environment)["orchestratorInstructions"] == ""
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("http", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
+        ("timeout", orchestrator.REVIEW_ROUTER_TIMEOUT_REASON),
+    ],
+)
+def test_reviewer_failure_classification_uses_exception_type(monkeypatch, failure, expected):
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+
+    def fail(*_args, **_kwargs):
+        if failure == "timeout":
+            raise TimeoutError("deadline exceeded")
+        return None, "router returned HTTP 503: upstream timeout was mentioned"
+
+    monkeypatch.setattr(v2, "_request_claude_routing_decision", fail)
+    payload = {
+        "session_id": "s1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
+    }
+    try:
+        result = v2.route_claude_subagent(
+            payload, workspace="https://example.com", token="token", available_models=["model"]
+        )
+    except TimeoutError:
+        result = None
+    assert result == {"deny": expected}

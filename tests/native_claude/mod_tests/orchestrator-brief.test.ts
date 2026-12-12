@@ -430,3 +430,32 @@ test('a routed call with no visible change keeps its original JSON', async () =>
   for await (const chunk of routeAgentStream(engine, {}, source())) chunks.push(chunk);
   expect(chunks.find((chunk) => chunk.kind === 'input').json).toBe(original);
 });
+
+for (const [name, settings] of [
+  ['tool call only', {}],
+  ['server review', { CLAUDE_CODE_AUTO_MODE_SERVER: '1' }],
+  ['telemetry off', { DISABLE_TELEMETRY: '1' }],
+] as const) {
+  test(`${name} keeps the routed model when the brief is not streamed`, async () => {
+    const handlers: Record<string, any> = {};
+    const capture = ((event: string, ...args: any[]) => {
+      if (event === 'tool.call' || event === 'agent.spawn') handlers[event] = args.at(-1);
+    }) as any;
+    registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
+    const engine = {
+      session: { id: async () => 'session-1', model: async () => 'root' },
+      env: { get: async (key: string) => (settings as Record<string, string>)[key] },
+      process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+        model: 'opus', rationale: '', prompt: 'fix the parser\n\nParent note: inspect the parser',
+      }) }) },
+      clock: { now: () => 0, every: () => ({ cancel() {} }) },
+      ui: { invalidate() {}, log() {} },
+    };
+    await handlers['tool.call'](engine, { tool: 'Agent', tool_use_id: `unstreamed-${name}`, ...originalInput },
+      async () => ({ result: 'ok' }));
+    let launched: any;
+    await handlers['agent.spawn'](engine, { tool_use_id: `unstreamed-${name}`, model: 'sonnet' },
+      async (event: any) => { launched = event; return { agentId: 'child-1', model: event.model }; });
+    expect(launched.model).toBe('opus');
+  });
+}

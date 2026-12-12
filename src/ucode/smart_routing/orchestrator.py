@@ -1709,7 +1709,9 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
 
         model = resolve_picker_model_id(model, dict(os.environ))
     root_cost = _blended(prices, root) if root else None
-    child = _blended(prices, model) if root_cost is not None else None
+    child = _blended(prices, model)
+    if prices and child is None:
+        return None
     if child is None or root_cost is None:
         if not prices and _price_cache_path(payload, agent) is not None:
             return None
