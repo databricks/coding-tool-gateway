@@ -1090,6 +1090,10 @@ def _route_claude_subagent(
                 and "reviewer" in orchestrator.spawn_roles(payload)
                 and not orchestrator.installed_skill_active(payload)
                 and orchestrator._delegating_turn(payload, AGENT_CLAUDE)
+                # The router is down, so the pick falls back to the session's root; deny only
+                # when the price gates would decline that fallback anyway. Unknown prices keep
+                # the spawn, exactly as selective_decline treats them.
+                and orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
             ):
                 decline = orchestrator.REVIEW_ROUTER_FAILURE_REASON
             else:

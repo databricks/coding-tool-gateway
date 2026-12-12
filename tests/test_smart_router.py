@@ -113,6 +113,56 @@ def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent):
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_record_root_model_cli_writes_the_readers_record(tmp_path, monkeypatch, agent):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ucode.smart_routing.orchestrator",
+            "--agent",
+            agent,
+            "--record-root-model",
+            "system.ai.claude-opus-4-8",
+        ],
+        input=json.dumps({"session_id": "s1"}),
+        env={
+            **os.environ,
+            "SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0",
+            session_env.SESSION_ENV_VAR: str(controls),
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    payload = {"session_id": "s1"}
+    record = orchestrator._session_file(payload, "root-model")
+    assert record.read_text(encoding="utf-8") == "system.ai.claude-opus-4-8"
+    if agent == "claude":
+        assert orchestrator._session_root_model(payload, agent) == "system.ai.claude-opus-4-8"
+
+
+def test_record_session_root_model_clears_when_the_orchestrator_is_off(tmp_path, monkeypatch):
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(tmp_path / "env.json"))
+    payload = {"session_id": "s1"}
+    record = orchestrator._session_file(payload, "root-model")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    assert orchestrator.record_session_root_model(
+        payload, "system.ai.claude-opus-4-8", agent=AGENT_CLAUDE
+    )
+    assert record.read_text(encoding="utf-8") == "system.ai.claude-opus-4-8"
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: False)
+    assert orchestrator.record_session_root_model(payload, "ignored", agent=AGENT_CLAUDE)
+    # A root recorded before the orchestrator turned off must not price later turns.
+    assert not record.exists()
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_subagent_audit_mismatch_is_silent(monkeypatch, caplog, agent):
     caplog.set_level("DEBUG", logger="ucode.cli")
     audit = Mock(
@@ -949,6 +999,14 @@ def test_reviewer_router_timeout_reports_root_fallback_with_cached_prices(monkey
 def test_reviewer_router_failure_message_does_not_expose_response_details(monkeypatch):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    # The outage deny needs prices that make the root fallback one the price gates
+    # would decline anyway; unknown prices keep the spawn.
+    price = pricing.ModelPrice(
+        input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
+    )
+    monkeypatch.setattr(
+        orchestrator, "_orchestrator_context", lambda *_args: ("root", {"root": price})
+    )
     monkeypatch.setattr(
         v2,
         "_request_claude_routing_decision",

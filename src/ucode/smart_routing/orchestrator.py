@@ -1443,8 +1443,8 @@ _CHILD_MIX = (
     ("cache_write_5m", Decimal("0.10")),
     ("output", Decimal("0.05")),
 )
-EXPLORER_FILTER_LOG = "orchestrator-explorer-filter.jsonl"
-# A diagnostic tail shared by every session in the launch dir, bounded per write.
+# A per-session diagnostic tail beside the session's other orchestrator state, bounded
+# per write and removed at SessionEnd with the rest.
 _EXPLORER_FILTER_MAX_ENTRIES = 256
 # Explorers read heavily, so a candidate must cost at most this share of the root.
 EXPLORER_MAX_ROOT_SHARE = Decimal("0.20")
@@ -1466,10 +1466,13 @@ def blended_child_rate(price) -> Decimal | None:
 
 
 def _record_explorer_filter(payload: dict, offered: list[str], fallback: bool) -> None:
-    # A debug tail beside the session controls, like the spawn history: only the most
-    # recent spawns matter, so the rewrite keeps the log bounded on long sessions.
+    # A per-session debug tail beside the session's other state, like the spawn
+    # history: only the most recent spawns matter, so the rewrite keeps the log
+    # bounded on long sessions, and SessionEnd removes it with the rest.
+    path = _session_file(payload, "explorer-filter")
+    if path is None:
+        return
     try:
-        path = session_env_path().parent / EXPLORER_FILTER_LOG
         entry = json.dumps(
             {
                 "session_id": payload.get("session_id"),
@@ -1738,11 +1741,18 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         task = _session_file(payload, "task")
         if task is not None:
             suffix = task.name.removeprefix("orchestrator-task-")
-            for kind in ("task", "pick", "delegated", "root-model", "spawned-tool-uses"):
+            for kind in (
+                "task",
+                "pick",
+                "delegated",
+                "root-model",
+                "spawned-tool-uses",
+                "explorer-filter",
+            ):
                 path = _session_file(payload, kind)
                 if path is not None:
                     _remove_state_file(path)
-                    if kind in ("pick", "spawned-tool-uses"):
+                    if kind in ("pick", "spawned-tool-uses", "explorer-filter"):
                         _remove_state_file(path.with_name(path.name + ".lock"))
             for marker in task.parent.glob(f"orchestrator-mod-route-*-{suffix}"):
                 _remove_state_file(marker)
@@ -1863,9 +1873,13 @@ def _attachment_context_id(attachment: dict) -> str | None:
 
 def record_session_root_model(payload: dict, model: str, *, agent: str) -> bool:
     """Record the session's current root model beside its controls."""
-    if not _orchestrating(agent):
-        return True
     path = _session_file(payload, "root-model")
+    if not _orchestrating(agent):
+        # A root recorded while the orchestrator was on must not price turns after it
+        # is turned off; clear the record, like the remembered task.
+        if path is not None:
+            _remove_state_file(path)
+        return True
     if path is None or not model.strip():
         return False
     try:
