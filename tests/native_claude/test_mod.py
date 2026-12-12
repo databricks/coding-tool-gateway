@@ -71,6 +71,12 @@ def _recorded_usage(path: Path, entry_count: int, *, output_tokens: int = 0) -> 
 _MOD_TEST_ROOT = Path(__file__).with_name("mod_tests")
 
 
+# savings.test.ts alone needs ~24s of CPU locally and ~30s+ on loaded 4-core CI
+# runners, so the native plugin commands get a generous ceiling; 120s still
+# detects hangs well inside the job's 10-minute budget.
+NATIVE_PLUGIN_COMMAND_TIMEOUT = 120
+
+
 @pytest.mark.parametrize("case", AUTO_VALIDATION_CASES)
 def test_auto_validation_native_confirmations(native_binary, tmp_path, case):
     """Exercise Auto validation and feedback through native model confirmations."""
@@ -106,7 +112,7 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
                 [native_binary, "plugin", command, str(path)],
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=NATIVE_PLUGIN_COMMAND_TIMEOUT,
             )
         except subprocess.TimeoutExpired as exc:
             # Pytest's exception repr truncates output needed to locate a slow native case.
@@ -151,7 +157,7 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             [native_binary, "plugin", command, str(plugin)],
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=NATIVE_PLUGIN_COMMAND_TIMEOUT,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         if command == "validate":
@@ -323,7 +329,7 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
             [native_binary, "plugin", command, str(plugin)],
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=NATIVE_PLUGIN_COMMAND_TIMEOUT,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         if command == "validate":
