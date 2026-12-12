@@ -5,11 +5,8 @@ import { register } from '../hooks/register.ts';
 function recordingEngine(on: On, model: string) {
   const runs: { argv: readonly string[]; stdin: unknown }[] = [];
   const logs: string[] = [];
-<<<<<<< HEAD
   let onPythonRead: (() => void) | undefined;
   let onRecord: (() => void) | undefined;
-=======
->>>>>>> d79bb3b1
   let complete!: () => void;
   const recorded = new Promise<void>(resolve => { complete = resolve; });
   const env: Record<string, string | undefined> = {
@@ -19,14 +16,10 @@ function recordingEngine(on: On, model: string) {
   on('session.id', () => ({ value: 'session-1' }));
   on('session.model', () => ({ value: model }));
   on('session.usage', () => ({ value: { context: { window: 200000, tokens: 0 } } }));
-<<<<<<< HEAD
   on('env.get', (_$, e) => {
     if (e.name === 'UCODE_SMART_ROUTER_PYTHON') onPythonRead?.();
     return { value: env[e.name] };
   });
-=======
-  on('env.get', (_$, e) => ({ value: env[e.name] }));
->>>>>>> d79bb3b1
   on('env.set', (_$, e) => { env[e.name] = e.value; return { value: undefined }; });
   on('fs.read', () => ({ value: '{}' }));
   on('fs.exists', () => ({ value: false }));
@@ -37,10 +30,7 @@ function recordingEngine(on: On, model: string) {
     if (e.argv.includes('--record-root-model')) {
       runs.push({ argv: e.argv, stdin: e.init?.stdin });
       complete();
-<<<<<<< HEAD
       onRecord?.();
-=======
->>>>>>> d79bb3b1
     }
     return { value: { exitCode: 0, stdout: '', stderr: '' } };
   });
@@ -48,15 +38,11 @@ function recordingEngine(on: On, model: string) {
   on('ui.invalidate', () => ({ value: undefined }));
   on('ui.toast', () => ({ value: undefined }));
   on('ui.close', () => ({ value: undefined }));
-<<<<<<< HEAD
   return {
     runs, logs, recorded, env,
     observePython: (callback?: () => void) => { onPythonRead = callback; },
     observeRecord: (callback?: () => void) => { onRecord = callback; },
   };
-=======
-  return { runs, logs, recorded };
->>>>>>> d79bb3b1
 }
 
 async function confirmModel($: any, model: string) {
@@ -105,8 +91,6 @@ test('a model confirmation publishes its new model while native still reports th
   expect({ published, reads }).toEqual({ published: ['model-after'], reads: [] });
 });
 
-<<<<<<< HEAD
-=======
 for (const spelling of ['`opus`', 'opus']) {
   test(`a ${spelling} confirmation records the alias before the native model updates`, async () => {
     const appendHooks: any[] = [];
@@ -129,7 +113,6 @@ for (const spelling of ['`opus`', 'opus']) {
   });
 }
 
->>>>>>> d79bb3b1
 for (const label of ['``Sonnet 5 (Comfort)``', '`Haiku`', 'Haiku']) {
   test(`a confirmation display label ${label} records the session model`, async () => {
   const appendHooks: any[] = [];
@@ -152,8 +135,6 @@ for (const label of ['``Sonnet 5 (Comfort)``', '`Haiku`', 'Haiku']) {
   });
 }
 
-<<<<<<< HEAD
-=======
 test('a display confirmation records the model after append settles', async () => {
   const appendHooks: any[] = [];
   const capture = ((event: string, filter: any, handler: any) => {
@@ -209,7 +190,6 @@ test('a stalled display confirmation starts recording after five seconds', async
   }
 });
 
->>>>>>> d79bb3b1
 test('an Auto alias records the serving main model, not the alias', {
   options: {
     ...ROOT_OPTIONS,
@@ -540,11 +520,7 @@ for (const stalled of ['session', 'model', 'environment', 'process'] as const) {
         return `stalled-${stalled}`;
       }, model: async () => {
         if (stalled === 'model') { markEntered(); return unresolved; }
-<<<<<<< HEAD
-        return 'B';
-=======
         return 'model-b';
->>>>>>> d79bb3b1
       } },
       env: { get: async (name: string) => {
         if (stalled === 'environment' && name === 'ENABLE_SMART_ROUTING_V2') { markEntered(); return unresolved; }
@@ -555,11 +531,7 @@ for (const stalled of ['session', 'model', 'environment', 'process'] as const) {
       process: { run: async () => { if (stalled === 'process') { markEntered(); return unresolved; } return { exitCode: 0 }; } },
       ui: { invalidate() {}, log() {} },
     };
-<<<<<<< HEAD
-    const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `B`</local-command-stdout>' }] } };
-=======
     const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `model-b`</local-command-stdout>' }] } };
->>>>>>> d79bb3b1
     if (stalled === 'model') await toggleHook(engine, { args: 'on' });
     else for (const hook of appends) await hook(engine, event, async () => ({}));
     await entered;
@@ -591,11 +563,7 @@ test('a later model switch recovers after a stalled publication expires', async 
   const records: string[] = [];
   let pythonReads = 0;
   const engine = {
-<<<<<<< HEAD
-    session: { id: async () => 'recovery-session', model: async () => 'C' },
-=======
     session: { id: async () => 'recovery-session', model: async () => 'model-c' },
->>>>>>> d79bb3b1
     env: { get: async (name: string) => {
       if (name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY') return '1';
       if (name === 'UCODE_SMART_ROUTER_PYTHON') {
@@ -606,17 +574,6 @@ test('a later model switch recovers after a stalled publication expires', async 
       return undefined;
     } },
     clock: { after: (ms: number, fire: () => void) => { deadlines.push({ ms, fire }); return { cancel() {} }; } },
-<<<<<<< HEAD
-    process: { run: async (argv: string[]) => { records.push(argv.at(-1)!); if (argv.at(-1) === 'C') publishedSecond(); return { exitCode: 0 }; } },
-    ui: { invalidate() {}, log() {} },
-  };
-  const event = (selected: string) => ({ message: { content: [{ type: 'text', text: `<local-command-stdout>Set model to \`${selected}\`</local-command-stdout>` }] } });
-  for (const hook of appends) await hook(engine, event('B'), async () => ({}));
-  await firstEntered;
-  expect(deadlines.map((deadline) => deadline.ms)).toEqual([5000]);
-  deadlines[0].fire();
-  for (const hook of appends) await hook(engine, event('C'), async () => ({}));
-=======
     process: { run: async (argv: string[]) => { records.push(argv.at(-1)!); if (argv.at(-1) === 'model-c') publishedSecond(); return { exitCode: 0 }; } },
     ui: { invalidate() {}, log() {} },
   };
@@ -626,16 +583,11 @@ test('a later model switch recovers after a stalled publication expires', async 
   expect(deadlines.map((deadline) => deadline.ms)).toEqual([5000]);
   deadlines[0].fire();
   for (const hook of appends) await hook(engine, event('model-c'), async () => ({}));
->>>>>>> d79bb3b1
   await secondPublished;
   await new Promise((resolve) => setTimeout(resolve, 0));
   releaseFirst('/ug/python');
   await new Promise((resolve) => setTimeout(resolve, 0));
-<<<<<<< HEAD
-  expect(records).toEqual(['C']);
-=======
   expect(records).toEqual(['model-c']);
->>>>>>> d79bb3b1
   const timersBeforePrompt = deadlines.length;
   let forwarded = false;
   await promptHook(engine, { text: 'next request' }, async () => { forwarded = true; return {}; });
@@ -727,7 +679,6 @@ test('a prompt cannot overtake an in-flight model confirmation', async () => {
   await Promise.all([appending, prompt]);
   expect(forwarded).toBe(true);
 });
-<<<<<<< HEAD
 
 test('a missing recorder interpreter adds no root record', {options: ROOT_OPTIONS}, async ($, on) => {
   const state = recordingEngine(on, 'switched-model');
@@ -780,5 +731,3 @@ test('a rejected transcript sink cannot lose the root record', async () => {
     stdin: JSON.stringify({ session_id: 'session-1' }),
   }]);
 });
-=======
->>>>>>> d79bb3b1
