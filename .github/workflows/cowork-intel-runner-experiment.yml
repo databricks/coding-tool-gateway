@@ -38,8 +38,14 @@ jobs:
       windows_sources: '[]'
       staging_checks: '[]'
       macos_sources: >-
-        [{"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-intel"},
-         {"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-large"}]
+        [{"id":"databricks-trial-2","name":"Databricks Hosted · trial 2","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-intel"},
+         {"id":"databricks-trial-2","name":"Databricks Hosted · trial 2","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-large"},
+         {"id":"databricks-trial-3","name":"Databricks Hosted · trial 3","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-intel"},
+         {"id":"databricks-trial-3","name":"Databricks Hosted · trial 3","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-large"},
+         {"id":"databricks-trial-4","name":"Databricks Hosted · trial 4","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-intel"},
+         {"id":"databricks-trial-4","name":"Databricks Hosted · trial 4","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-large"},
+         {"id":"databricks-trial-5","name":"Databricks Hosted · trial 5","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-intel"},
+         {"id":"databricks-trial-5","name":"Databricks Hosted · trial 5","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":60,"runner":"macos-15-large"}]
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
