@@ -384,7 +384,9 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
     # caps hook context at CLAUDE_ADDITIONAL_CONTEXT_LIMIT and the entrypoint plus its
     # description header already fill that budget, so the standing guidance rides only
     # Codex's context; a Claude root on a delegating turn gets the same rules condensed
-    # in the routing hook's delegate instruction.
+    # in the routing hook's delegate instruction. That condensed text is not part of
+    # this core: the slice that wires the prompt route supplies it as
+    # PROMPT_DELEGATE_CONTEXT.
     if agent == AGENT_CODEX:
         for text in (THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE):
             workflow = f"{workflow}\n\n{text}"
@@ -1800,13 +1802,15 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
     # texts are sent once.
     remind = False
     if enabled(agent=agent):
+        context = active_context(agent)
+        if context is None:
+            return None
+        # The transcript/skill checks stay behind the readable-workflow gate: an
+        # unreadable skill never pays for a scan.
         skill = agent == AGENT_CLAUDE and (
             installed_skill_active(payload)
             or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
         )
-        context = active_context(agent)
-        if context is None:
-            return None
         remind = True
         if agent == AGENT_CLAUDE:
             if skill:
