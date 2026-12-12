@@ -32,15 +32,68 @@ const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh
 const ROUTED_SPAWN_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 export const claudeEffort = (value: unknown): string | undefined =>
   typeof value === 'string' && CLAUDE_EFFORT_LEVELS.includes(value) ? value : undefined
-// A routed brief only prepends the user's task to the parent's own assignment, so one that
-// drops that assignment or outgrows the cap is not a brief and the spawn keeps its prompt.
 const MAX_BRIEF_CHARS = 200_000
 export const VERBATIM_BRIEF_NOTE = 'Parent note:'
+// The task must be the user's own request as recorded by this session's prompt events.
+// The task file's UserPromptSubmit runs when the model takes the prompt, never
+// mid-turn, so submissions queue in the order the engine will take them and each
+// main turn begins by taking the next one: a completion notice or the watchdog's
+// inspection holds the queue's place without displacing the request, and a user
+// request becomes the remembered request on the turn that takes it.
+type SessionSubmission = { request: boolean; text?: string }
+let sessionUserPrompt: string | undefined
+let queuedSubmissions: SessionSubmission[] = []
+let activeMainTurn: string | undefined
+let mainTurnActive = false
+// A whole, well-formed notification envelope whose tool-use id names a spawn this
+// session routed, matching the task file's synthetic_prompt rule: it answers an
+// earlier request rather than starting one, so it never becomes the remembered
+// request. Text a person types or pastes never matches a routed spawn.
+const ROUTED_TASK_NOTIFICATION = /^\s*<task-notification>\s*<task-id>[^<]+<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]+)<\/tool-use-id>[\s\S]*<\/task-notification>\s*$/
+// Every main-thread orchestrated spawn's tool-use id, noted before routing decides
+// anything, matching the task file's note_spawn: a fork or resume spawn, or one the
+// routing gates skip, still has its completion notice recognised.
+const spawnedToolUses = new Set<string>()
+export function noteSpawnedToolUse(toolUseId: unknown): void {
+  if (typeof toolUseId === 'string' && toolUseId) spawnedToolUses.add(toolUseId)
+}
+export function isRoutedTaskNotification(text: unknown): boolean {
+  if (typeof text !== 'string') return false
+  const routed = ROUTED_TASK_NOTIFICATION.exec(text)
+  return routed !== null && spawnedToolUses.has(routed[1])
+}
+export function rememberSessionUserPrompt(text: unknown): void {
+  const clean = typeof text === 'string' ? text.trim() : ''
+  if (!clean) return
+  if (mainTurnActive) queuedSubmissions.push({ request: true, text: clean })
+  else {
+    // A submission with no running turn starts its own; queued entries were never
+    // taken by a turn, so the fresh request replaces them rather than going stale.
+    sessionUserPrompt = clean
+    queuedSubmissions.length = 0
+  }
+}
+export function rememberSessionAuxPrompt(): void {
+  // A completion notice or the watchdog's inspection turn runs between user turns;
+  // it never becomes the request, but mid-turn it still holds the queue's order.
+  if (mainTurnActive) queuedSubmissions.push({ request: false })
+}
+export function beginSessionUserTurn(turnId: string | undefined, agentId?: string): void {
+  if (agentId) return
+  if (mainTurnActive && activeMainTurn === turnId) return
+  activeMainTurn = turnId
+  mainTurnActive = true
+  const next = queuedSubmissions.shift()
+  if (next?.request && next.text !== undefined) sessionUserPrompt = next.text
+}
 const routedBrief = (brief: unknown, original: unknown): string | undefined => {
   if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
       || typeof original !== 'string' || !original.trim()) return undefined
   const suffix = `\n\n${VERBATIM_BRIEF_NOTE} ${original.trim()}`
-  return brief.endsWith(suffix) && brief.slice(0, -suffix.length).trim() ? brief : undefined
+  if (!brief.endsWith(suffix)) return undefined
+  // Stray whitespace around the remembered request's text must not drop a brief
+  // the task file would accept.
+  return brief.slice(0, -suffix.length).trim() === sessionUserPrompt ? brief : undefined
 }
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -434,6 +487,13 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
     denials.delete(id)
     attempted.delete(id)
   }
+  if (!agentId) {
+    // The main turn ended; a submission queued mid-turn belongs to the next one.
+    // An aborted turn takes none of its queued submissions, so they are dropped.
+    mainTurnActive = false
+    activeMainTurn = undefined
+    if (aborted) queuedSubmissions.length = 0
+  }
   if (!aborted) return
   cards.unplaced = []
 }
@@ -577,6 +637,9 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
   const release = async function* (): AsyncGenerator<any> {
     const inputs = new Map<number, Record<string, any>>()
     for (const [index, call] of calls) {
+      // Streamed orchestrated spawns are noted before any routing gate, like the
+      // tool.call path, so their completion notices are recognised either way.
+      if (!step.agentId && (call.tool === 'Agent' || call.tool === 'Task')) noteSpawnedToolUse(call.id)
       try { inputs.set(index, JSON.parse(call.json || '{}')) } catch { /* leave the call as the model wrote it */ }
     }
     const rewritten = new Map<number, string>()
@@ -642,12 +705,19 @@ export const registerSubagentRouting = (
   routing.auto = auto
   routing.waitForRoot = waitForRoot
   routing.autoModels = auto?.models.map(row => row.autoModel)
+  // A fresh registration is a fresh session: no remembered or queued user request.
+  sessionUserPrompt = undefined
+  queuedSubmissions = []
+  mainTurnActive = false
+  activeMainTurn = undefined
+  spawnedToolUses.clear()
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
+    noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
     const refusal = await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
       settings: { read: () => $.settings.read() },

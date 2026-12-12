@@ -1,5 +1,5 @@
 import type { EngineInterface, On, PluginOptions, PromptOrigin } from 'claude-code';
-import { GRACE_MS, PLUGIN_NAME, SUPERVISION_STOPPED_MESSAGE, WaitState, registerBackgroundWait } from './background-wait.ts';
+import { GRACE_MS, PLUGIN_NAME, SUPERVISION_STOPPED_MESSAGE, WaitState, carriesInspectionText, registerBackgroundWait } from './background-wait.ts';
 import {
   endStatusBandTurn,
   holdStatusBand,
@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
+import { beginSessionUserTurn, endSubagentRoutingTurn, isRoutedTaskNotification, registerSubagentRouting, rememberSessionAuxPrompt, rememberSessionUserPrompt, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -880,12 +880,33 @@ export function register(on: On, options: PluginOptions): void {
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
     await waitForRootPublication($, rootPublication.pending);
+    // The task file records the prompt the model actually takes: the task file's
+    // rule saves any submission, command or not, except a routed spawn's completion
+    // notice and the watchdog's inspection turn, so the remembered request is taken
+    // after the chain runs - a blocked or rewritten submission never displaces the
+    // request, and only the surviving text becomes it.
+    const submission = e.isMeta ? undefined
+      : carriesInspectionText(e.text, backgroundWait.inspectionText) || isRoutedTaskNotification(e.text) ? 'aux'
+      : 'request';
     await savingsPromptSubmit($, e, auto);
-    return next(e);
+    const result = await next(e);
+    // The task file saves the text the model runs: a rewritten submission is
+    // remembered as its surviving text, an unshaped answer falls back to the
+    // event's own text, and a dropped submission never reaches the model, so it
+    // never becomes the request.
+    const dropped = (result as { drop?: unknown } | undefined)?.drop !== undefined;
+    const survived = typeof (result as { text?: unknown } | undefined)?.text === 'string'
+      ? (result as { text: string }).text : e.text;
+    if (submission === 'request' && !dropped) rememberSessionUserPrompt(survived);
+    else if (submission === 'aux' && !dropped) rememberSessionAuxPrompt();
+    return result;
   });
 
   // Claude permits one unmatched turn.step handler, so orchestration and savings share it.
   on('turn.step', async function* ($, e, forward) {
+    // A main turn beginning takes the queued submission, if any, as its request, so
+    // prompts queued mid-turn never displace the request the running turn answers.
+    beginSessionUserTurn(e.turnId, e.agentId);
     if (auto && !e.agentId) routingSync.turnActive = true;
     if (auto && !e.agentId && !switchingAuto && !manualOffRequest) await syncAutoRouting($, options, auto, routingSync);
     let current: Environment | undefined;
