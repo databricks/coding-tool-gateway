@@ -987,16 +987,23 @@ class TestLaunchCodex:
 
         assert session.exists()
 
-    @pytest.mark.parametrize("unsafe", ["foreign-owner", "group-writable"])
+    @pytest.mark.parametrize("unsafe", ["foreign-owner", "group-writable", "planted-symlink"])
     def test_app_server_root_rejects_unsafe_roots(self, tmp_path, monkeypatch, unsafe):
         owner_uid = tmp_path.stat().st_uid
         session_uid = owner_uid + 1 if unsafe == "foreign-owner" else owner_uid
         root = tmp_path / f"ug-codex-app-server-{session_uid}"
-        root.mkdir()
-        if unsafe == "group-writable":
-            root.chmod(0o777)
-        sentinel = root / "keep"
-        sentinel.write_text("do not delete")
+        if unsafe == "planted-symlink":
+            victim = tmp_path / "victim"
+            victim.mkdir(mode=0o700)
+            sentinel = victim / "keep"
+            sentinel.write_text("do not delete")
+            root.symlink_to(victim, target_is_directory=True)
+        else:
+            root.mkdir()
+            if unsafe == "group-writable":
+                root.chmod(0o777)
+            sentinel = root / "keep"
+            sentinel.write_text("do not delete")
         monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
         monkeypatch.setattr(
             session_env, "os", SimpleNamespace(name="posix", getuid=lambda: session_uid)
@@ -1006,6 +1013,17 @@ class TestLaunchCodex:
             session_env.codex_app_server_session_directory()
 
         assert sentinel.read_text() == "do not delete"
+
+    def test_session_directories_are_marked_at_creation(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env.os, "getuid", lambda: tmp_path.stat().st_uid, raising=False)
+
+        directory = session_env.codex_app_server_session_directory()
+
+        assert directory is not None
+        marker = directory / ".codex-app-server.pid"
+        assert marker.is_file()
+        assert marker.read_text() == str(os.getpid())
 
     def test_pruning_continues_after_a_stale_directory_cannot_be_removed(
         self, tmp_path, monkeypatch, metrics_recorder
@@ -1019,11 +1037,7 @@ class TestLaunchCodex:
             (directory / ".codex-app-server.pid").write_text("424242")
         monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
         monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
-
-        def dead(_pid):
-            raise ProcessLookupError
-
-        monkeypatch.setattr(session_env, "_process_alive", dead)
+        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: False)
         remove = session_env.shutil.rmtree
 
         def remove_session(path):
@@ -1043,6 +1057,23 @@ class TestLaunchCodex:
             if metric == v2.metrics.UG_CLI_ERROR
         )
 
+    def test_process_alive_maps_kill_signals_to_liveness(self, monkeypatch):
+        monkeypatch.setattr(session_env.os, "kill", lambda *_args: None)
+        assert session_env._process_alive(424242) is True
+
+        def exited(_pid, _signal):
+            raise ProcessLookupError
+
+        monkeypatch.setattr(session_env.os, "kill", exited)
+        assert session_env._process_alive(424242) is False
+
+        def unsignalable(_pid, _signal):
+            # A live process owned by another user; os.kill's PermissionError is not death.
+            raise PermissionError
+
+        monkeypatch.setattr(session_env.os, "kill", unsignalable)
+        assert session_env._process_alive(424242) is True
+
     def test_pruning_preserves_a_session_with_a_live_foreign_process(self, tmp_path, monkeypatch):
         root = tmp_path / "sessions"
         root.mkdir()
@@ -1052,11 +1083,7 @@ class TestLaunchCodex:
         (session / "orchestrator-task-example").write_text("private prompt")
         monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
         monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
-
-        def foreign_live(_pid):
-            raise PermissionError
-
-        monkeypatch.setattr(session_env, "_process_alive", foreign_live)
+        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: True)
 
         session_env.prune_stale_codex_app_server_sessions()
 
@@ -1081,11 +1108,7 @@ class TestLaunchCodex:
         (aliased / ".codex-app-server.pid").symlink_to(planted)
         monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
         monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
-
-        def dead(_pid):
-            raise ProcessLookupError
-
-        monkeypatch.setattr(session_env, "_process_alive", dead)
+        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: False)
 
         session_env.prune_stale_codex_app_server_sessions()
 
@@ -1098,7 +1121,7 @@ class TestLaunchCodex:
         ("step", "error_type", "error_code"),
         [
             ("prune", PermissionError, "permission_denied"),
-            ("mark", RuntimeError, "operation_failed"),
+            ("marker", PermissionError, "permission_denied"),
         ],
     )
     def test_app_server_launch_survives_cleanup_step_failure(
@@ -1107,13 +1130,10 @@ class TestLaunchCodex:
         def fail(*_args, **_kwargs):
             raise error_type("cleanup unavailable")
 
-        monkeypatch.setattr(
-            v2,
-            "prune_stale_codex_app_server_sessions"
-            if step == "prune"
-            else "mark_codex_app_server_session",
-            fail,
-        )
+        if step == "prune":
+            monkeypatch.setattr(v2, "prune_stale_codex_app_server_sessions", fail)
+        else:
+            monkeypatch.setattr(session_env, "_write_pid_marker", fail)
         uid = tmp_path.stat().st_uid
         monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
         monkeypatch.setattr(session_env.os, "getuid", lambda: uid, raising=False)
@@ -1200,9 +1220,9 @@ class TestLaunchCodex:
         monkeypatch.setattr(Path, "glob", scoped_glob)
 
         def check_process(pid):
-            if pid == 424242:
-                raise ProcessLookupError
-            assert pid == 424243
+            # Only the recorded dead session exits; every other pid, including this
+            # launch's own live session, counts as alive.
+            return pid != 424242
 
         monkeypatch.setattr(session_env, "_process_alive", check_process)
         monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
