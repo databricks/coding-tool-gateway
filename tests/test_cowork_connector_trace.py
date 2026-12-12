@@ -210,12 +210,16 @@ def test_warm_shared_backend_records_unavailable_connector_without_raising(tmp_p
     empty_profile.write_text(json.dumps({"managedMcpServers": []}))
 
     warm_shared_backend(evidence, empty_profile, "web_search")
-    first = (evidence / "mcp-warmup.json").read_text()
-    assert first.strip()
+    first = json.loads((evidence / "mcp-warmup.json").read_text())
 
     warm_shared_backend(evidence, tmp_path / "absent-profile.json", "web_search")
-    second = (evidence / "mcp-warmup.json").read_text()
-    assert second.strip()
+    second = json.loads((evidence / "mcp-warmup.json").read_text())
+
+    # A failed warm-up stays evidence-only: the launch proceeds regardless.
+    for record in (first, second):
+        assert record["returncode"] != 0
+        assert record["stdout"] == ""
+        assert record["stderr"].strip()
 
 
 def test_warm_shared_backend_reports_parent_launch_failure_without_raising(tmp_path):

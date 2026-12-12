@@ -5970,8 +5970,8 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
         for path in harness.probe.EVIDENCE.glob("**/mcp-warmup.json")
     )
     assert warmups and len(warmups) <= expected_launches
-    assert "mcp-warmup.json" in warmups[0]  # the bootstrap launch always warms
-    assert "mcp/mcp-warmup.json" not in warmups
+    assert "mcp-warmup.json" in warmups  # the bootstrap launch always warms
+    assert "mcp/mcp-warmup.json" not in warmups  # a reused Desktop needs no warm-up
     for warmup in warmups:
         assert "returncode" in json.loads((harness.probe.EVIDENCE / warmup).read_text())
     if failure in {"exit-after-last", "last-quarantine"}:
