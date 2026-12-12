@@ -1570,7 +1570,7 @@ def test_spawn_event_uses_the_pinned_owner_pick(monkeypatch, tmp_path):
     def fail_router(*_args, **_kwargs):
         raise AssertionError("a delegating turn's owner spawn must reuse the pinned pick")
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", fail_router)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", fail_router)
     output = v2.route_claude_subagent(
         payload,
         workspace="https://example.com",
@@ -1611,7 +1611,7 @@ def test_spawn_event_declines_a_reviewer_at_or_above_root_cost(monkeypatch, tmp_
     )
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="costly"), None),
     )
 
@@ -1761,7 +1761,7 @@ def test_legacy_hook_follows_session_controls(monkeypatch, tmp_path):
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="routed-model"), None),
     )
 
@@ -1793,7 +1793,7 @@ def test_legacy_hook_deferral_still_notes_the_spawn(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="routed-model"), None),
     )
     options = {
@@ -1854,7 +1854,7 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_a, **_k: (
             routing.RoutingDecision(model="model", rationale="PRIVATE-MARKER-735"),
             None,
@@ -1917,7 +1917,7 @@ def test_ug_owner_spawn_publishes_delegation_and_pinned_model(monkeypatch, tmp_p
     decisions = []
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (
             decisions.append(1) or routing.RoutingDecision(model="model"),
             None,
@@ -2055,7 +2055,7 @@ def test_fresh_routing_session_creates_controls_and_records_decision(monkeypatch
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
     )
     payload = {
@@ -2157,7 +2157,7 @@ def test_parallel_owner_spawns_use_the_first_published_pick(monkeypatch, tmp_pat
         barrier.wait(timeout=5)
         return routing.RoutingDecision(model=model), None
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     payload = {
         "session_id": "s1",
         "tool_name": "Agent",
@@ -2244,7 +2244,7 @@ def test_failed_new_turn_cleanup_does_not_reuse_old_owner_pick(monkeypatch, tmp_
             calls.append(1)
             return routing.RoutingDecision(model="new-model"), None
 
-        monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+        monkeypatch.setattr(v2, "request_claude_routing_decision", select)
         spawn = {**payload, "tool_name": "Agent", "tool_use_id": "new-owner"}
         kwargs = {
             "workspace": "https://example.com",
@@ -2274,7 +2274,7 @@ def test_owner_pick_is_not_published_without_a_current_task(monkeypatch, tmp_pat
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
     )
 
@@ -2386,7 +2386,7 @@ def test_mid_session_orchestration_resolves_session_price_cache(monkeypatch, tmp
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="system.ai.expensive"), None),
     )
     payload = {
@@ -2421,7 +2421,7 @@ def test_legacy_hook_routes_when_native_mod_is_absent(monkeypatch, tmp_path):
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (
             routing.RoutingDecision(model="system.ai.claude-sonnet-5"),
             None,
@@ -2463,7 +2463,7 @@ def test_mod_routing_suppresses_only_the_matching_legacy_hook(monkeypatch, tmp_p
         calls.append(1)
         return routing.RoutingDecision(model="system.ai.claude-sonnet-5"), None
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     payload = {
         "session_id": "s1",
         "tool_use_id": "tool-1",
@@ -2499,7 +2499,7 @@ def test_failed_mod_decision_does_not_replay_through_legacy_hook(monkeypatch, tm
         calls.append(1)
         return None, "router request failed"
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", fail)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", fail)
     payload = {
         "session_id": "s1",
         "tool_use_id": "tool-failed",
@@ -2626,7 +2626,7 @@ def test_legacy_reviewer_without_known_root_keeps_successful_route(monkeypatch, 
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="system.ai.child"), None),
     )
     workspace = "https://example.com"
@@ -2715,7 +2715,7 @@ def test_lazy_price_cache_preserves_workspace_selector(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="system.ai.child"), None),
     )
     pricing.write_price_cache(
@@ -2759,7 +2759,7 @@ def test_owner_pin_preserves_routed_effort_and_explicit_override(monkeypatch, tm
             model="system.ai.claude-sonnet-5", reasoning_effort="high"
         ), None
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     payload = {
         "session_id": "s1",
         "transcript_path": _user_transcript(tmp_path, "ship it"),
@@ -2805,7 +2805,7 @@ def test_same_model_parallel_owners_adopt_winning_effort(monkeypatch, tmp_path):
             model="system.ai.claude-sonnet-5", reasoning_effort=effort
         ), None
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     payload = {
         "session_id": "s1",
         "tool_name": "Agent",
@@ -2841,7 +2841,7 @@ def test_explicit_first_owner_effort_does_not_erase_the_pinned_router_effort(mon
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (
             routing.RoutingDecision(model="system.ai.claude-sonnet-5", reasoning_effort="high"),
             None,
