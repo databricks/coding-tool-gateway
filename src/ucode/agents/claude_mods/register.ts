@@ -2257,21 +2257,22 @@ async function waitForRootPublication(
   try { await Promise.race([pending, deadline]); } finally { timer?.cancel(); }
 }
 
-function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState): void {
-  const pending = recordOrchestratorRoot($, auto);
+function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState, selectedModel?: string): void {
+  const pending = recordOrchestratorRoot($, auto, selectedModel);
   state.pending = pending;
   void pending.finally(() => { if (state.pending === pending) state.pending = undefined; });
 }
 
 // Record the selected root through UG using the same session key the gates read.
-async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker): Promise<void> {
+async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker, selectedModel?: string): Promise<void> {
   try {
     let expired = false;
     let session: string | undefined;
     let captured: { model: string | undefined | null; python: string | undefined; enabled: boolean } | undefined;
     const sessionRead = $.session.id().then((value) => { session = value; });
     const selection = Promise.all([
-      sessionRead, $.session.model(), $.env.get('UCODE_SMART_ROUTER_PYTHON'), readSessionEnvironment($),
+      sessionRead, selectedModel === undefined ? $.session.model() : Promise.resolve(selectedModel),
+      $.env.get('UCODE_SMART_ROUTER_PYTHON'), readSessionEnvironment($),
     ]).then(([, selected, python, environment]) => {
       captured = { model: servingRootModel(str(selected) ?? '', auto), python, enabled: isRoutingEnabled(environment) };
     }, () => { if (!expired) $.ui.log('Smart Router could not record the orchestrator root model.'); });
@@ -2469,10 +2470,12 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
   if (options.ENABLE_SMART_ROUTING_SAVINGS === '1' || options.orchestratorInstructions) {
     on('session.append', { door: 'command' }, async ($, e, next) => {
       const content = e.message?.content;
-      const setModel = Array.isArray(content) && content.some(block =>
-        block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX));
-      if (!e.agentId && setModel && options.orchestratorInstructions) {
-        scheduleRootPublication($, auto, rootPublication);
+      const modelText = Array.isArray(content) ? content.find(block =>
+        block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX))?.text : undefined;
+      const setModel = typeof modelText === 'string';
+      const confirmedModel = setModel ? /^<local-command-stdout>Set model to (`+)([^`\n]+)\1/.exec(modelText)?.[2] : undefined;
+      if (!e.agentId && confirmedModel && options.orchestratorInstructions) {
+        scheduleRootPublication($, auto, rootPublication, confirmedModel);
       }
       const result = await next(e);
       if (!e.agentId && setModel && options.ENABLE_SMART_ROUTING_SAVINGS === '1') {

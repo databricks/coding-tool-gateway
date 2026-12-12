@@ -151,10 +151,6 @@ SELECTIVE_DECLINE_REASON = (
     "Smart Router picked a model that is not cheaper than this session for this task, so handle "
     "this task yourself: do the whole task directly here and do not delegate it again."
 )
-UNPRICED_REVIEW_REASON = (
-    "Smart Router prices are unavailable for this reviewer comparison, so handle this task "
-    "yourself: do the whole task directly here and do not delegate it again."
-)
 REVIEW_ROUTER_FAILURE_REASON = (
     "Smart Router could not select a reviewer; the fallback would use this session's root model. "
     "Review the task in this session."
@@ -1550,14 +1546,6 @@ def spawn_roles(payload: dict) -> list[str]:
     except (TypeError, ValueError):
         return []
     return _script_spawn_roles(text)
-
-
-def _keeps_routed_model(payload: dict) -> bool:
-    """A reviewer spawn keeps the router's pick on the full menu: its model is fixed by routing.
-
-    A spawn's own ``model`` field is not a pin: Codex roots fill it on every spawn.
-    """
-    return "reviewer" in spawn_roles(payload)
 
 
 def _is_explorer_spawn(payload: dict) -> bool:

@@ -60,6 +60,27 @@ test('a model switch records the root for this session through UG', {options: RO
   }]);
 });
 
+test('a model confirmation publishes its new model while native still reports the old one', async () => {
+  const appendHooks: any[] = [];
+  const capture = ((event: string, filter: any, handler: any) => {
+    if (event === 'session.append' && filter?.door === 'command') appendHooks.push(handler);
+  }) as On;
+  register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.' });
+  const published: string[] = [];
+  const reads: string[] = [];
+  const engine = {
+    session: { id: async () => 'committed-model', model: async () => { reads.push('before'); return 'before'; } },
+    env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+    clock: { after: () => ({ cancel() {} }) },
+    process: { run: async (argv: string[]) => { published.push(argv.at(-1)!); return { exitCode: 0 }; } },
+    ui: { log() {} },
+  };
+  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `after`</local-command-stdout>' }] } };
+  for (const hook of appendHooks) await hook(engine, event, async () => ({}));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect({ published, reads }).toEqual({ published: ['after'], reads: [] });
+});
+
 test('an Auto alias records the serving main model, not the alias', {
   options: {
     ...ROOT_OPTIONS,
@@ -90,28 +111,28 @@ test('model confirmations return immediately and publications remain ordered', a
   let model = 'A';
   let stored = '';
   let releaseFirst!: (value: string) => void;
-  const firstModel = new Promise<string>(resolve => { releaseFirst = resolve; });
+  const firstPython = new Promise<string>(resolve => { releaseFirst = resolve; });
   const pending: { model: string; resolve: () => void }[] = [];
   const logs: string[] = [];
   const engine = {
-    session: { model: async () => model === 'A' ? firstModel : model, id: async () => 's1' },
-    env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+    session: { model: async () => model, id: async () => 's1' },
+    env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? (model === 'A' ? firstPython : '/ug/python') : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
     clock: { after: () => ({ cancel() {} }) },
     process: { run: (argv: string[]) => new Promise(resolve => pending.push({
       model: argv.at(-1)!, resolve: () => { stored = argv.at(-1)!; resolve({exitCode: 0}); },
     })) },
     ui: { log: (message: string) => logs.push(message) },
   };
-  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `model`</local-command-stdout>' }] } };
+  const event = (selected: string) => ({ message: { content: [{ type: 'text', text: `<local-command-stdout>Set model to \`${selected}\`</local-command-stdout>` }] } });
   let callbacksCompleted = 0;
-  const first = Promise.all(hooks.map(hook => hook(engine, event, async () => ({})))).then(() => { callbacksCompleted++; });
+  const first = Promise.all(hooks.map(hook => hook(engine, event('A'), async () => ({})))).then(() => { callbacksCompleted++; });
   await new Promise(resolve => setTimeout(resolve, 0));
   model = 'B';
-  const second = Promise.all(hooks.map(hook => hook(engine, event, async () => ({})))).then(() => { callbacksCompleted++; });
+  const second = Promise.all(hooks.map(hook => hook(engine, event('B'), async () => ({})))).then(() => { callbacksCompleted++; });
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(callbacksCompleted).toBe(2);
   expect(pending.length).toBe(0);
-  releaseFirst('A');
+  releaseFirst('/ug/python');
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(pending.length).toBe(1);
   pending[0].resolve();
@@ -373,11 +394,13 @@ for (const stalled of ['session', 'model', 'environment', 'process'] as const) {
   test(`a stalled ${stalled} operation cannot hold the next prompt beyond the recorder deadline`, async () => {
     const appends: any[] = [];
     let promptHook: any;
+    let toggleHook: any;
     const capture = ((event: string, ...args: any[]) => {
       if (event === 'session.append' && args[0]?.door === 'command') appends.push(args.at(-1));
       if (event === 'prompt.submit') promptHook = args.at(-1);
+      if (event === 'command.run' && args[0]?.command === 'smart-router') toggleHook = args.at(-1);
     }) as On;
-    register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [] });
+    register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [], ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' });
     const unresolved = new Promise<never>(() => {});
     let markEntered!: () => void;
     const entered = new Promise<void>((resolve) => { markEntered = resolve; });
@@ -393,13 +416,15 @@ for (const stalled of ['session', 'model', 'environment', 'process'] as const) {
       env: { get: async (name: string) => {
         if (stalled === 'environment' && name === 'ENABLE_SMART_ROUTING_V2') { markEntered(); return unresolved; }
         return name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '/ug/python';
-      } },
+      }, set: async () => {} },
+      fs: { read: async () => '{}' },
       clock: { after: (ms: number, fire: () => void) => { deadlines.push({ ms, fire }); return { cancel() {} }; } },
       process: { run: async () => { if (stalled === 'process') { markEntered(); return unresolved; } return { exitCode: 0 }; } },
       ui: { invalidate() {}, log() {} },
     };
     const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `B`</local-command-stdout>' }] } };
-    for (const hook of appends) await hook(engine, event, async () => ({}));
+    if (stalled === 'model') await toggleHook(engine, { args: 'on' });
+    else for (const hook of appends) await hook(engine, event, async () => ({}));
     await entered;
     let forwarded = false;
     const prompt = promptHook(engine, { text: 'next request' }, async () => { forwarded = true; return {}; });
@@ -427,28 +452,31 @@ test('a later model switch recovers after a stalled publication expires', async 
   const secondPublished = new Promise<void>((resolve) => { publishedSecond = resolve; });
   const deadlines: { ms: number; fire: () => void }[] = [];
   const records: string[] = [];
-  let modelReads = 0;
+  let pythonReads = 0;
   const engine = {
-    session: { id: async () => 'recovery-session', model: async () => {
-      modelReads += 1;
-      if (modelReads === 1) { enteredFirst(); return first; }
-      return 'C';
+    session: { id: async () => 'recovery-session', model: async () => 'C' },
+    env: { get: async (name: string) => {
+      if (name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY') return '1';
+      if (name === 'UCODE_SMART_ROUTER_PYTHON') {
+        pythonReads += 1;
+        if (pythonReads === 1) { enteredFirst(); return first; }
+        return '/ug/python';
+      }
+      return undefined;
     } },
-    env: { get: async (name: string) => name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1'
-      : name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : undefined },
     clock: { after: (ms: number, fire: () => void) => { deadlines.push({ ms, fire }); return { cancel() {} }; } },
     process: { run: async (argv: string[]) => { records.push(argv.at(-1)!); if (argv.at(-1) === 'C') publishedSecond(); return { exitCode: 0 }; } },
     ui: { invalidate() {}, log() {} },
   };
-  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `B`</local-command-stdout>' }] } };
-  for (const hook of appends) await hook(engine, event, async () => ({}));
+  const event = (selected: string) => ({ message: { content: [{ type: 'text', text: `<local-command-stdout>Set model to \`${selected}\`</local-command-stdout>` }] } });
+  for (const hook of appends) await hook(engine, event('B'), async () => ({}));
   await firstEntered;
   expect(deadlines.map((deadline) => deadline.ms)).toEqual([5000]);
   deadlines[0].fire();
-  for (const hook of appends) await hook(engine, event, async () => ({}));
+  for (const hook of appends) await hook(engine, event('C'), async () => ({}));
   await secondPublished;
   await new Promise((resolve) => setTimeout(resolve, 0));
-  releaseFirst('B');
+  releaseFirst('/ug/python');
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(records).toEqual(['C']);
   const timersBeforePrompt = deadlines.length;
@@ -495,15 +523,15 @@ test('a later recorder waits for an in-flight recorder to exit', async () => {
     } },
     ui: { invalidate() {}, log() {} },
   };
-  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `model`</local-command-stdout>' }] } };
-  for (const hook of appends) await hook(engine, event, async () => ({}));
+  const event = (selected: string) => ({ message: { content: [{ type: 'text', text: `<local-command-stdout>Set model to \`${selected}\`</local-command-stdout>` }] } });
+  for (const hook of appends) await hook(engine, event(model), async () => ({}));
   await started;
   const prompt = promptHook(engine, { text: 'next request' }, async () => ({}));
   deadlines[0].fire();
   deadlines.at(-1)!.fire();
   await prompt;
   model = 'B';
-  for (const hook of appends) await hook(engine, event, async () => ({}));
+  for (const hook of appends) await hook(engine, event(model), async () => ({}));
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(starts).toEqual(['A']);
   releaseFirst();
