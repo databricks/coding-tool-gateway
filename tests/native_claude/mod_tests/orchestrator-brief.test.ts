@@ -42,33 +42,35 @@ test('a missing review guard preserves a source stream failure', async () => {
   expect(message).toContain('source failed');
 });
 
-test('an unavailable review environment keeps the original prompt', async () => {
-  const handlers: Record<string, any> = {};
-  const capture = ((event: string, ...args: any[]) => {
-    if (event === 'tool.call') handlers[event] = args.at(-1);
-  }) as any;
-  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
-  const engine = {
-    session: { id: async () => 'session-1', model: async () => 'root' },
-    env: { get: async (name: string) => {
-      if (['CLAUDE_CODE_AUTO_MODE_SERVER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
-        'DISABLE_TELEMETRY', 'DO_NOT_TRACK'].includes(name)) {
-        throw new Error('environment unavailable');
-      }
-      return undefined;
-    } },
-    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
-      prompt: 'fix the parser\n\nParent note: inspect the parser',
-    }) }) },
-    clock: { now: () => 0, every: () => ({ cancel() {} }) },
-    ui: { invalidate() {}, log() {} },
-  };
-  let forwarded: any;
-  await handlers['tool.call'](engine,
-    { tool: 'Agent', tool_use_id: 'guard-error', ...originalInput },
-    async (event: any) => { forwarded = event; return { result: 'ok' }; });
-  expect(forwarded.prompt).toBe(originalInput.prompt);
+test('an unavailable review environment keeps the original prompt', {
+  options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  let guardReads = 0;
+  let routed = 0;
+  on('env.get', (_, e) => {
+    if (e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER') {
+      guardReads += 1;
+      return { deny: 'environment unavailable' };
+    }
+    return { value: undefined };
+  });
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('process.run', () => { routed += 1; return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'sonnet', rationale: '', prompt: 'fix the parser\n\nParent note: inspect the parser',
+  }) } }; });
+  on('turn.step', async function* (_, e) {
+    yield { kind: 'tool', index: 0, id: 'guard-error', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: 'Agent', input: originalInput }], stopReason: 'tool_use', usage: null };
+  });
+  const chunks: any[] = [];
+  for await (const chunk of $.turn.step({ turnId: 'guard-error', index: 0, model: 'root', messageCount: 1 })) chunks.push(chunk);
+  expect(JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json).prompt).toBe(originalInput.prompt);
+  expect(guardReads > 0).toBe(true);
+  expect(routed).toBe(0);
 });
 
 test('the local review receives the composed brief from the stream', async () => {
@@ -178,14 +180,19 @@ test('a downstream restoration of the original prompt stays restored', async () 
   expect(spawned.prompt).toBe(originalInput.prompt);
   expect(spawned.model).toBe('system.ai.claude-sonnet-5');
 });
-test('a call without usable routed brief text keeps its own prompt', async ($, on) => {
+test('a call without usable routed brief text keeps its own prompt', {
+  options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
+}, async ($, on) => {
   mock.clock(on);
   const calls: any[] = [];
   on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('settings.read', () => ({ value: {} }));
+  on('tool.check', (_, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
   on('env.get', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
-  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model ?? e.parentModel }));
   on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
   const bad: Record<string, unknown>[] = [{}, { prompt: '' }, { prompt: 7 }, { prompt: 'unrelated text' }];
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -203,6 +210,7 @@ test('a call without usable routed brief text keeps its own prompt', async ($, o
   // The spawn never substitutes the prompt, so the forwarded call is the delivery:
   // per bad shape it carries the parent's own prompt, never a broken brief.
   expect(calls.map((c) => c.prompt)).toEqual(Array(4).fill(originalInput.prompt));
+  expect(bad.length).toBe(0);
 });
 
 for (const [name, value] of [
