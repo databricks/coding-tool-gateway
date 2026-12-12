@@ -16,11 +16,11 @@ def test_native_mod_diagnostics_records_timeout_without_output(tmp_path):
         sys.executable,
         "-u",
         "-c",
-        f"import time; print({marker!r}, flush=True); time.sleep(5)",
+        f"import time; print({marker!r}, flush=True); time.sleep(15)",
     ]
     with pytest.raises(subprocess.TimeoutExpired) as exc:
         run_native_mod_command(
-            args, command="test", test_name="sample.test.ts", timeout=2, diagnostics_dir=tmp_path
+            args, command="test", test_name="sample.test.ts", timeout=10, diagnostics_dir=tmp_path
         )
     # TimeoutExpired.output is bytes on POSIX but str on Windows, even with text=True.
     stdout = exc.value.stdout
@@ -38,6 +38,7 @@ def test_native_mod_diagnostics_records_timeout_without_output(tmp_path):
     assert payload["test_file"] == "sample.test.ts"
     assert payload["observed_at"] >= payload["started_at"]
     if sys.platform == "linux" and os.path.isdir("/proc"):
+        assert payload["processes"] is not None
         assert any(row["pid"] == payload["pid"] for row in payload["processes"])
 
 

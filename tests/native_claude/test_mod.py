@@ -107,7 +107,7 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
             result = run_native_mod_command(
                 [native_binary, "plugin", command, str(path)],
                 command=command,
-                test_name=test_file.name,
+                test_name=str(test_file.relative_to(_MOD_TEST_ROOT)),
                 timeout=30,
                 diagnostics_dir=Path(diagnostics) if diagnostics else None,
             )
