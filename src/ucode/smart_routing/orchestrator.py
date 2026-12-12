@@ -976,14 +976,17 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
 
     With the orchestrator off the remembered prompt is cleared, so no later brief carries it.
     """
+    if synthetic_prompt(payload):
+        # A completion notice continues the turn; the user's request stays the task, even
+        # with the orchestrator off. Checked first so a prompt reads the spawn history
+        # at most once.
+        return
     path = _session_file(payload, "task")
     if path is None:
         return
     prompt = payload.get("prompt")
     if not _orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
         _remove_state_file(path)
-        return
-    if synthetic_prompt(payload):
         return
     for kind in ("delegated", "pick"):
         previous = _session_file(payload, kind)
@@ -1441,6 +1444,8 @@ _CHILD_MIX = (
     ("output", Decimal("0.05")),
 )
 EXPLORER_FILTER_LOG = "orchestrator-explorer-filter.jsonl"
+# A diagnostic tail shared by every session in the launch dir, bounded per write.
+_EXPLORER_FILTER_MAX_ENTRIES = 256
 # Explorers read heavily, so a candidate must cost at most this share of the root.
 EXPLORER_MAX_ROOT_SHARE = Decimal("0.20")
 
@@ -1461,20 +1466,29 @@ def blended_child_rate(price) -> Decimal | None:
 
 
 def _record_explorer_filter(payload: dict, offered: list[str], fallback: bool) -> None:
+    # A debug tail beside the session controls, like the spawn history: only the most
+    # recent spawns matter, so the rewrite keeps the log bounded on long sessions.
     try:
         path = session_env_path().parent / EXPLORER_FILTER_LOG
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(
-                json.dumps(
-                    {
-                        "session_id": payload.get("session_id"),
-                        "tool_use_id": payload.get("tool_use_id"),
-                        "offered": offered,
-                        "fallback_root_model": fallback,
-                    }
-                )
-                + "\n"
-            )
+        entry = json.dumps(
+            {
+                "session_id": payload.get("session_id"),
+                "tool_use_id": payload.get("tool_use_id"),
+                "offered": offered,
+                "fallback_root_model": fallback,
+            }
+        )
+        with path.with_name(path.name + ".lock").open("a+") as lock:
+            acquire_exclusive_file_lock(lock)
+            try:
+                try:
+                    entries = path.read_text(encoding="utf-8").splitlines()
+                except FileNotFoundError:
+                    entries = []
+                entries.append(entry)
+                _write_private_text(path, "\n".join(entries[-_EXPLORER_FILTER_MAX_ENTRIES:]) + "\n")
+            finally:
+                release_file_lock(lock)
     except (OSError, RuntimeError, TypeError, ValueError) as error:
         _log_state_failure("explorer filter log", error)
         return
@@ -1640,13 +1654,16 @@ def _price_cache_path(payload: dict, agent: str) -> Path | None:
     from ucode.smart_routing import pricing
 
     try:
+        # The per-call workspace key outranks the launch-time cache path: on a host that
+        # serves several workspaces, a selector change mid-session must price with the
+        # new workspace's rates, not the ones the launch recorded.
+        workspace = payload.get("_orchestrator_workspace")
+        if isinstance(workspace, str) and workspace.strip():
+            return pricing.price_cache_path(session_env_path().parent, workspace)
         source = effective_environment(None, agent=agent)
         configured = source.get(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, "").strip()
         if configured:
             return Path(configured)
-        workspace = payload.get("_orchestrator_workspace")
-        if isinstance(workspace, str) and workspace.strip():
-            return pricing.price_cache_path(session_env_path().parent, workspace)
     except (OSError, RuntimeError, UnicodeError, ValueError):
         return None
     return None
@@ -1704,7 +1721,7 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
         from ucode.agents.claude import resolve_picker_model_id
 
         model = resolve_picker_model_id(model, dict(os.environ))
-    root_cost = _blended(prices, root) if root else None
+    root_cost = _blended(prices, root)
     child = _blended(prices, model)
     if child is None or root_cost is None:
         return None
@@ -1731,8 +1748,9 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                 _remove_state_file(marker)
         return None
     if event == "UserPromptSubmit":
-        if agent == AGENT_CLAUDE and not synthetic_prompt(payload):
-            # A completion notice continues the turn; the user's request stays the task.
+        # _remember_user_task itself tells a completion notice from a user request, so
+        # the spawn-history tail is read once per prompt instead of twice.
+        if agent == AGENT_CLAUDE:
             _remember_user_task(payload, agent=agent)
     elif not (
         event == "SessionStart"

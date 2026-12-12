@@ -1013,7 +1013,12 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     def complete(output: dict | None) -> dict | None:
-        if not hook_output and payload.get("_legacy_hook_registered") is True:
+        # A missing _legacy_hook_registered comes from a caller predating the contract
+        # (the mod on main), which cannot vouch that no legacy PreToolUse hook is
+        # registered: the marker is written so such a hook cannot route the same spawn
+        # a second time. Only an explicit False, sent once the mod has read the
+        # session settings and verified no legacy hook is registered, skips it.
+        if not hook_output and payload.get("_legacy_hook_registered") is not False:
             orchestrator.note_mod_route(payload)
         return output
 

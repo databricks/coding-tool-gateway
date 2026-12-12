@@ -75,13 +75,14 @@ test('a model confirmation publishes its new model while native still reports th
     process: { run: async (argv: string[]) => { published.push(argv.at(-1)!); return { exitCode: 0 }; } },
     ui: { log() {} },
   };
-  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `after`</local-command-stdout>' }] } };
+  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `model-after`</local-command-stdout>' }] } };
   for (const hook of appendHooks) await hook(engine, event, async () => ({}));
   await new Promise(resolve => setTimeout(resolve, 0));
-  expect({ published, reads }).toEqual({ published: ['after'], reads: [] });
+  expect({ published, reads }).toEqual({ published: ['model-after'], reads: [] });
 });
 
-test('a confirmation display label records the session model', async () => {
+for (const label of ['``Sonnet 5 (Comfort)``', '`Haiku`', 'Haiku']) {
+  test(`a confirmation display label ${label} records the session model`, async () => {
   const appendHooks: any[] = [];
   const capture = ((event: string, filter: any, handler: any) => {
     if (event === 'session.append' && filter?.door === 'command') appendHooks.push(handler);
@@ -95,11 +96,12 @@ test('a confirmation display label records the session model', async () => {
     process: { run: async (argv: string[]) => { published.push(argv.at(-1)!); return { exitCode: 0 }; } },
     ui: { log() {} },
   };
-  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to ``Sonnet 5 (Comfort)``</local-command-stdout>' }] } };
+  const event = { message: { content: [{ type: 'text', text: `<local-command-stdout>Set model to ${label}</local-command-stdout>` }] } };
   for (const hook of appendHooks) await hook(engine, event, async () => ({}));
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(published).toEqual(['session-model']);
-});
+  });
+}
 
 test('an Auto alias records the serving main model, not the alias', {
   options: {

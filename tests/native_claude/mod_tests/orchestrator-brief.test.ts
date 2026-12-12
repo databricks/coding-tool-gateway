@@ -42,33 +42,35 @@ test('a missing review guard preserves a source stream failure', async () => {
   expect(message).toContain('source failed');
 });
 
-test('an unavailable review environment keeps the original prompt', async () => {
-  const handlers: Record<string, any> = {};
-  const capture = ((event: string, ...args: any[]) => {
-    if (event === 'tool.call') handlers[event] = args.at(-1);
-  }) as any;
-  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
-  const engine = {
-    session: { id: async () => 'session-1', model: async () => 'root' },
-    env: { get: async (name: string) => {
-      if (['CLAUDE_CODE_AUTO_MODE_SERVER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
-        'DISABLE_TELEMETRY', 'DO_NOT_TRACK'].includes(name)) {
-        throw new Error('environment unavailable');
-      }
-      return undefined;
-    } },
-    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
-      prompt: 'fix the parser\n\nParent note: inspect the parser',
-    }) }) },
-    clock: { now: () => 0, every: () => ({ cancel() {} }) },
-    ui: { invalidate() {}, log() {} },
-  };
-  let forwarded: any;
-  await handlers['tool.call'](engine,
-    { tool: 'Agent', tool_use_id: 'guard-error', ...originalInput },
-    async (event: any) => { forwarded = event; return { result: 'ok' }; });
-  expect(forwarded.prompt).toBe(originalInput.prompt);
+test('an unavailable review environment keeps the original prompt', {
+  options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  let guardReads = 0;
+  let routed = 0;
+  on('env.get', (_, e) => {
+    if (e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER') {
+      guardReads += 1;
+      return { deny: 'environment unavailable' };
+    }
+    return { value: undefined };
+  });
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('process.run', () => { routed += 1; return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'sonnet', rationale: '', prompt: 'fix the parser\n\nParent note: inspect the parser',
+  }) } }; });
+  on('turn.step', async function* (_, e) {
+    yield { kind: 'tool', index: 0, id: 'guard-error', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: 'Agent', input: originalInput }], stopReason: 'tool_use', usage: null };
+  });
+  const chunks: any[] = [];
+  for await (const chunk of $.turn.step({ turnId: 'guard-error', index: 0, model: 'root', messageCount: 1 })) chunks.push(chunk);
+  expect(JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json).prompt).toBe(originalInput.prompt);
+  expect(guardReads > 0).toBe(true);
+  expect(routed).toBe(0);
 });
 
 test('the local review receives the composed brief from the stream', async () => {
@@ -100,7 +102,7 @@ test('a denied review clears the routed brief before a later spawn', async () =>
   const capture = ((event: string, ...args: any[]) => {
     if (event === 'tool.call' || event === 'agent.spawn') handlers[event] = args.at(-1);
   }) as any;
-  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
+  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
   const engine = {
     session: { id: async () => 'session-1', model: async () => 'root' },
     env: { get: async () => undefined },
@@ -115,6 +117,8 @@ test('a denied review clears the routed brief before a later spawn', async () =>
     { tool: 'Agent', tool_use_id: 'denied-brief', ...originalInput },
     async () => ({ deny: 'not approved' }));
   expect(result.deny).toBe('not approved');
+  const afterDenial = await reviewedStreamInput(engine, originalInput, 'denied-brief');
+  expect(afterDenial.prompt).toBe(originalInput.prompt);
   let spawned: any;
   await handlers['agent.spawn'](engine,
     { tool_use_id: 'denied-brief', prompt: originalInput.prompt },
@@ -168,6 +172,16 @@ test('a denied spawn clears its brief before another attempt', async () => {
   });
   expect(spawns[0].prompt).toBe(brief);
   expect(spawns[1].prompt).toBe(originalInput.prompt);
+
+  const pendingId = 'denied-spawn-pending';
+  await handlers['tool.call'](engine, { tool: 'Agent', tool_use_id: pendingId, ...originalInput }, async () => {
+    const blocked = await handlers['agent.spawn'](engine, { tool_use_id: pendingId, prompt: originalInput.prompt },
+      async () => ({ deny: 'not approved' }));
+    expect(blocked.deny).toBe('not approved');
+    const afterDenial = await reviewedStreamInput(engine, originalInput, pendingId);
+    expect(afterDenial.prompt).toBe(originalInput.prompt);
+    return { result: 'ok' };
+  });
 });
 
 test('a downstream restoration of the original prompt stays restored', async () => {
@@ -178,14 +192,19 @@ test('a downstream restoration of the original prompt stays restored', async () 
   expect(spawned.prompt).toBe(originalInput.prompt);
   expect(spawned.model).toBe('system.ai.claude-sonnet-5');
 });
-test('a call without usable routed brief text keeps its own prompt', async ($, on) => {
+test('a call without usable routed brief text keeps its own prompt', {
+  options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
+}, async ($, on) => {
   mock.clock(on);
   const calls: any[] = [];
   on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('settings.read', () => ({ value: {} }));
+  on('tool.check', (_, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
   on('env.get', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
-  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model ?? e.parentModel }));
   on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
   const bad: Record<string, unknown>[] = [{}, { prompt: '' }, { prompt: 7 }, { prompt: 'unrelated text' }];
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -203,6 +222,26 @@ test('a call without usable routed brief text keeps its own prompt', async ($, o
   // The spawn never substitutes the prompt, so the forwarded call is the delivery:
   // per bad shape it carries the parent's own prompt, never a broken brief.
   expect(calls.map((c) => c.prompt)).toEqual(Array(4).fill(originalInput.prompt));
+  expect(bad.length).toBe(0);
+});
+
+test('malformed routed briefs keep the reviewed stream prompt', async () => {
+  registerSubagentRouting((() => {}) as any, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
+  const bad: Record<string, unknown>[] = [{}, { prompt: '' }, { prompt: 7 }, { prompt: 'unrelated text' }];
+  const engine = {
+    session: { id: async () => 'session-1', model: async () => 'root' },
+    env: { get: async () => undefined },
+    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'sonnet', rationale: '', ...bad.shift(),
+    }) }) },
+    clock: { now: () => 0, every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  for (let i = 0; i < 4; i++) {
+    const reviewed = await reviewedStreamInput(engine, originalInput, `malformed-${i}`);
+    expect(reviewed.prompt).toBe(originalInput.prompt);
+  }
+  expect(bad.length).toBe(0);
 });
 
 for (const [name, value] of [
@@ -271,7 +310,7 @@ test('Auto keeps the original call prompt under local review', async () => {
   expect(forwarded.model).toBe(originalInput.model);
 });
 
-test('a composed brief retains the routed model consistently', async () => {
+test('a composed brief preserves the call model and overrides the spawn model', async () => {
   const handlers: Record<string, any> = {};
   const capture = ((event: string, ...args: any[]) => {
     if (event === 'tool.call' || event === 'agent.spawn') handlers[event] = args.at(-1);
@@ -304,6 +343,7 @@ test('the shared review predicate honors every control', () => {
   expect(canReviewRewrittenSpawn(guard)).toBe(true);
   expect(canReviewRewrittenSpawn({ ...guard, serverReview: '1' })).toBe(false);
   expect(canReviewRewrittenSpawn({ ...guard, nonessentialTraffic: '1' })).toBe(false);
+  expect(canReviewRewrittenSpawn({ ...guard, nonessentialTraffic: '0' })).toBe(false);
   expect(canReviewRewrittenSpawn({ ...guard, telemetry: '1' })).toBe(false);
   expect(canReviewRewrittenSpawn({ ...guard, doNotTrack: 'yes' })).toBe(false);
   expect(canReviewRewrittenSpawn(undefined)).toBe(false);
@@ -394,12 +434,13 @@ test('the permission input is never changed after review', async () => {
   expect(launched.model).toBe('opus');
 });
 
-test('a routed call with no visible change keeps its original JSON', async () => {
-  registerSubagentRouting((() => {}) as any, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
+test('a route without a decision keeps its original JSON', async () => {
+  registerSubagentRouting((() => {}) as any, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
+  let calls = 0;
   const engine = {
     session: { id: async () => 'session-1', model: async () => 'root' },
     reviewableSpawn: async () => true, routingEnabled: async () => true,
-    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({ model: 'sonnet', rationale: '' }) }) },
+    process: { run: async () => { calls += 1; return { exitCode: 0, stderr: '', stdout: '' }; } },
     clock: { now: () => 0, every: () => ({ cancel() {} }) },
     ui: { invalidate() {}, log() {} },
   };
@@ -412,6 +453,7 @@ test('a routed call with no visible change keeps its original JSON', async () =>
   const chunks: any[] = [];
   for await (const chunk of routeAgentStream(engine, {}, source())) chunks.push(chunk);
   expect(chunks.find((chunk) => chunk.kind === 'input').json).toBe(original);
+  expect(calls).toBe(1);
 });
 
 test('review gate requires both permission decisions to ask', () => {
