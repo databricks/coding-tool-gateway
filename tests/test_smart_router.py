@@ -941,7 +941,7 @@ def test_reviewer_router_timeout_reports_root_fallback_with_cached_prices(monkey
     output = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["root"]
     )
-    assert "timed out" in output["deny"].lower()
+    assert output == {"deny": orchestrator.REVIEW_ROUTER_FAILURE_REASON}
     assert "root" in output["deny"].lower()
     assert "picked" not in output["deny"].lower()
 

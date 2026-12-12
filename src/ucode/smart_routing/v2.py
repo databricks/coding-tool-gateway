@@ -963,15 +963,6 @@ def _denied_by_installed_skill(payload: dict) -> bool:
     return installed and routed
 
 
-# The shared router serializes these standard timeout exceptions as exact reasons.
-ROUTER_TIMEOUT_REASONS = frozenset(
-    {
-        "router request failed: timed out",
-        "router request failed: <urlopen error timed out>",
-    }
-)
-
-
 def route_claude_subagent(
     payload: dict,
     *,
@@ -1049,12 +1040,11 @@ def _route_claude_subagent(
     )
     user_instruction = routing.capped_user_instruction(latest_request) if latest_request else None
     routing_attempted = False
-    routing_timed_out = False
     routing_failure: str | None = None
     selected_decision: routing.RoutingDecision | None = None
 
     def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
-        nonlocal routing_attempted, routing_timed_out, routing_failure, selected_decision
+        nonlocal routing_attempted, routing_failure, selected_decision
         pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE, request_cache=request_cache)
         if pinned is None:
             pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
@@ -1081,8 +1071,8 @@ def _route_claude_subagent(
                 or not orchestrator._delegating_turn(payload, AGENT_CLAUDE)
             ):
                 raise
-            routing_timed_out = True
-            return None, "router request failed"
+            routing_failure = "router request failed"
+            return None, routing_failure
         selected_decision = decision
         return decision, routing_failure
 
@@ -1107,11 +1097,7 @@ def _route_claude_subagent(
                 and not orchestrator.installed_skill_active(payload)
                 and orchestrator._delegating_turn(payload, AGENT_CLAUDE)
             ):
-                decline = (
-                    orchestrator.REVIEW_ROUTER_TIMEOUT_REASON
-                    if routing_timed_out or routing_failure in ROUTER_TIMEOUT_REASONS
-                    else orchestrator.REVIEW_ROUTER_FAILURE_REASON
-                )
+                decline = orchestrator.REVIEW_ROUTER_FAILURE_REASON
             else:
                 decline = (
                     orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)

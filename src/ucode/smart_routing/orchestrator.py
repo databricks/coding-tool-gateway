@@ -155,10 +155,6 @@ UNPRICED_REVIEW_REASON = (
     "Smart Router prices are unavailable for this reviewer comparison, so handle this task "
     "yourself: do the whole task directly here and do not delegate it again."
 )
-REVIEW_ROUTER_TIMEOUT_REASON = (
-    "Smart Router timed out before selecting a reviewer; the fallback would use this session's "
-    "root model. Review the task in this session."
-)
 REVIEW_ROUTER_FAILURE_REASON = (
     "Smart Router could not select a reviewer; the fallback would use this session's root model. "
     "Review the task in this session."

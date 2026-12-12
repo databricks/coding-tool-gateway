@@ -4676,13 +4676,13 @@ def test_mod_launch_options_honor_disabled_session_controls(tmp_path):
     ("failure", "expected"),
     [
         ("http", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
-        ("timeout", orchestrator.REVIEW_ROUTER_TIMEOUT_REASON),
-        ("wrapped", orchestrator.REVIEW_ROUTER_TIMEOUT_REASON),
+        ("timeout", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
+        ("wrapped", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
+        ("https-read", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
+        ("https-handshake", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
     ],
 )
-def test_reviewer_failure_classification_uses_exact_transport_reason(
-    monkeypatch, failure, expected
-):
+def test_reviewer_router_failures_have_one_truthful_reason(monkeypatch, failure, expected):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
 
@@ -4693,6 +4693,10 @@ def test_reviewer_failure_classification_uses_exact_transport_reason(
             raise TimeoutError("timed out")
         if failure == "wrapped":
             raise URLError(TimeoutError("timed out"))
+        if failure == "https-read":
+            raise TimeoutError("The read operation timed out")
+        if failure == "https-handshake":
+            raise URLError(TimeoutError("_ssl.c:835: The handshake operation timed out"))
         raise HTTPError(
             request.full_url, 503, "unavailable", {}, io.BytesIO(b"upstream timeout was mentioned")
         )
