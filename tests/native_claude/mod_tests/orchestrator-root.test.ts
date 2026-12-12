@@ -81,6 +81,26 @@ test('a model confirmation publishes its new model while native still reports th
   expect({ published, reads }).toEqual({ published: ['after'], reads: [] });
 });
 
+test('a confirmation display label records the session model', async () => {
+  const appendHooks: any[] = [];
+  const capture = ((event: string, filter: any, handler: any) => {
+    if (event === 'session.append' && filter?.door === 'command') appendHooks.push(handler);
+  }) as On;
+  register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.' });
+  const published: string[] = [];
+  const engine = {
+    session: { id: async () => 'display-model', model: async () => 'session-model' },
+    env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+    clock: { after: () => ({ cancel() {} }) },
+    process: { run: async (argv: string[]) => { published.push(argv.at(-1)!); return { exitCode: 0 }; } },
+    ui: { log() {} },
+  };
+  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to ``Sonnet 5 (Comfort)``</local-command-stdout>' }] } };
+  for (const hook of appendHooks) await hook(engine, event, async () => ({}));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(published).toEqual(['session-model']);
+});
+
 test('an Auto alias records the serving main model, not the alias', {
   options: {
     ...ROOT_OPTIONS,
