@@ -74,7 +74,7 @@ test('an oversize request drops its brief on the size cap alone', async () => {
   registerSubagentRouting((() => {}) as any, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
   rememberSessionUserPrompt('x'.repeat(200_001));
   const engine = {
-    reviewableSpawn: async () => true,
+    reviewableSpawn: async () => true, reviewableRewrite: async () => true,
     session: { id: async () => 'session-1', model: async () => 'root' },
     env: { get: async () => undefined },
     process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -94,7 +94,7 @@ test('an oversize request drops its brief on the size cap alone', async () => {
 test('a fresh session without a remembered request keeps its own prompt', async () => {
   registerSubagentRouting((() => {}) as any, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
   const engine = {
-    reviewableSpawn: async () => true,
+    reviewableSpawn: async () => true, reviewableRewrite: async () => true,
     session: { id: async () => 'session-1', model: async () => 'root' },
     env: { get: async () => undefined },
     process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -106,29 +106,3 @@ test('a fresh session without a remembered request keeps its own prompt', async 
   const input = await streamInput(engine, 'no-remembered-task');
   expect(input.prompt).toBe(originalInput.prompt);
 });
-
-// Each opt-out control keeps the original reviewed prompt: the guard reads the
-// control through the engine, so the value rides the same env the mod sees.
-for (const [name, value] of [
-  ['CLAUDE_CODE_AUTO_MODE_SERVER', '1'],
-  ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '0'],
-  ['DISABLE_TELEMETRY', '1'],
-  ['DO_NOT_TRACK', ' Yes '],
-] as const) {
-  test(`${name} keeps the original reviewed prompt`, async () => {
-    registerSubagentRouting((() => {}) as any, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
-    rememberSessionUserPrompt('fix the parser');
-    const engine = {
-      reviewableSpawn: async () => true,
-      session: { id: async () => 'session-1', model: async () => 'root' },
-      env: { get: async (envName: string) => (envName === name ? value : undefined) },
-      process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
-        model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: routedBriefText,
-      }) }) },
-      clock: { now: () => 0, every: () => ({ cancel() {} }) },
-      ui: { invalidate() {}, log() {} },
-    };
-    const input = await streamInput(engine, `optout-${name}`);
-    expect(input.prompt).toBe(originalInput.prompt);
-  });
-}

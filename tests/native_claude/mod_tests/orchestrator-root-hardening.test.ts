@@ -6,6 +6,17 @@ const NO_TRANSCRIPT_SINK = 'no implementation for session.append';
 const OPTIONS = { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [] } as const;
 
 // The root record runs detached off the command path; wait out its chain, bounded.
+// One bounded wait: a missing signal resolves the marker at the deadline, so the
+// assert that follows fails on empty evidence instead of hanging the case.
+const within = async <T>(signal: Promise<T>, ms = 500): Promise<T | undefined> => {
+  const marker = Symbol('deadline');
+  const outcome = await Promise.race([
+    signal.then((value) => value, () => marker),
+    new Promise((resolve) => setTimeout(() => resolve(marker), ms)),
+  ]);
+  return outcome === marker ? undefined : (outcome as T);
+};
+
 const settle = async () => {
   for (let i = 0; i < 40; i++) await new Promise((resolve) => setTimeout(resolve, 5));
 };
@@ -88,8 +99,9 @@ test('a non-model command append records nothing', async () => {
   const plainEvent = { message: { content: [{ type: 'text', text: '<local-command-stdout>Command queued</local-command-stdout>' }] } };
   const next = async () => ({});
   await Promise.all(hooks.map(hook => hook(engine, modelEvent, next)));
-  // The control record is waited out deterministically before the plain append runs.
-  await recorded;
+  // The control record is waited out deterministically before the plain append runs;
+  // a recorder that never lands fails the count assert at the deadline above.
+  await within(recorded);
   await Promise.all(hooks.map(hook => hook(engine, plainEvent, next)));
   // A spurious second record lands within this bounded window or not at all.
   for (let i = 0; i < 40; i++) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -119,7 +131,10 @@ for (const [label, answer] of [
       logged();
     });
     await confirmModel($, 'switched-model');
-    await logReceived;
+    // The first log arrives at the deadline or not at all, and the window after it
+    // holds for a late duplicate before the once assert runs.
+    await within(logReceived);
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 5));
     expect(runs).toEqual([recordedRoot('switched-model')]);
     expect(logs).toEqual(['Smart Router could not record the orchestrator root model.']);
   });
