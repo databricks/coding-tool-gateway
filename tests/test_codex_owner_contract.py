@@ -653,7 +653,7 @@ def test_codex_reviewer_with_no_route_keeps_the_original_model(monkeypatch):
     assert output is None
 
 
-def test_codex_reviewer_with_an_unpriced_pick_is_declined(monkeypatch):
+def test_codex_reviewer_with_an_unpriced_pick_is_allowed(monkeypatch):
     from ucode.smart_routing import codex_routing, routing
 
     _routed_session(monkeypatch, AGENT_CODEX)
@@ -669,6 +669,7 @@ def test_codex_reviewer_with_an_unpriced_pick_is_declined(monkeypatch):
     )
     payload = {
         "session_id": "review-unpriced",
+        "turn_id": prompt["turn_id"],
         "tool_name": "spawn_agent",
         "tool_input": {"agent_type": "reviewer", "message": "Review this change"},
     }
@@ -678,12 +679,10 @@ def test_codex_reviewer_with_an_unpriced_pick_is_declined(monkeypatch):
         token="t",
         available_models=["system.ai.gpt-7-max"],
     )
-    # The router's own pick stays fail-closed: a reviewer the launch prices do
-    # not cover is never waved through.
-    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert (
-        output["hookSpecificOutput"]["permissionDecisionReason"]
-        == orchestrator.UNPRICED_REVIEW_REASON
+    # A missing child price does not establish that the reviewer costs more than the root.
+    assert output["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert output["hookSpecificOutput"]["updatedInput"]["model"] == codex_routing.codex_model_id(
+        "system.ai.gpt-7-max"
     )
 
 
